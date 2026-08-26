@@ -1,0 +1,12 @@
+{
+  "name": "skyline-ar",
+  "version": "1.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Browser-based PeakVisor-style mountain identifier — terrain contour AR from open elevation data.",
+  "scripts": {
+    "test": "node test/engine.test.mjs",
+    "start": "npx http-server -c-1"
+  },
+  "license": "MIT"
+}

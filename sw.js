@@ -1,0 +1,77 @@
+// ---------------------------------------------------------------------------
+// SkylineAR service worker.
+//
+// Two caches, two strategies:
+//  * Terrain tiles (immutable PNGs from AWS) — cache-first, trimmed to a cap.
+//    Second visit to the same valley loads instantly and works offline.
+//  * App shell (same-origin html/css/js) — network-first so code updates land
+//    immediately, with the cached copy as the offline fallback.
+//  * Everything else (Overpass POSTs etc.) — untouched, straight to network.
+//
+// Classic (non-module) worker for maximum browser reach; cache names are
+// duplicated from js/config.js — keep them in sync.
+// ---------------------------------------------------------------------------
+
+const SHELL_CACHE = 'skylinear-shell-v1';
+const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
+const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
+
+self.addEventListener('install', () => self.skipWaiting());
+
+self.addEventListener('activate', (e) => {
+  e.waitUntil((async () => {
+    // Drop stale shell caches from older versions; keep terrain.
+    const keys = await caches.keys();
+    await Promise.all(keys
+      .filter(k => k.startsWith('skylinear-shell-') && k !== SHELL_CACHE)
+      .map(k => caches.delete(k)));
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;                      // Overpass POSTs pass through
+
+  const url = new URL(req.url);
+  if (url.hostname === 's3.amazonaws.com' && url.pathname.includes('/terrarium/')) {
+    e.respondWith(tileCacheFirst(req));
+  } else if (url.origin === self.location.origin) {
+    e.respondWith(shellNetworkFirst(req));
+  }
+});
+
+async function tileCacheFirst(req) {
+  const cache = await caches.open(TILE_CACHE);
+  const hit = await cache.match(req);
+  if (hit) return hit;
+  const res = await fetch(req);
+  if (res.ok) {
+    cache.put(req, res.clone());
+    trimTiles(cache);                                    // fire and forget
+  }
+  return res;
+}
+
+async function trimTiles(cache) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length <= TILE_LIMIT) return;
+    // Cache API keys come back in insertion order → the front is the oldest.
+    const drop = keys.slice(0, keys.length - TILE_LIMIT);
+    await Promise.all(drop.map(k => cache.delete(k)));
+  } catch (_) { /* trimming is best-effort */ }
+}
+
+async function shellNetworkFirst(req) {
+  const cache = await caches.open(SHELL_CACHE);
+  try {
+    const res = await fetch(req);
+    if (res.ok) cache.put(req, res.clone());
+    return res;
+  } catch (err) {
+    const hit = await cache.match(req, { ignoreSearch: true });
+    if (hit) return hit;
+    throw err;
+  }
+}

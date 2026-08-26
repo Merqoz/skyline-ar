@@ -1,0 +1,179 @@
+// SkylineAR engine tests — pure math, runs in Node (browser APIs shimmed).
+// Run from the project root:  npm test
+import assert from 'node:assert';
+
+// --- shims for sensors.js ---
+globalThis.window = globalThis;
+globalThis.screen = { orientation: { angle: 0 } };
+
+const geo = await import('../js/geo.js');
+const { computeHorizon, apparentAngle, horizonAngleAt } = await import('../js/horizon.js');
+const { OrientationTracker, VirtualOrientation } = await import('../js/sensors.js');
+const { detectSkyline, skylineColumns, solveAlignment } = await import('../js/align.js');
+
+let pass = 0;
+const ok = (cond, msg) => { assert(cond, msg); pass++; console.log('  ✓', msg); };
+const near = (a, b, tol, msg) => ok(Math.abs(a - b) <= tol, `${msg} (got ${a.toFixed(4)}, want ${b}±${tol})`);
+
+console.log('geo.js');
+{
+  const { px, py } = geo.lonLatToGlobalPx(0, 0, 0);
+  near(px, 128, 0.01, 'mercator origin px');
+  near(py, 128, 0.01, 'mercator origin py');
+  near(geo.haversine(0, 0, 0, 1), 111195, 300, '1° lon at equator ~111.2 km');
+  near(geo.bearing(60, 10, 61, 10), 0, 0.01, 'due-north bearing');
+  const d = geo.destPoint(63.0, 10.0, 10000, 90);
+  near(geo.haversine(63, 10, d.lat, d.lon), 10000, 30, 'destPoint round-trip 10 km east');
+  near(geo.angDiff(350, 10), -20, 1e-9, 'angDiff wraps');
+  ok(geo.cardinal(93) === 'E', 'cardinal 93° = E');
+}
+
+console.log('terrarium decode formula');
+{
+  const dec = (R, G, B) => (R * 256 + G + B / 256) - 32768;
+  near(dec(128, 0, 0), 0, 1e-9, 'sea level');
+  near(dec(131, 42, 64), 810.25, 1e-9, '810.25 m sample');
+}
+
+console.log('horizon.js — synthetic cone mountain, 1000 m summit 10 km due north');
+{
+  const OBS = { lat: 63.0, lon: 10.0 };
+  const CTR = geo.destPoint(OBS.lat, OBS.lon, 10000, 0);
+  const elevAt = (lat, lon) => {
+    const r = geo.haversine(lat, lon, CTR.lat, CTR.lon);
+    return r < 3000 ? 1000 * (1 - r / 3000) : 0;
+  };
+  const fakeStore = {
+    trySample: (lat, lon) => elevAt(lat, lon),
+    ensure: async () => {},
+    sample: async (lat, lon) => elevAt(lat, lon),
+  };
+
+  const h = await computeHorizon(fakeStore, OBS.lat, OBS.lon, 50000, null);
+  const expect = apparentAngle(1000, 2, 10000);
+  near(h.skyline[0], expect, 0.25, `north skyline ≈ summit angle ${expect.toFixed(2)}°`);
+  near(h.skyDist[0], 10000, 600, 'north skyline distance ≈ 10 km');
+  near(h.skyElev[0], 1000, 60, 'north skyline terrain elev ≈ 1000 m');
+
+  const iS = Math.round(180 / h.azStep);
+  ok(h.skyline[iS] < 0 && h.skyline[iS] > -1, `south = sea-horizon dip (${h.skyline[iS].toFixed(3)}°)`);
+  ok(h.bands[0][0] < 0, 'band ≤5 km sees no mountain due north');
+  near(h.bands[1][0], expect, 0.25, 'band ≤15 km contains the summit');
+  near(horizonAngleAt(h, 359.75), expect, 0.5, 'interpolation wraps at 360°');
+  // For 2 m eyes with refraction, theory says d = √(2·R′·h) ≈ 5.41 km.
+  near(h.skyDist[iS], 5411, 450, 'flat-sea horizon at theoretical √(2R\'h)');
+}
+
+console.log('sensors.js — orientation basis');
+{
+  const t = new OrientationTracker();
+  t.alphaOffset = 0;
+  t.alpha = 0; t.beta = 90; t.gamma = 0;
+  let hp = t.headingPitch();
+  near(hp.heading, 0, 0.5, 'portrait facing north → heading 0');
+  near(hp.pitch, 0, 0.5, 'portrait level → pitch 0');
+  const b = t.getBasis();
+  near(b.u.z, 1, 0.01, 'screen-up is world-up when upright');
+  near(b.r.x, 1, 0.01, 'screen-right is east when facing north');
+
+  const t2 = new OrientationTracker(); t2.alphaOffset = 0;
+  t2.alpha = 270; t2.beta = 90; t2.gamma = 0;
+  near(t2.headingPitch().heading, 90, 0.5, 'alpha 270 upright → heading east');
+
+  const t3 = new OrientationTracker(); t3.alphaOffset = 0;
+  t3.alpha = 0; t3.beta = 0; t3.gamma = 0;
+  near(t3.headingPitch().pitch, -90, 0.5, 'flat on table → pitch −90');
+
+  const t4 = new OrientationTracker(); t4.alphaOffset = 0;
+  t4.alpha = 0; t4.beta = 90; t4.gamma = 0; t4.manualYaw = 10;
+  near(t4.headingPitch().heading, 350, 0.6, 'manualYaw +10 → heading −10 (350)');
+
+  const v = new VirtualOrientation();
+  v.heading = 90; v.pitch = 0;
+  const vb = v.getBasis();
+  near(vb.f.x, 1, 1e-6, 'virtual: facing east');
+  near(vb.u.z, 1, 1e-6, 'virtual: up is up');
+}
+
+console.log('sensors.js — iOS compass offset: snap then low-pass');
+{
+  const t = new OrientationTracker();
+  // First compass fix must snap immediately (no slow easing from zero).
+  t._onEvent({ alpha: 100, beta: 90, gamma: 0, webkitCompassHeading: 30 });
+  const off1 = t.alphaOffset;                 // target 330 → off −130
+  near(off1, -130, 0.001, 'first fix snaps the offset');
+  // Small compass drift → low-pass, not a jump.
+  t._onEvent({ alpha: 100, beta: 90, gamma: 0, webkitCompassHeading: 32 });
+  near(t.alphaOffset, -130 + (-2) * 0.04, 0.01, 'small drift is smoothed (4%)');
+  // Magnetometer recalibration (figure-8) → error > 25° must snap again.
+  // New offset: target 270, alpha 100 → angDiff = +170 (≡ −190 mod 360).
+  t._onEvent({ alpha: 100, beta: 90, gamma: 0, webkitCompassHeading: 90 });
+  near(t.alphaOffset, 170, 0.5, 'large jump (recalibration) snaps again');
+}
+
+console.log('align.js — solver recovers a known yaw/pitch offset with outliers');
+{
+  const W = 360, ppd = 10;                    // 10 px per degree
+  const f = (x) => 140 + 30 * Math.sin(x / 25) + 12 * Math.sin(x / 7);
+  const yComp = new Float32Array(W);
+  for (let x = 0; x < W; x++) yComp[x] = f(x);
+
+  // Measured = computed shifted +7° (70 px) with +1.2° pitch error (12 px),
+  // ±1.5 px noise and 15% wild outliers (clouds / trees).
+  const yMeas = new Float32Array(W);
+  let seed = 42;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  for (let x = 0; x < W; x++) {
+    yMeas[x] = f(x - 70) + 12 + (rnd() - 0.5) * 3;
+    if (rnd() < 0.15) yMeas[x] += 80;
+  }
+
+  const sol = solveAlignment(yMeas, yComp, ppd);
+  ok(sol.ok, `solver reports a confident match (cost ${sol.costDeg.toFixed(2)}°)`);
+  near(sol.yawDeg, 7, 0.35, 'recovered yaw ≈ +7°');
+  near(sol.pitchDeg, 1.2, 0.3, 'recovered pitch ≈ +1.2°');
+
+  // Featureless ridge (straight line) must NOT produce a confident match.
+  const flat = new Float32Array(W).fill(120);
+  const flatMeas = new Float32Array(W);
+  for (let x = 0; x < W; x++) flatMeas[x] = 120 + (rnd() - 0.5) * 2;
+  const sol2 = solveAlignment(flatMeas, flat, ppd);
+  ok(!sol2.ok, `flat horizon is rejected (${sol2.reason})`);
+}
+
+console.log('align.js — edge detector finds a synthetic sky/terrain boundary');
+{
+  const W = 60, H = 100;
+  const boundary = (x) => 40 + 8 * Math.sin(x / 6);
+  const data = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      const sky = y < boundary(x);
+      data[i] = sky ? 190 : 70;
+      data[i + 1] = sky ? 205 : 80;
+      data[i + 2] = sky ? 240 : 55;
+      data[i + 3] = 255;
+    }
+  }
+  const yd = detectSkyline({ data, width: W, height: H }, { top: 10, bottom: 90 });
+  let maxErr = 0, misses = 0;
+  for (let x = 0; x < W; x++) {
+    if (yd[x] < 0) { misses++; continue; }
+    maxErr = Math.max(maxErr, Math.abs(yd[x] - boundary(x)));
+  }
+  ok(misses === 0, 'edge found in every column');
+  ok(maxErr <= 2.5, `edge within 2.5 px of truth (max err ${maxErr.toFixed(1)})`);
+}
+
+console.log('align.js — skylineColumns resamples a polyline per column');
+{
+  const pts = [{ x: 0, y: 10 }, { x: 100, y: 30 }, null, { x: 200, y: 50 }, { x: 300, y: 50 }];
+  const cols = skylineColumns(pts, 300, 200, 150);   // half-scale analysis
+  near(cols[0], 5, 0.6, 'left endpoint scaled');
+  near(cols[25], 10, 0.8, 'interpolated midpoint');
+  ok(!Number.isFinite(cols[60]), 'gap (behind camera) stays NaN');
+  near(cols[140], 25, 0.6, 'right segment resampled');
+}
+
+console.log(`\nALL ${pass} CHECKS PASSED`);

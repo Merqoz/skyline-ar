@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#0c1320" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<title>SkylineAR — point at a mountain, know its name</title>
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%230c1320'/><path d='M6 46 L20 24 L28 34 L38 16 L58 46 Z' fill='none' stroke='%23f5a353' stroke-width='4' stroke-linejoin='round'/></svg>" />
+<link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+
+<!-- Camera feed (AR mode) -->
+<video id="cam" autoplay muted playsinline></video>
+
+<!-- Render canvas: skyline, ridges, peaks, compass -->
+<canvas id="view"></canvas>
+
+<!-- ===== Start screen ===== -->
+<div id="startPanel" class="panel-screen">
+  <div class="start-inner">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" width="46" height="46" aria-hidden="true">
+        <path d="M6 46 L20 24 L28 34 L38 16 L58 46 Z" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linejoin="round"/>
+      </svg>
+      <h1>Skyline<span>AR</span></h1>
+    </div>
+    <p class="tagline">Point your phone at the horizon. See the terrain contour drawn over the real mountains, with peak names, heights and distances — computed live from elevation data for wherever you stand.</p>
+
+    <div class="loc-box">
+      <div class="loc-row">
+        <button id="btnUseGPS" class="btn ghost">Use my GPS position</button>
+        <span id="locStatus" class="loc-status">location not set</span>
+      </div>
+      <div class="loc-row">
+        <input id="inLat" type="text" inputmode="decimal" placeholder="latitude e.g. 62.5675" />
+        <input id="inLon" type="text" inputmode="decimal" placeholder="longitude e.g. 7.6870" />
+      </div>
+      <div class="loc-row">
+        <label for="selDist">View distance</label>
+        <select id="selDist">
+          <option value="30000">30 km</option>
+          <option value="50000" selected>50 km</option>
+          <option value="80000">80 km (more data)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="start-actions">
+      <button id="btnAR" class="btn primary">Start camera view</button>
+      <button id="btnVirtual" class="btn">Virtual panorama</button>
+    </div>
+    <p class="fineprint">Camera view needs a phone with GPS + compass, served over HTTPS.
+    Virtual panorama works anywhere — including this desktop.</p>
+    <p class="fineprint credits">Elevation: Terrain Tiles on AWS (Mapzen / SRTM et al.) · Peaks: © OpenStreetMap contributors</p>
+  </div>
+</div>
+
+<!-- ===== Loading overlay ===== -->
+<div id="progressPanel" class="panel-screen hidden">
+  <div class="progress-inner">
+    <div class="prog-ridge"><svg viewBox="0 0 200 40" preserveAspectRatio="none"><path id="progRidgePath" d="M0 40 L30 14 L55 28 L85 6 L120 30 L150 12 L200 40" fill="none" stroke="var(--accent)" stroke-width="2"/></svg></div>
+    <div id="progText" class="prog-text">Waking sensors…</div>
+    <div class="prog-bar"><div id="progFill"></div></div>
+    <div id="progSub" class="prog-sub"></div>
+  </div>
+</div>
+
+<!-- ===== Running HUD ===== -->
+<div id="hud" class="hidden">
+  <div id="statusPill" class="pill">—</div>
+  <div class="fab-col">
+    <button id="btnSettings" class="fab" title="Settings" aria-label="Settings">⚙</button>
+    <button id="btnAlign" class="fab hidden" title="Auto-align contour with camera" aria-label="Auto-align">⌖</button>
+    <button id="btnRefresh" class="fab" title="Recompute terrain here" aria-label="Recompute terrain">⟳</button>
+    <button id="btnResetCal" class="fab" title="Reset alignment" aria-label="Reset alignment">◎</button>
+    <button id="btnExit" class="fab" title="Exit" aria-label="Exit">✕</button>
+  </div>
+  <div id="hint" class="hint hidden">Tap ⌖ to auto-align the contour with the real ridge — or drag it by hand · pinch to match zoom</div>
+  <div id="card" class="card hidden"></div>
+</div>
+
+<!-- ===== Settings panel ===== -->
+<div id="settingsPanel" class="sheet hidden">
+  <div class="sheet-head">
+    <h2>Settings</h2>
+    <button id="btnCloseSettings" class="fab small">✕</button>
+  </div>
+  <label class="row">
+    <span>Camera field of view <em id="fovVal"></em></span>
+    <input id="rngFov" type="range" min="30" max="95" step="1" />
+  </label>
+  <label class="row check"><input id="chkLabels" type="checkbox" checked /> <span>Peak labels</span></label>
+  <label class="row check"><input id="chkRidges" type="checkbox" checked /> <span>Inner ridge lines</span></label>
+  <label class="row check"><input id="chkUnnamed" type="checkbox" /> <span>Include unnamed peaks</span></label>
+  <label class="row">
+    <span>View distance</span>
+    <select id="selDist2">
+      <option value="30000">30 km</option>
+      <option value="50000">50 km</option>
+      <option value="80000">80 km</option>
+    </select>
+  </label>
+  <div class="row">
+    <span>Offline terrain cache <em id="cacheInfo">—</em></span>
+    <button id="btnClearCache" class="btn ghost">Clear</button>
+  </div>
+  <div class="row calinfo">Alignment offset: <span id="calVal">0°</span> · double-tap the view to reset</div>
+</div>
+
+<div id="toasts"></div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
