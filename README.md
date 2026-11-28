@@ -26,10 +26,12 @@ skyline-ar/
 │   ├── sensors.js          device orientation → camera basis, GPS
 │   ├── camera.js           rear camera stream
 │   ├── align.js            auto-align: skyline detection + matching
-│   ├── renderer.js         canvas: contour, labels, compass, panorama
+│   ├── renderer.js         canvas: contour, labels, instruments, panorama
 │   └── ui.js               DOM panels, toasts, settings bindings
 └── test/
-    └── engine.test.mjs     39 checks on the pure math (npm test)
+    ├── engine.test.mjs      63 checks on the pure math
+    ├── render.test.mjs      headless draw test, 13 scenarios
+    └── integration.test.mjs mocked-network data flow (npm test)
 ```
 
 ## Run it (2 minutes)
@@ -60,15 +62,34 @@ Easier: use one of the hosted options above.
 
 ## Using it
 
+**Try it indoors first.** On the start screen tap **Try an example** (a
+viewpoint in Romsdalen) then **Virtual panorama** — you'll see the whole
+pipeline work on any device, no GPS or camera needed. Drag to look around,
+scroll or pinch to zoom.
+
+Then, for real:
+
 1. Open the URL on your phone, **outdoors with a view**.
 2. Tap **Start camera view**, grant motion, camera and location permissions.
-3. Wait ~5–20 s while elevation tiles stream in and the skyline is traced.
+3. Wait a few seconds: tiles download in parallel with a `23 / 99 tiles`
+   counter, then the skyline is traced. **Cancel** backs out if anything stalls.
 4. Point at the mountains. The orange-to-blue contour is the computed
    terrain silhouette; labels mark visible summits.
 
+The screen is kept awake while the camera view is running, and the app stops
+drawing when you switch away, so it survives a while in your hand.
+
 **Color = distance.** Amber parts of the contour are nearby ridges; glacial
-blue parts are far away. Faint inner lines are closer ridges standing in
-front of the main skyline.
+blue parts are far away — the legend at the bottom left gives the scale.
+Faint inner lines are closer ridges standing in front of the main skyline.
+
+**The instruments are world-anchored.** The compass ribbon rides the true
+horizon and tilts with the phone, so a tick sits exactly above the terrain
+bearing that direction. Aim steeply up and the ribbon slides to the edge of
+the view and goes dashed — still exact in azimuth, just no longer on the
+horizon. The pitch ladder down the left side reads your aim in degrees above
+or below horizontal, with 0° marked in amber. Both can be turned off in
+Settings.
 
 **Aim the crosshair** at a summit for its info card, or tap a label.
 Aiming at an unlabeled part of the ridge shows its distance and height.
@@ -84,9 +105,10 @@ That's why every app like this needs a nudge:
   ("no confident match") in clouds, fog or against featureless horizons —
   then fall back to:
 - **Drag sideways** until the drawn contour sits exactly on the real ridge.
-- **Pinch** until the drawn width of a mountain matches the camera image
-  (this calibrates the field-of-view for your specific camera; do this once
-  before auto-aligning for best results).
+- **Pinch** (or scroll, on a desktop) until the drawn width of a mountain
+  matches the camera image. The app already estimates your camera's field of
+  view from the video frame geometry, so this should only need a nudge —
+  but doing it once before auto-aligning gives the best result.
 - **Drag vertically** a little if the line floats above/below the ridge.
 - **Double-tap** to reset alignment. Waving the phone in a figure-8
   recalibrates the magnetometer itself — the app detects the jump and
@@ -120,9 +142,12 @@ before a hike. Shareable: `index.html?lat=62.5675&lon=7.687&virtual=1`.
 ## How it works
 
 1. **Elevation** — [Terrain Tiles on AWS Open Data](https://registry.opendata.aws/terrain-tiles/)
-   (Mapzen "Terrarium" encoding; SRTM/NED/GMTED composites). Tiles are
-   fetched lazily, decoded to metres, and cached. Zoom 12 near you,
-   coarser far away, capped at ~450 tiles.
+   (Mapzen "Terrarium" encoding; SRTM/NED/GMTED composites), served from
+   whichever regional mirror answers a probe first. Every tile the ray-march
+   will touch is worked out up front and downloaded 10 at a time, so the
+   march itself never waits on the network — about 100 tiles for a 50 km
+   view, roughly 8× faster than fetching them as needed. Zoom 12 near you,
+   coarser far away.
 2. **Skyline** — from your position (your elevation is read from the DEM,
    +2 m eye height) one ray is cast per 0.5° of azimuth. Marching outward,
    the running maximum of the *apparent elevation angle* — including Earth
@@ -136,7 +161,14 @@ before a hike. Shareable: `index.html?lat=62.5675&lon=7.687&virtual=1`.
    iOS compass correction via `webkitCompassHeading`) yields a true camera
    basis; every terrain point is projected through a pinhole model, so
    pitch, yaw *and roll* behave exactly like the real camera.
-5. **Auto-align** — one camera frame is scanned per pixel column for the
+5. **Instruments** — compass ticks and ladder rungs are projected through
+   the same pinhole camera as the terrain, each on the meridian of its own
+   azimuth, so they track the landscape through pitch, yaw and roll. Heading
+   is extracted from the camera basis by blending the forward vector with the
+   screen-up axis as the aim approaches vertical, which keeps the readout
+   steady when you point at a summit overhead (plain `atan2(f.x, f.y)` spins
+   on sensor noise there).
+6. **Auto-align** — one camera frame is scanned per pixel column for the
    sky/terrain boundary (luminance + blue-channel step). The computed
    skyline is slid across the detected one; the shift minimizing a trimmed
    mean of vertical residuals is the yaw error, the median residual the
@@ -150,7 +182,7 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # 39 checks, plain Node, no dependencies
+npm test        # 63 math checks, 13 render scenarios, 8 integration checks
 ```
 
 ## Troubleshooting
@@ -159,9 +191,12 @@ npm test        # 39 checks, plain Node, no dependencies
 |---|---|
 | "Camera API unavailable" | You're on plain HTTP. Host on HTTPS (see above). |
 | Contour rotated vs reality | Normal compass error — tap ⌖, or drag sideways to align. |
+| Compass ribbon is dashed | You're aiming too far up/down for the horizon to be in frame; it has pinned to the edge of the view. Azimuth is still correct. |
 | ⌖ says "no confident match" | Point at a well-lit, jagged ridge (not clouds, fog, or a flat horizon); calibrate FOV with a pinch first; or align by hand. |
 | Contour wrong shape entirely | GPS fix was bad; tap ⟳ after getting a better fix, or enter coordinates manually. |
 | "N elevation tiles didn't load" | Connection dropped mid-load — parts render as sea level. Tap ⟳ to retry the failed tiles. |
+| Stuck on the loading screen | Tap **Cancel**. Every request has a timeout, so it should never hang, but Cancel always gets you out. |
+| Screen dims while I'm using it | Wake lock isn't supported in that browser — add the app to your home screen, or raise the screen timeout. |
 | Mountains wider/narrower than the drawing | Pinch to calibrate FOV once. |
 | No peak names | Overpass mirror busy — contour still works; retry with ⟳ later. |
 | Works at home, blank in the mountains | No signal and the area wasn't cached yet — open the area once while online (virtual mode counts). |

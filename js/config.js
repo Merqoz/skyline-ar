@@ -5,8 +5,22 @@
 // Elevation raster: "Terrarium" PNG tiles from the AWS Open Data terrain set
 // (Mapzen heritage; SRTM/NED/GMTED/ETOPO composites). No key, CORS enabled.
 // elevation_m = (R * 256 + G + B / 256) - 32768
-export const TILE_URL = (z, x, y) =>
-  `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
+//
+// The dataset is mirrored in eu-central-1. We probe both once at startup and
+// keep whichever answers first, so European users get the near mirror while
+// anyone it refuses (or whose network blocks it) silently falls back to the
+// canonical us-east-1 bucket.
+export const TILE_HOSTS = [
+  (z, x, y) => `https://elevation-tiles-prod-eu.s3.eu-central-1.amazonaws.com/terrarium/${z}/${x}/${y}.png`,
+  (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`,
+];
+export const FALLBACK_TILE_HOST = TILE_HOSTS[TILE_HOSTS.length - 1];
+
+// Nothing may hang forever: every network call gets a deadline.
+export const TILE_TIMEOUT_MS = 15000;
+export const PROBE_TIMEOUT_MS = 6000;
+export const OVERPASS_TIMEOUT_MS = 30000;
+export const TILE_CONCURRENCY = 10;   // parallel tile downloads
 
 // Peak database: OpenStreetMap via Overpass (first endpoint that answers wins)
 export const OVERPASS_ENDPOINTS = [
@@ -26,7 +40,7 @@ export const EFFECTIVE_EARTH_RADIUS = 6371000 / (1 - 0.13); // ≈ 7,323,000 m
 
 export const EYE_HEIGHT_M = 2;          // observer eyes above the DEM surface
 export const AZ_STEP_DEG = 0.5;         // horizon angular resolution (720 rays)
-export const MAX_TILES = 450;           // hard safety cap on downloads
+export const MAX_TILES = 700;           // hard safety cap on downloads
 export const BAND_FRACTIONS = [0.1, 0.3, 0.6, 1.0]; // distance bands of maxDist
 
 // Zoom by distance: fine mesh close by, coarser far away (keeps tile count sane)
@@ -41,9 +55,11 @@ export function zoomForDistance(d) {
 // ---------------------------------------------------------------------------
 const DEFAULTS = {
   maxDist: 50000,      // metres
-  vFovDeg: 62,         // vertical field of view; pinch to calibrate
+  vFovDeg: 67,         // vertical field of view; auto-estimated from the camera
+  fovCalibrated: false,// true once the user pinches or auto-align solves scale
   showLabels: true,
   showRidges: true,
+  showInstruments: true,   // compass ribbon + pitch ladder
   includeUnnamed: false,
   lastLat: null,
   lastLon: null,

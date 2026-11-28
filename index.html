@@ -34,8 +34,9 @@
     <div class="loc-box">
       <div class="loc-row">
         <button id="btnUseGPS" class="btn ghost">Use my GPS position</button>
-        <span id="locStatus" class="loc-status">location not set</span>
+        <button id="btnExample" class="btn ghost">Try an example</button>
       </div>
+      <div class="loc-row"><span id="locStatus" class="loc-status">location not set</span></div>
       <div class="loc-row">
         <input id="inLat" type="text" inputmode="decimal" placeholder="latitude e.g. 62.5675" />
         <input id="inLon" type="text" inputmode="decimal" placeholder="longitude e.g. 7.6870" />
@@ -67,6 +68,7 @@
     <div id="progText" class="prog-text">Waking sensors…</div>
     <div class="prog-bar"><div id="progFill"></div></div>
     <div id="progSub" class="prog-sub"></div>
+    <button id="btnCancelLoad" class="btn ghost prog-cancel hidden">Cancel</button>
   </div>
 </div>
 
@@ -96,6 +98,7 @@
   </label>
   <label class="row check"><input id="chkLabels" type="checkbox" checked /> <span>Peak labels</span></label>
   <label class="row check"><input id="chkRidges" type="checkbox" checked /> <span>Inner ridge lines</span></label>
+  <label class="row check"><input id="chkInstruments" type="checkbox" checked /> <span>Compass ribbon &amp; pitch ladder</span></label>
   <label class="row check"><input id="chkUnnamed" type="checkbox" /> <span>Include unnamed peaks</span></label>
   <label class="row">
     <span>View distance</span>

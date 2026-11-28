@@ -66,6 +66,28 @@ export function dirFromAzEl(azDeg, elDeg) {
   return { x: Math.sin(az) * c, y: Math.cos(az) * c, z: Math.sin(el) };
 }
 
+/**
+ * Compass heading of a camera basis, stable at any aim including straight up.
+ *
+ * The obvious atan2(f.x, f.y) is ill-conditioned when the camera points
+ * steeply up or down: f's horizontal part shrinks to nothing and the heading
+ * spins on sensor noise — precisely when you're aiming at a summit above you.
+ * The screen-up axis u is horizontal in exactly that pose, and (for zero roll)
+ * ∓u agrees with f's horizontal direction everywhere else, so we blend toward
+ * it as the aim approaches vertical.
+ */
+export function headingFromBasis(f, u) {
+  const t = clamp((Math.abs(f.z) - 0.85) / 0.12, 0, 1);
+  const s = f.z >= 0 ? -1 : 1;              // camera up → use −u, down → +u
+  const x = f.x * (1 - t) + s * u.x * t;
+  const y = f.y * (1 - t) + s * u.y * t;
+  if (Math.abs(x) < 1e-12 && Math.abs(y) < 1e-12) return 0;
+  return wrap360(Math.atan2(x, y) * RAD);
+}
+
+/** Elevation angle of the aim direction, degrees (+ up). */
+export const pitchFromBasis = (f) => Math.asin(clamp(f.z, -1, 1)) * RAD;
+
 const CARDINALS = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
 export function cardinal(deg) {
   return CARDINALS[Math.round(wrap360(deg) / 22.5) % 16];

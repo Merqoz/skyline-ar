@@ -34,7 +34,9 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;                      // Overpass POSTs pass through
 
   const url = new URL(req.url);
-  if (url.hostname === 's3.amazonaws.com' && url.pathname.includes('/terrarium/')) {
+  // Terrain tiles from either regional mirror (see TILE_HOSTS in config.js).
+  if (url.pathname.includes('/terrarium/') &&
+      (url.hostname.includes('elevation-tiles-prod') || url.hostname.endsWith('amazonaws.com'))) {
     e.respondWith(tileCacheFirst(req));
   } else if (url.origin === self.location.origin) {
     e.respondWith(shellNetworkFirst(req));

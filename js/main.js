@@ -10,7 +10,7 @@
 import { EYE_HEIGHT_M, TILE_CACHE_NAME, settings, saveSettings } from './config.js';
 import { DEG, clamp, fmtElev, wrap360 } from './geo.js';
 import { TileStore } from './elevation.js';
-import { computeHorizon } from './horizon.js';
+import { computeHorizon, planTiles } from './horizon.js';
 import { fetchPeaks, annotatePeaks } from './peaks.js';
 import { OrientationTracker, VirtualOrientation, LocationTracker } from './sensors.js';
 import { Camera } from './camera.js';
@@ -41,6 +41,10 @@ const app = {
   cardArmedAt: 0,
   lastResult: null,
   hintShown: false,
+  starting: false,
+  epoch: 0,              // bumped whenever a load is superseded or cancelled
+  abort: null,           // AbortController for the in-flight terrain load
+  wakeLock: null,
 };
 
 // Render-on-change: the loop only redraws when the view moved or something
@@ -68,6 +72,15 @@ $('btnUseGPS').onclick = async () => {
   }
 };
 
+// A known-good viewpoint, so the app can be tried indoors before trusting
+// it on a summit: Åndalsnes, ringed by the Romsdalen walls.
+$('btnExample').onclick = () => {
+  $('inLat').value = '62.56750';
+  $('inLon').value = '7.68700';
+  ui.setLocStatus('example: Åndalsnes, Romsdalen', true);
+  ui.toast('Example position set — try "Virtual panorama".', { ttl: 4000 });
+};
+
 $('btnAR').onclick = () => startSession('ar');
 $('btnVirtual').onclick = () => startSession('virtual');
 
@@ -78,6 +91,7 @@ $('btnExit').onclick = () => stopSession();
 $('btnResetCal').onclick = () => resetAlignment();
 $('btnRefresh').onclick = () => { if (app.pos) loadTerrain(app.pos.lat, app.pos.lon); };
 
+ui.onCancelLoad = () => cancelLoading();
 ui.onViewDistChanged = () => { if (app.running && app.pos) loadTerrain(app.pos.lat, app.pos.lon); };
 ui.onSettingsChanged = (what) => {
   ui.syncFov();
@@ -110,7 +124,12 @@ function readManualCoords() {
 // ===========================================================================
 
 async function startSession(mode) {
+  if (app.starting || app.running) return;   // ignore a double tap
+  app.starting = true;
   app.mode = mode;
+  // Must be reset per session: a previous virtual run leaves this true, which
+  // would send AR calibration drags to a tracker that has no heading field.
+  app.dragLook = (mode === 'virtual');
   $('btnAlign').classList.toggle('hidden', mode !== 'ar');
   ui.showProgress(mode === 'ar' ? 'Waking sensors…' : 'Preparing panorama…');
 
@@ -129,12 +148,12 @@ async function startSession(mode) {
       ui.progress('Starting camera…', 0.05, '');
       try {
         await camera.start();
+        autoFov();
       } catch (e) {
         ui.toast(`${e.message} Continuing without camera.`, { error: true, ttl: 6000 });
       }
     } else {
       app.tracker = new VirtualOrientation();
-      app.dragLook = true;
     }
 
     // --- position ---
@@ -147,7 +166,7 @@ async function startSession(mode) {
         app.gpsAccuracy = p.coords.accuracy;
       } catch (e) {
         ui.toast(e.message, { error: true, ttl: 7000 });
-        ui.showStart();
+        abandonStart();
         return;
       }
     }
@@ -157,7 +176,8 @@ async function startSession(mode) {
     saveSettings();
 
     // --- terrain ---
-    await loadTerrain(pos.lat, pos.lon);
+    const horizon = await loadTerrain(pos.lat, pos.lon);
+    if (!horizon) { abandonStart(); return; }   // cancelled or superseded
 
     // --- go live ---
     app.running = true;
@@ -168,18 +188,35 @@ async function startSession(mode) {
 
     if (mode === 'ar') {
       location.watch(onPositionUpdate);
+      keepAwake();
       setTimeout(checkSensorReality, 1600);
       if (!app.hintShown) { ui.hint(true); app.hintShown = true; setTimeout(() => ui.hint(false), 9000); }
     }
   } catch (e) {
     console.error(e);
     ui.toast(`Could not start: ${e.message ?? e}`, { error: true, ttl: 8000 });
-    ui.showStart();
+    abandonStart();
+  } finally {
+    app.starting = false;
   }
+}
+
+/** Back out of a half-started session without leaving the camera running. */
+function abandonStart() {
+  camera.stop();
+  location.stop();
+  releaseWake();
+  if (app.tracker instanceof OrientationTracker) app.tracker.stop();
+  app.tracker = null;
+  ui.showStart();
 }
 
 function stopSession() {
   app.running = false;
+  app.epoch++;
+  app.abort?.abort(new Error('session ended'));
+  app.abort = null;
+  releaseWake();
   cancelAnimationFrame(app.raf);
   camera.stop();
   location.stop();
@@ -189,8 +226,45 @@ function stopSession() {
   app.rawPeaks = null;
   renderer.setHorizon(null);
   renderer.setPeaks([]);
+  app.lastResult = null;
   ui.toggleSettings(false);
+  ui.setCancelVisible(false);
   ui.showStart();
+}
+
+/** Abort a terrain load from the progress screen and go back to the start. */
+function cancelLoading() {
+  app.epoch++;
+  app.abort?.abort(new DOMException('cancelled', 'AbortError'));
+  app.abort = null;
+  if (app.running) { ui.setCancelVisible(false); ui.showHUD(); }
+  else { ui.setCancelVisible(false); abandonStart(); }
+}
+
+// ---- screen wake lock: standing outdoors, the screen must not sleep -------
+async function keepAwake() {
+  try { app.wakeLock = await navigator.wakeLock?.request('screen') ?? null; }
+  catch { /* unsupported or denied — not fatal */ }
+}
+function releaseWake() {
+  try { app.wakeLock?.release(); } catch { /* ignore */ }
+  app.wakeLock = null;
+}
+
+/**
+ * Set the field of view from the camera's own frame geometry, unless the
+ * user has already calibrated it by hand. Re-run on rotation, because the
+ * cover-crop (and therefore the visible FOV) changes with screen shape.
+ */
+function autoFov() {
+  if (settings.fovCalibrated || !camera.stream) return;
+  const f = camera.estimateFov(canvas.clientWidth, canvas.clientHeight);
+  if (f && f > 25 && f < 100) {
+    settings.vFovDeg = Math.round(f * 10) / 10;
+    ui.syncFov();
+    saveSettings();
+    invalidate();
+  }
 }
 
 /** Desktop / sensor-less fallback: keep AR visuals, steer by dragging. */
@@ -199,9 +273,12 @@ function checkSensorReality() {
   if (!(t instanceof OrientationTracker) || !app.running) return;
   if (!t.hasEvent) {
     const v = new VirtualOrientation();
-    v.pitch = 2;
+    // Carry the current aim over so the view doesn't snap to north.
+    v.heading = app.lastResult?.heading ?? 0;
+    v.pitch = clamp(app.lastResult?.pitch ?? 2, -40, 60);
     app.tracker = v;
     app.dragLook = true;
+    invalidate();
     ui.toast('No motion sensors detected — drag to look around.', { ttl: 6000 });
   } else if (!t.absolute) {
     ui.toast('Compass not available — drag sideways until the contour matches.', { ttl: 7000 });
@@ -213,64 +290,94 @@ function checkSensorReality() {
 // ===========================================================================
 
 async function loadTerrain(lat, lon) {
+  const myEpoch = ++app.epoch;
+  app.abort?.abort(new Error('superseded'));
+  const ac = new AbortController();
+  app.abort = ac;
+  const stale = () => myEpoch !== app.epoch;
+
   const wasRunning = app.running;
-  if (wasRunning) ui.showProgress('Reading the landscape…');
-  else ui.progress('Reading the landscape…', 0.1, '');
+  ui.showProgress('Looking up the elevation service…');
+  ui.setCancelVisible(true);
 
   store.clearFailed();                     // give bad tiles another chance on ⟳
   const failedBefore = store.failedCount;
-  store.onTile = (n) => ui.progress(null, null, `${n} elevation tiles`);
 
-  const horizon = await computeHorizon(store, lat, lon, settings.maxDist, (f) => {
-    ui.progress('Tracing the skyline…', 0.1 + f * 0.9, null);
-  });
+  try {
+    // Download every tile the ray-march will touch, in parallel, before it
+    // starts. Fetching lazily mid-march serialises ~100 round trips.
+    const plan = planTiles(lat, lon, settings.maxDist);
+    await store.prefetch(plan, (done, total) => {
+      const pct = total ? done / total : 1;
+      ui.progress(done >= total && total ? 'Terrain ready…' : 'Downloading terrain…',
+        0.04 + pct * 0.55,
+        total ? `${done} / ${total} tiles` : 'already cached');
+    }, ac.signal);
+    if (stale()) return null;
 
-  app.horizon = horizon;
-  app.pos = { lat, lon };
-  renderer.setHorizon(horizon);
-  renderer.setPeaks([]);
-  invalidate();
+    const horizon = await computeHorizon(store, lat, lon, settings.maxDist, (f) => {
+      ui.progress('Tracing the skyline…', 0.6 + f * 0.4, null);
+    }, ac.signal);
+    if (stale()) return null;
 
-  const failedNow = store.failedCount - failedBefore;
-  if (failedNow > 2) {
-    ui.toast(
-      `${failedNow} elevation tiles didn't load — parts of the contour may be flat or missing. Tap ⟳ to retry.`,
-      { error: true, ttl: 8000 });
+    app.horizon = horizon;
+    app.pos = { lat, lon };
+    renderer.setHorizon(horizon);
+    renderer.setPeaks([]);
+    invalidate();
+
+    const failedNow = store.failedCount - failedBefore;
+    if (failedNow > 2) {
+      ui.toast(
+        `${failedNow} elevation tiles didn't load — parts of the contour may be flat or missing. Tap ⟳ to retry.`,
+        { error: true, ttl: 8000 });
+    }
+
+    // Face the most dramatic direction first in virtual mode.
+    if (app.tracker instanceof VirtualOrientation) {
+      let best = 0;
+      for (let i = 0; i < horizon.n; i++) if (horizon.skyline[i] > horizon.skyline[best]) best = i;
+      app.tracker.heading = best * horizon.azStep;
+      app.tracker.pitch = clamp(horizon.skyline[best] * 0.5, 0, 12);
+    }
+
+    ui.setCancelVisible(false);
+    if (wasRunning) ui.showHUD();
+
+    // Peak names load in the background — the contour never waits for them.
+    loadPeaks(lat, lon, myEpoch).catch(() => {});
+    return horizon;
+  } catch (e) {
+    if (e?.name === 'AbortError' || stale()) return null;
+    throw e;
   }
-
-  // Face the most dramatic direction first in virtual mode.
-  if (app.tracker instanceof VirtualOrientation) {
-    let best = 0;
-    for (let i = 0; i < horizon.n; i++) if (horizon.skyline[i] > horizon.skyline[best]) best = i;
-    app.tracker.heading = best * horizon.azStep;
-    app.tracker.pitch = clamp(horizon.skyline[best] * 0.5, 0, 12);
-  }
-
-  if (wasRunning) ui.showHUD();
-
-  // Peak names load in the background — the contour never waits for them.
-  loadPeaks(lat, lon).catch(() => {});
-  return horizon;
 }
 
-async function loadPeaks(lat, lon) {
+async function loadPeaks(lat, lon, epoch) {
   try {
-    app.rawPeaks = await fetchPeaks(lat, lon, settings.maxDist);
+    const raw = await fetchPeaks(lat, lon, settings.maxDist, app.abort?.signal);
+    if (epoch !== app.epoch) return;          // a newer load superseded us
+    app.rawPeaks = raw;
   } catch (e) {
-    ui.toast('Peak database unreachable — contour works, names will be missing.', { error: true, ttl: 6000 });
+    if (e?.name === 'AbortError' || epoch !== app.epoch) return;
+    ui.toast('Peak names unavailable right now — the contour still works. Tap ⟳ to retry.',
+      { error: true, ttl: 6000 });
     return;
   }
-  await reAnnotatePeaks();
+  await reAnnotatePeaks(epoch);
 }
 
-async function reAnnotatePeaks() {
+async function reAnnotatePeaks(epoch = app.epoch) {
   if (!app.horizon || !app.rawPeaks) return;
   const peaks = await annotatePeaks(app.rawPeaks, store, app.horizon, {
     includeUnnamed: settings.includeUnnamed,
   });
+  if (epoch !== app.epoch || !app.running) return;
   renderer.setPeaks(peaks);
   invalidate();
-  if (peaks.length) ui.toast(`${peaks.length} visible peaks identified`, { ttl: 3000 });
+  ui.toast(peaks.length
+    ? `${peaks.length} visible peaks identified`
+    : 'No named peaks in view from here', { ttl: 3000 });
 }
 
 function onPositionUpdate(p) {
@@ -330,10 +437,10 @@ function startLoop() {
 
     if (t - lastPill > 250) {
       lastPill = t;
-      const hp = app.tracker.headingPitch();
+      const r = app.lastResult;
       const bits = [];
       if (app.horizon) bits.push(`⛰ ${fmtElev(app.horizon.obsElev - EYE_HEIGHT_M)}`);
-      bits.push(`${Math.round(wrap360(hp.heading))}°`);
+      if (r) bits.push(`${Math.round(r.heading)}° ${r.pitch >= 0 ? '+' : ''}${r.pitch.toFixed(0)}°`);
       if (app.gpsAccuracy != null && app.mode === 'ar') bits.push(`gps ±${Math.round(app.gpsAccuracy)} m`);
       ui.pill(bits.join(' · '));
     }
@@ -365,9 +472,8 @@ function updateCenterCard() {
   }
 
   if (renderer.selectedId !== null) { renderer.selectedId = null; invalidate(); }
-  if (center && app.tracker) {
-    const pitch = app.tracker.headingPitch().pitch;
-    if (Math.abs(pitch - center.angle) < 1.6 && center.dist > 0) {
+  if (center) {
+    if (Math.abs(app.lastResult.pitch - center.angle) < 1.6 && center.dist > 0) {
       const key = `r${Math.round(center.az / 4)}`;
       if (key !== app.lastCardKey) {
         app.lastCardKey = key;
@@ -416,8 +522,10 @@ function startGestures() {
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       if (pinchStartDist > 0) {
         settings.vFovDeg = clamp(pinchStartFov * (pinchStartDist / d), 30, 95);
+        if (app.mode === 'ar') settings.fovCalibrated = true;
         ui.syncFov();
         saveSettings();
+        invalidate();
       }
       return;
     }
@@ -437,6 +545,17 @@ function startGestures() {
       if (dragMoved > 30) ui.hint(false);
     }
   });
+
+  canvas.addEventListener('wheel', (e) => {
+    if (!app.running) return;
+    e.preventDefault();
+    const k = Math.exp(Math.sign(e.deltaY) * 0.08);
+    settings.vFovDeg = clamp(settings.vFovDeg * k, 30, 95);
+    if (app.mode === 'ar') settings.fovCalibrated = true;
+    ui.syncFov();
+    saveSettings();
+    invalidate();
+  }, { passive: false });
 
   const end = (e) => {
     pointers.delete(e.pointerId);
@@ -475,6 +594,12 @@ function handleTap(x, y) {
 }
 
 function resetAlignment() {
+  if (app.tracker instanceof VirtualOrientation) {
+    app.tracker.pitch = 0;
+    invalidate();
+    ui.toast('View levelled', { ttl: 1800 });
+    return;
+  }
   if (app.tracker instanceof OrientationTracker) {
     app.tracker.manualYaw = 0;
     app.tracker.manualPitch = 0;
@@ -558,6 +683,31 @@ ui.onClearCache = async () => {
     ui.toast('Could not clear the cache in this browser.', { error: true, ttl: 3500 });
   }
 };
+
+// Stop drawing while the app is in the background, and pick the wake lock
+// back up on return (the browser drops it whenever the page is hidden).
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    cancelAnimationFrame(app.raf);
+    app.raf = 0;
+    releaseWake();
+  } else if (app.running) {
+    invalidate();
+    cancelAnimationFrame(app.raf);
+    startLoop();
+    if (app.mode === 'ar') keepAwake();
+  }
+});
+
+// Rotating the phone changes the camera's cover-crop, so the visible field
+// of view changes with it.
+const onGeometryChange = () => {
+  invalidate();
+  if (app.running && app.mode === 'ar') setTimeout(autoFov, 250);
+};
+window.addEventListener('resize', onGeometryChange);
+window.addEventListener('orientationchange', onGeometryChange);
+screen.orientation?.addEventListener?.('change', onGeometryChange);
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {

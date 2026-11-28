@@ -129,6 +129,7 @@ html, body {
 }
 #progFill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--far)); transition: width .2s ease; }
 .prog-sub { margin-top: 10px; color: var(--snow-dim); font-size: 13px; font-family: ui-monospace, monospace; }
+.prog-cancel { margin-top: 22px; }
 
 /* ---------- HUD ---------- */
 .pill {

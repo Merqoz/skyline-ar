@@ -5,7 +5,7 @@
   "private": true,
   "description": "Browser-based PeakVisor-style mountain identifier — terrain contour AR from open elevation data.",
   "scripts": {
-    "test": "node test/engine.test.mjs",
+    "test": "node test/engine.test.mjs && node test/render.test.mjs && node test/integration.test.mjs",
     "start": "npx http-server -c-1"
   },
   "license": "MIT"

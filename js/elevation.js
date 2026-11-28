@@ -1,13 +1,41 @@
 // ---------------------------------------------------------------------------
-// TileStore — lazy-loading digital elevation model.
+// TileStore — the digital elevation model.
 //
-// Tiles are 256×256 Terrarium PNGs. Each is decoded once into a Float32Array
-// of metres and cached for the session. Sampling has a synchronous fast path
-// (tile already decoded) so the horizon ray-marcher stays cheap.
+// Tiles are 256×256 Terrarium PNGs decoded once into Int16 metres and cached
+// for the session. The critical design point is that the horizon ray-marcher
+// must never wait on the network: every tile it will touch is planned and
+// downloaded in parallel first (see prefetch), so the march itself runs as
+// pure synchronous maths. Fetching lazily inside the march turns one round
+// trip per tile into a serial stall and makes first load take half a minute.
 // ---------------------------------------------------------------------------
 
-import { TILE_URL, MAX_TILES, zoomForDistance } from './config.js';
+import { TILE_HOSTS, FALLBACK_TILE_HOST, TILE_TIMEOUT_MS, PROBE_TIMEOUT_MS,
+         TILE_CONCURRENCY, MAX_TILES, zoomForDistance } from './config.js';
 import { lonLatToGlobalPx } from './geo.js';
+
+/** fetch with a hard deadline, plus an optional external abort signal. */
+export async function fetchWithTimeout(url, ms, outerSignal) {
+  if (outerSignal?.aborted) throw new DOMException('cancelled', 'AbortError');
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new Error('timeout')), ms);
+  const onAbort = () => ac.abort(outerSignal.reason);
+  outerSignal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await fetch(url, { signal: ac.signal });
+  } finally {
+    clearTimeout(timer);
+    outerSignal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/** Run `fn` over items with bounded concurrency. */
+async function pool(items, limit, fn) {
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) await fn(items[next++]);
+  });
+  await Promise.all(workers);
+}
 
 export class TileStore {
   constructor() {
@@ -16,6 +44,7 @@ export class TileStore {
     this.loadedCount = 0;
     this.failedCount = 0;
     this.clock = 0;             // monotonic counter for LRU eviction
+    this.host = null;           // chosen tile mirror (null until probed)
     this.onTile = null;         // progress callback
 
     this._cv = document.createElement('canvas');
@@ -40,6 +69,27 @@ export class TileStore {
   /** Forget failed tiles so the next terrain load re-fetches them. */
   clearFailed() {
     for (const [k, t] of this.tiles) if (t.status !== 'ok') this.tiles.delete(k);
+  }
+
+  /**
+   * Pick the fastest reachable mirror, once per session. Races a probe of the
+   * single world tile (z0) against every host; the first that answers wins.
+   * If none does, we keep the canonical bucket and let normal errors surface.
+   */
+  async chooseHost() {
+    if (this.host) return this.host;
+    const probe = async (host) => {
+      const res = await fetchWithTimeout(host(0, 0, 0), PROBE_TIMEOUT_MS);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await res.arrayBuffer();
+      return host;
+    };
+    try {
+      this.host = await Promise.any(TILE_HOSTS.map(probe));
+    } catch {
+      this.host = FALLBACK_TILE_HOST;
+    }
+    return this.host;
   }
 
   _locate(lat, lon, z) {
@@ -76,26 +126,46 @@ export class TileStore {
   /** Make sure the tile containing (lat, lon) at zoom z is in memory. */
   ensure(lat, lon, z) {
     const { tx, ty } = this._locate(lat, lon, z);
-    return this._fetchTile(z, tx, ty);
+    return this.fetchTile(z, tx, ty);
   }
 
-  _fetchTile(z, x, y) {
+  /**
+   * Download every planned tile in parallel. `plan` comes from planTiles()
+   * in horizon.js, so after this resolves the ray-march needs no network.
+   */
+  async prefetch(plan, onProgress, signal) {
+    await this.chooseHost();
+    const missing = plan.filter(t => !this.tiles.has(`${t.z}/${t.x}/${t.y}`));
+    let done = 0;
+    onProgress?.(0, missing.length);
+    await pool(missing, TILE_CONCURRENCY, async (t) => {
+      if (signal?.aborted) return;
+      await this.fetchTile(t.z, t.x, t.y, signal);
+      onProgress?.(++done, missing.length);
+    });
+    return missing.length;
+  }
+
+  fetchTile(z, x, y, signal) {
     const key = `${z}/${x}/${y}`;
     if (this.tiles.has(key)) return Promise.resolve();
     if (this.pending.has(key)) return this.pending.get(key);
 
-    // Working-set cap: evict cold tiles instead of silently failing new
-    // ones. With the service-worker cache (sw.js) a re-fetch of an evicted
-    // tile is a local disk read, so this bounds memory without losing data.
-    if (this.tiles.size + this.pending.size >= MAX_TILES) this._evict(48);
+    // Working-set cap: evict cold tiles instead of silently failing new ones.
+    // With the service-worker cache (sw.js) a re-fetch is a local disk read.
+    if (this.tiles.size + this.pending.size >= MAX_TILES) this._evict(64);
 
     const p = (async () => {
       try {
-        const res = await fetch(TILE_URL(z, x, y));
+        const url = (this.host ?? FALLBACK_TILE_HOST)(z, x, y);
+        const res = await fetchWithTimeout(url, TILE_TIMEOUT_MS, signal);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const bmp = await createImageBitmap(await res.blob());
+        // Decode is synchronous, so the shared scratch canvas is safe even
+        // with many fetches in flight.
         this._ctx.drawImage(bmp, 0, 0);
         const img = this._ctx.getImageData(0, 0, 256, 256).data;
+        bmp.close?.();
         // Int16 metres: half the RAM of floats; the ±0.5 m rounding is noise
         // next to the DEM's own ~30 m horizontal resolution.
         const data = new Int16Array(256 * 256);
@@ -105,7 +175,7 @@ export class TileStore {
         this.tiles.set(key, { status: 'ok', data, used: ++this.clock });
         this.loadedCount++;
       } catch (_) {
-        // Ocean tiles and network hiccups land here → treat as sea level.
+        // Ocean tiles, timeouts and network hiccups land here → sea level.
         this.tiles.set(key, { status: 'bad', used: ++this.clock });
         this.failedCount++;
       } finally {
@@ -119,8 +189,8 @@ export class TileStore {
   }
 
   /**
-   * Async sample at a point that sits `distFromObserver` metres away
-   * (distance chooses the zoom level). Always resolves to a number.
+   * Async sample at a point `distFromObserver` metres away (distance picks
+   * the zoom). Always resolves to a number.
    */
   async sample(lat, lon, distFromObserver) {
     const z = zoomForDistance(distFromObserver);

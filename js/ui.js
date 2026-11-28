@@ -18,21 +18,32 @@ export class UI {
       selDist: $('selDist'), selDist2: $('selDist2'),
       rngFov: $('rngFov'), fovVal: $('fovVal'), calVal: $('calVal'),
       chkLabels: $('chkLabels'), chkRidges: $('chkRidges'), chkUnnamed: $('chkUnnamed'),
+      chkInstruments: $('chkInstruments'),
     };
     this.onSettingsChanged = null;
     this.onViewDistChanged = null;
     this.onClearCache = null;
+    this.onCancelLoad = null;
     this.onSettingsOpened = null;
     this._cardTimer = null;
     this._bindSettings();
   }
 
   // ---- start / progress / hud visibility ----
-  showStart() { this.el.start.classList.remove('hidden'); this.el.hud.classList.add('hidden'); this.el.progress.classList.add('hidden'); }
+  showStart() {
+    this.el.start.classList.remove('hidden');
+    this.el.hud.classList.add('hidden');
+    this.el.progress.classList.add('hidden');
+    this.setCancelVisible(false);
+  }
   showProgress(text) {
     this.el.start.classList.add('hidden');
     this.el.progress.classList.remove('hidden');
     this.progress(text, 0, '');
+  }
+
+  setCancelVisible(show) {
+    $('btnCancelLoad').classList.toggle('hidden', !show);
   }
   progress(text, frac, sub) {
     if (text != null) this.el.progText.textContent = text;
@@ -117,6 +128,7 @@ export class UI {
     e.fovVal.textContent = `${settings.vFovDeg}°`;
     e.chkLabels.checked = settings.showLabels;
     e.chkRidges.checked = settings.showRidges;
+    e.chkInstruments.checked = settings.showInstruments;
     e.chkUnnamed.checked = settings.includeUnnamed;
     e.selDist.value = String(settings.maxDist);
     e.selDist2.value = String(settings.maxDist);
@@ -129,6 +141,11 @@ export class UI {
     };
     e.chkLabels.onchange = () => { settings.showLabels = e.chkLabels.checked; saveSettings(); this.onSettingsChanged?.(); };
     e.chkRidges.onchange = () => { settings.showRidges = e.chkRidges.checked; saveSettings(); this.onSettingsChanged?.(); };
+    e.chkInstruments.onchange = () => {
+      settings.showInstruments = e.chkInstruments.checked;
+      saveSettings();
+      this.onSettingsChanged?.();
+    };
     e.chkUnnamed.onchange = () => {
       settings.includeUnnamed = e.chkUnnamed.checked;
       saveSettings();
@@ -145,6 +162,7 @@ export class UI {
     e.selDist2.onchange = () => distChange(e.selDist2.value);
 
     $('btnClearCache').onclick = () => this.onClearCache?.();
+    $('btnCancelLoad').onclick = () => this.onCancelLoad?.();
     $('btnCloseSettings').onclick = () => this.toggleSettings(false);
   }
 

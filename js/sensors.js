@@ -20,7 +20,7 @@
 // (drag to align) is always applied on top.
 // ---------------------------------------------------------------------------
 
-import { DEG, RAD, angDiff, dirFromAzEl, wrap360 } from './geo.js';
+import { DEG, angDiff, dirFromAzEl, headingFromBasis, pitchFromBasis, wrap360 } from './geo.js';
 
 // ----- small vector kit -----------------------------------------------------
 const v3 = (x, y, z) => ({ x, y, z });
@@ -156,11 +156,8 @@ export class OrientationTracker {
   }
 
   headingPitch() {
-    const { f } = this.getBasis();
-    return {
-      heading: wrap360(Math.atan2(f.x, f.y) * RAD),
-      pitch: Math.asin(Math.max(-1, Math.min(1, f.z))) * RAD,
-    };
+    const { f, u } = this.getBasis();
+    return { heading: headingFromBasis(f, u), pitch: pitchFromBasis(f) };
   }
 }
 

@@ -5,11 +5,11 @@
 // the DEM so hidden summits don't get labelled onto the ridge in front.
 // ---------------------------------------------------------------------------
 
-import { OVERPASS_ENDPOINTS } from './config.js';
+import { OVERPASS_ENDPOINTS, OVERPASS_TIMEOUT_MS } from './config.js';
 import { bearing, haversine } from './geo.js';
 import { apparentAngle, horizonAngleAt, isPeakVisible } from './horizon.js';
 
-export async function fetchPeaks(lat, lon, radiusM) {
+export async function fetchPeaks(lat, lon, radiusM, signal) {
   const r = Math.min(Math.round(radiusM), 80000);
   const q = `[out:json][timeout:25];
 (
@@ -21,11 +21,19 @@ out body 800;`;
   let lastErr = null;
   for (const url of OVERPASS_ENDPOINTS) {
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: 'data=' + encodeURIComponent(q),
-      });
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(new Error('timeout')), OVERPASS_TIMEOUT_MS);
+      signal?.addEventListener('abort', () => ac.abort(signal.reason), { once: true });
+      let res;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: 'data=' + encodeURIComponent(q),
+          signal: ac.signal,
+        });
+      } finally { clearTimeout(timer); }
+      if (signal?.aborted) throw new DOMException('cancelled', 'AbortError');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       return (json.elements || []).map(el => ({
@@ -42,10 +50,24 @@ out body 800;`;
   throw lastErr ?? new Error('No Overpass endpoint reachable');
 }
 
+/**
+ * OSM `ele` is free text in practice: "1234", "1234 m", "1.234,5", "4,007 ft".
+ * Parse the leading number, honour an explicit feet unit, and reject values
+ * outside anything on Earth so a typo can't put a summit in the stratosphere.
+ */
 function parseEle(v) {
   if (v == null) return null;
-  const n = parseFloat(String(v).replace(',', '.'));
-  return Number.isFinite(n) ? n : null;
+  let t = String(v).trim().toLowerCase();
+  const feet = /(ft|feet|')\s*$/.test(t);
+  t = t.replace(/(\d)[\s\u00a0]+(?=\d)/g, '$1');   // "1 200" → "1200"
+  t = t.replace(/[^0-9.,+-].*$/, '').trim();
+  // "1.234,5" is European decimal notation; "1,234.5" is thousands-separated.
+  if (/,\d{1,2}$/.test(t)) t = t.replace(/\./g, '').replace(',', '.');
+  else t = t.replace(/,/g, '');
+  const n = parseFloat(t);
+  if (!Number.isFinite(n)) return null;
+  const m = feet ? n * 0.3048 : n;
+  return (m > -500 && m < 9000) ? m : null;
 }
 
 /**
@@ -76,9 +98,22 @@ export async function annotatePeaks(rawPeaks, store, horizon, { includeUnnamed }
 
   // Biggest first; cap the candidate set before the (pricier) LOS tests.
   peaks.sort((a, b) => (b.ele ?? 0) - (a.ele ?? 0));
-  const candidates = peaks.slice(0, 140);
 
+  // Drop duplicate nodes for the same summit (OSM often has several).
+  const deduped = [];
+  for (const p of peaks) {
+    if (!deduped.some(q => haversine(p.lat, p.lon, q.lat, q.lon) < 150)) deduped.push(p);
+  }
+  const candidates = deduped.slice(0, 140);
+
+  let since = performance.now();
   for (const p of candidates) {
+    // Line-of-sight tests are pure maths once tiles are cached; breathe
+    // every few milliseconds so the view keeps rendering while they run.
+    if (performance.now() - since > 12) {
+      await new Promise(r => setTimeout(r, 0));
+      since = performance.now();
+    }
     const hAng = horizonAngleAt(horizon, p.az);
     if (p.angle >= hAng - 0.12) {
       // At (or above) the computed skyline → it *is* the skyline here.
@@ -89,6 +124,16 @@ export async function annotatePeaks(rawPeaks, store, horizon, { includeUnnamed }
       p.onSkyline = false;
       p.visible = await isPeakVisible(store, lat, lon, obsElev, p);
     }
+
+    // Label priority. "Relief" is how far the summit stands clear of the
+    // horizon a couple of degrees to either side — a cheap prominence proxy.
+    // A lone horn outranks a high point on a long plateau, which is what the
+    // eye actually looks for.
+    const relief = p.angle - Math.max(
+      horizonAngleAt(horizon, p.az - 2.5),
+      horizonAngleAt(horizon, p.az + 2.5));
+    p.relief = relief;
+    p.score = relief * 2.5 + p.angle + (p.onSkyline ? 1.5 : 0);
   }
 
   return candidates.filter(p => p.visible);

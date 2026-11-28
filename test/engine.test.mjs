@@ -5,9 +5,10 @@ import assert from 'node:assert';
 // --- shims for sensors.js ---
 globalThis.window = globalThis;
 globalThis.screen = { orientation: { angle: 0 } };
+globalThis.document = { createElement: () => ({ getContext: () => ({}) }) };
 
 const geo = await import('../js/geo.js');
-const { computeHorizon, apparentAngle, horizonAngleAt } = await import('../js/horizon.js');
+const { computeHorizon, apparentAngle, horizonAngleAt, sampleHorizon, planTiles } = await import('../js/horizon.js');
 const { OrientationTracker, VirtualOrientation } = await import('../js/sensors.js');
 const { detectSkyline, skylineColumns, solveAlignment } = await import('../js/align.js');
 
@@ -174,6 +175,112 @@ console.log('align.js — skylineColumns resamples a polyline per column');
   near(cols[25], 10, 0.8, 'interpolated midpoint');
   ok(!Number.isFinite(cols[60]), 'gap (behind camera) stays NaN');
   near(cols[140], 25, 0.6, 'right segment resampled');
+}
+
+console.log('geo.js — heading stays stable when aiming near vertical');
+{
+  // Camera basis for a given aim with zero roll: screen-up is the vertical
+  // plane's up direction, i.e. the same azimuth 90° higher.
+  const basisFor = (az, el) => {
+    const f = geo.dirFromAzEl(az, el);
+    const u = geo.dirFromAzEl(az, el + 90);
+    return { f, u, r: { x: 0, y: 0, z: 0 } };
+  };
+
+  let b = basisFor(137, 0);
+  near(geo.headingFromBasis(b.f, b.u), 137, 1e-6, 'level aim → heading = azimuth');
+  near(geo.pitchFromBasis(b.f), 0, 1e-6, 'level aim → pitch 0');
+
+  b = basisFor(137, 60);
+  near(geo.headingFromBasis(b.f, b.u), 137, 1e-6, 'aiming 60° up → heading unchanged');
+
+  // The old atan2(f.x, f.y) was ill-conditioned here; the blend must not be.
+  b = basisFor(137, 89.6);
+  near(geo.headingFromBasis(b.f, b.u), 137, 0.5, 'aiming 89.6° up → heading still 137°');
+  b = basisFor(137, 90);
+  near(geo.headingFromBasis(b.f, b.u), 137, 0.5, 'straight up → heading defined, not spinning');
+  b = basisFor(137, -89.5);
+  near(geo.headingFromBasis(b.f, b.u), 137, 0.6, 'aiming steeply down → heading holds');
+
+  // Stability: a small wobble near vertical must not swing the readout.
+  const h1 = geo.headingFromBasis(...Object.values(basisFor(137, 89.2)).slice(0, 2));
+  const h2 = geo.headingFromBasis(...Object.values(basisFor(137.4, 89.6)).slice(0, 2));
+  ok(Math.abs(geo.angDiff(h1, h2)) < 1.5, 'wobble near vertical moves heading < 1.5°');
+}
+
+console.log('horizon.js — spline sampling is smooth but never overshoots');
+{
+  const n = 720, azStep = 0.5;
+  const skyline = new Float32Array(n);
+  for (let i = 0; i < n; i++) skyline[i] = 2 + Math.sin(i / 9) * 3;
+  skyline[100] = 22;                       // a sharp spike (summit)
+  const fake = { n, azStep, skyline, skyDist: new Float32Array(n).fill(9000), skyElev: new Float32Array(n) , bands: [skyline] };
+
+  near(sampleHorizon(fake, 50).angle, skyline[100], 1e-6, 'exact sample returns the stored value');
+
+  let maxOver = 0;
+  for (let a = 0; a < n; a += 0.13) {
+    const i0 = Math.floor(a), i1 = (i0 + 1) % n;
+    const hi = Math.max(skyline[i0], skyline[i1]), lo = Math.min(skyline[i0], skyline[i1]);
+    const v = sampleHorizon(fake, a * azStep).angle;
+    maxOver = Math.max(maxOver, v - hi, lo - v);
+  }
+  ok(maxOver <= 1e-6, 'interpolation never invents a peak between DEM samples');
+
+  // Smoothness: consecutive interpolated values change gradually.
+  let maxJump = 0, prev = sampleHorizon(fake, 0).angle;
+  for (let az = 0.05; az < 40; az += 0.05) {
+    const v = sampleHorizon(fake, az).angle;
+    maxJump = Math.max(maxJump, Math.abs(v - prev));
+    prev = v;
+  }
+  ok(maxJump < 2.2, `contour advances smoothly (max step ${maxJump.toFixed(2)}°)`);
+  near(sampleHorizon(fake, 359.99).angle, sampleHorizon(fake, -0.01).angle, 1e-6, 'sampling wraps at 360°');
+}
+
+console.log('horizon.js — the tile plan covers everything the march samples');
+{
+  // Run the real ray-march against a store that records which tiles it reads,
+  // then assert that set is inside planTiles(). If the plan missed anything,
+  // first load would silently stall on serial fetches or read sea level.
+  const LAT = 62.5675, LON = 7.6870;
+  for (const maxDist of [30000, 50000, 80000]) {
+    const plan = planTiles(LAT, LON, maxDist);
+    const planned = new Set(plan.map(t => `${t.z}/${t.x}/${t.y}`));
+    ok(plan.length === planned.size, `${maxDist / 1000} km plan has no duplicate tiles`);
+
+    const touched = new Set();
+    const recording = {
+      trySample: (lat, lon, z) => {
+        const { px, py } = geo.lonLatToGlobalPx(lon, lat, z);
+        touched.add(`${z}/${Math.floor(px / 256)}/${Math.floor(py / 256)}`);
+        return 500;
+      },
+      ensure: async () => {},
+      sample: async (lat, lon, d) => recording.trySample(lat, lon, d < 8000 ? 12 : d < 30000 ? 11 : 10),
+    };
+    await computeHorizon(recording, LAT, LON, maxDist, null);
+
+    const missing = [...touched].filter(k => !planned.has(k));
+    ok(missing.length === 0,
+      `${maxDist / 1000} km: all ${touched.size} sampled tiles were prefetched` +
+      (missing.length ? ` (missing ${missing.slice(0, 3).join(', ')})` : ''));
+    // And the plan shouldn't be wildly bigger than what is actually read.
+    ok(plan.length < touched.size * 2.2,
+      `${maxDist / 1000} km: plan ${plan.length} tiles vs ${touched.size} used — little waste`);
+  }
+}
+
+console.log('camera.js — field of view derived from the frame geometry');
+{
+  const { estimateVerticalFov } = await import('../js/camera.js');
+  // Portrait video filling a portrait screen: the whole long axis is visible.
+  near(estimateVerticalFov(1080, 1920, 390, 780), 67, 0.5, 'portrait phone → full long-axis FOV');
+  near(estimateVerticalFov(1080, 1440, 390, 780), 67, 0.5, '4:3 portrait → full long-axis FOV');
+  // Landscape: the short axis is vertical, and cover-crop narrows it further.
+  const land = estimateVerticalFov(1920, 1080, 844, 390);
+  ok(land > 25 && land < 45, `landscape screen → narrower vertical FOV (${land.toFixed(1)}°)`);
+  ok(estimateVerticalFov(0, 0, 390, 780) === null, 'no video dimensions → no guess');
 }
 
 console.log(`\nALL ${pass} CHECKS PASSED`);
