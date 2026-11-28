@@ -26,11 +26,13 @@ skyline-ar/
 │   ├── sensors.js          device orientation → camera basis, GPS
 │   ├── camera.js           rear camera stream
 │   ├── align.js            auto-align: skyline detection + matching
-│   ├── renderer.js         canvas: contour, labels, instruments, panorama
+│   ├── renderer.js         canvas: contour, 3D terrain, labels, instruments
+│   ├── minimap.js          plan view: hillshade, viewshed, drag-to-move
 │   └── ui.js               DOM panels, toasts, settings bindings
 └── test/
-    ├── engine.test.mjs      63 checks on the pure math
+    ├── engine.test.mjs      76 checks on the pure math
     ├── render.test.mjs      headless draw test, 13 scenarios
+    ├── minimap.test.mjs     map projection + relief, 16 checks
     └── integration.test.mjs mocked-network data flow (npm test)
 ```
 
@@ -79,9 +81,15 @@ Then, for real:
 The screen is kept awake while the camera view is running, and the app stops
 drawing when you switch away, so it survives a while in your hand.
 
+**You only ever see what is actually visible from where you stand.** The
+engine records a point of terrain only when nothing nearer along the same
+line of sight rises above it. If a mountain stands in front of a taller one,
+the taller one leaves no trace at all — no contour, no label, nothing. The
+faint inner lines are the top edges of the landforms in front of the
+skyline: the near ridge, then whatever shows above it, and so on.
+
 **Color = distance.** Amber parts of the contour are nearby ridges; glacial
 blue parts are far away — the legend at the bottom left gives the scale.
-Faint inner lines are closer ridges standing in front of the main skyline.
 
 **The instruments are world-anchored.** The compass ribbon rides the true
 horizon and tilts with the phone, so a tick sits exactly above the terrain
@@ -132,12 +140,46 @@ The app itself also works offline after the first visit (add it to your
 home screen for a fullscreen experience). The battery-friendly render loop
 only redraws when the view actually moves.
 
+### The map
+
+A plan view sits at the bottom of the screen, shaded straight from the same
+elevation data (so it needs no extra downloads):
+
+- **you** are the amber dot at the centre, north is up
+- the **orange outline** is your viewshed — how far you can see in every
+  direction. Its lobes run down the valleys; the notches are where a
+  mountain cuts the view short. Rise into the air and watch it balloon.
+- the pale wedge is the slice you are looking at right now
+- white triangles are the visible summits
+- **⌄** collapses it; the toggle is in Settings, or press **M**
+
+### Moving around (virtual panorama)
+
+The whole engine answers "what is visible from this point", so going
+somewhere else is just the same computation from new inputs:
+
+- **drag on the map** to walk the viewpoint there — it recomputes in a few
+  tenths of a second
+- **▲ / ▼** rise and descend (hold to keep going); **⌂** returns to the
+  ground. Settings has a slider up to 3000 m.
+- on a keyboard: **W A S D** or the arrow keys to walk (hold **shift** to
+  stride four times as far), **Q / E** to descend and rise
+
+From a few hundred metres up, ridges that hid everything behind them drop
+away and the far ranges come out — the same effect as climbing, computed.
+
+In **camera view** none of this applies: your position is your GPS fix and
+your eye height is your own, or the contour would stop matching the
+mountains in front of you. Flying is reset when you start the camera.
+
 ### Virtual panorama mode
 
 Works on any device, no sensors needed: enter coordinates (or use GPS) and
-you get a stylized 360° panorama of the terrain computed from that point —
-drag to look around, same peak labels. Great for previewing a summit view
-before a hike. Shareable: `index.html?lat=62.5675&lon=7.687&virtual=1`.
+the terrain is drawn as a shaded 3D landscape from that point — lit from the
+north-west, hazed by distance, with the near ridges overlapping the far ones
+exactly as they would in life. Drag to look around, scroll or pinch to zoom,
+and move around as above. Great for previewing a summit view before a hike.
+Shareable: `index.html?lat=62.5675&lon=7.687&virtual=1`.
 
 ## How it works
 
@@ -148,12 +190,18 @@ before a hike. Shareable: `index.html?lat=62.5675&lon=7.687&virtual=1`.
    march itself never waits on the network — about 100 tiles for a 50 km
    view, roughly 8× faster than fetching them as needed. Zoom 12 near you,
    coarser far away.
-2. **Skyline** — from your position (your elevation is read from the DEM,
-   +2 m eye height) one ray is cast per 0.5° of azimuth. Marching outward,
-   the running maximum of the *apparent elevation angle* — including Earth
-   curvature and standard atmospheric refraction (k = 0.13) — is the visible
-   horizon. Snapshots at 10/30/60/100% of the view distance give the inner
-   ridge bands.
+2. **Visibility** — from your position (your elevation is read from the DEM,
+   plus eye height) one ray is cast per 0.3° of azimuth, 1200 in all.
+   Marching outward, a sample counts as visible only when its *apparent
+   elevation angle* — including Earth curvature and standard atmospheric
+   refraction (k = 0.13) — exceeds the running maximum of everything nearer.
+   One march then yields three things, none of which can contain hidden
+   terrain, because hidden terrain is never recorded:
+   the **skyline** (the final maximum), the **crests** (points where
+   visibility flips to hidden — the top edge of a landform, linked across
+   azimuths into one contour per mountain, and kept only when the next
+   visible ground lies meaningfully further behind), and the **visible
+   profile** per ray, which is what the 3D view draws.
 3. **Peaks** — `natural=peak` nodes from OpenStreetMap via Overpass.
    Each candidate gets a line-of-sight ray test against the DEM so summits
    hidden behind a nearer ridge aren't falsely labelled onto it.
@@ -161,14 +209,19 @@ before a hike. Shareable: `index.html?lat=62.5675&lon=7.687&virtual=1`.
    iOS compass correction via `webkitCompassHeading`) yields a true camera
    basis; every terrain point is projected through a pinhole model, so
    pitch, yaw *and roll* behave exactly like the real camera.
-5. **Instruments** — compass ticks and ladder rungs are projected through
+5. **3D terrain** — the virtual view draws each ray's visible profile as a
+   stack of quads shaded by distance and by the slope along the ray. There is
+   no depth buffer and no hidden-surface pass: occlusion was already resolved
+   by the march, so nothing behind a mountain can be drawn, and nothing is
+   sampled from the DEM at render time.
+6. **Instruments** — compass ticks and ladder rungs are projected through
    the same pinhole camera as the terrain, each on the meridian of its own
    azimuth, so they track the landscape through pitch, yaw and roll. Heading
    is extracted from the camera basis by blending the forward vector with the
    screen-up axis as the aim approaches vertical, which keeps the readout
    steady when you point at a summit overhead (plain `atan2(f.x, f.y)` spins
    on sensor noise there).
-6. **Auto-align** — one camera frame is scanned per pixel column for the
+7. **Auto-align** — one camera frame is scanned per pixel column for the
    sky/terrain boundary (luminance + blue-channel step). The computed
    skyline is slid across the detected one; the shift minimizing a trimmed
    mean of vertical residuals is the yaw error, the median residual the
@@ -201,6 +254,8 @@ npm test        # 63 math checks, 13 render scenarios, 8 integration checks
 | No peak names | Overpass mirror busy — contour still works; retry with ⟳ later. |
 | Works at home, blank in the mountains | No signal and the area wasn't cached yet — open the area once while online (virtual mode counts). |
 | Blocky far ridges | Expected: far terrain uses ~70 m/pixel data. |
+| Stair-stepping on a slope edge in the 3D view | The view is computed on a 0.3° grid of rays; the step is that grid. The contour line itself is smoothed. |
+| Map corners look flat/grey | Terrain is downloaded in a circle around you, so the square corners of the map may have no data. |
 | iOS: nothing moves | The motion permission prompt was dismissed. Settings → Safari → Motion & Orientation Access, or reload and tap Allow. |
 
 ## Data credits & licenses

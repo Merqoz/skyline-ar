@@ -62,9 +62,9 @@ ok(elapsed < serialMs / 4,
 // The whole point of prefetching: the march must touch no network at all.
 frozen = true;
 const before = fetchCount;
-const horizon = await computeHorizon(store, LAT, LON, DIST, null);
+const horizon = await computeHorizon(store, LAT, LON, DIST, { fast: true });
 ok(fetchCount === before, 'ray-march completed without a single extra fetch');
-ok(horizon.skyline.length === 720 && Number.isFinite(horizon.obsElev),
+ok(horizon.skyline.length === Math.round(360 / horizon.azStep) && Number.isFinite(horizon.obsElev),
    `horizon computed (observer ${horizon.obsElev.toFixed(0)} m)`);
 frozen = false;
 

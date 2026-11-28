@@ -13,16 +13,20 @@
 // a landform rather than a squiggle floating over the camera image.
 // ---------------------------------------------------------------------------
 
-import { RAD, cardinal, clamp, dirFromAzEl, fmtDist, fmtElev,
+import { DEG, RAD, cardinal, clamp, dirFromAzEl, fmtDist, fmtElev,
          headingFromBasis, lerp, pitchFromBasis, wrap360 } from './geo.js';
-import { sampleBand, sampleHorizon } from './horizon.js';
+import { EFFECTIVE_EARTH_RADIUS } from './config.js';
+import { sampleHorizon } from './horizon.js';
+
+const idx = (n, k) => ((k % n) + n) % n;
 
 const NEAR_RGB = [245, 163, 83];   // --accent, close ridges
 const FAR_RGB  = [127, 180, 217];  // --far, distant ridges
 
 const SKY_TOP = '#5b98d6', SKY_MID = '#b9d3ec', SKY_HORIZON = '#f1efe4';
-const BAND_BASE = ['#1f2c42', '#32445e', '#4a5f7e', '#6a819f'];
-const HAZE = [186, 208, 230];
+const TERRAIN_NEAR = [96, 116, 96];    // mossy near slopes
+const TERRAIN_FAR = [116, 142, 170];   // blue-grey distance
+const HAZE = [196, 214, 232];
 
 const SNOW = 'rgba(238,243,248,';
 const INK = 'rgba(9,14,23,';
@@ -78,26 +82,6 @@ export function projectSkylinePoints(horizon, basis, focal, w, h) {
     const s = sampleHorizon(horizon, az);
     const p = projectDir(dirFromAzEl(az, s.angle), basis, focal, w, h);
     pts.push(p ? { x: p.x, y: p.y, dist: s.dist } : null);
-  }
-  return pts;
-}
-
-/** Same for an inner ridge band. `onlyRidge` drops stretches that coincide
- *  with the skyline or the band in front, which would just be doubled lines. */
-function projectBandPoints(horizon, b, basis, focal, w, h, onlyRidge) {
-  const heading = headingFromBasis(basis.f, basis.u);
-  const { half, step } = viewSpan(horizon, focal, w, h);
-  const pts = [];
-  for (let a = -half; a <= half; a += step) {
-    const az = heading + a;
-    const ang = sampleBand(horizon, b, az);
-    let keep = ang > -25;
-    if (keep && onlyRidge) {
-      keep = ang < sampleHorizon(horizon, az).angle - 0.05 &&
-             (b === 0 || ang > sampleBand(horizon, b - 1, az) + 0.05);
-    }
-    const p = keep ? projectDir(dirFromAzEl(az, Math.max(ang, -12)), basis, focal, w, h) : null;
-    pts.push(p ? { x: p.x, y: p.y } : null);
   }
   return pts;
 }
@@ -185,7 +169,7 @@ export class Renderer {
 
     let center = null;
     if (this.horizon) {
-      if (mode === 'virtual') this._fillBands(ctx, w, h, basis, focal);
+      if (mode === 'virtual') this._fillTerrain(ctx, w, h, basis, focal);
       if (settings.showRidges) this._drawRidges(ctx, basis, focal, w, h);
       this._drawSkyline(ctx, projectSkylinePoints(this.horizon, basis, focal, w, h), mode, h);
       center = { type: 'ridge', az: heading, ...sampleHorizon(this.horizon, heading) };
@@ -255,19 +239,32 @@ export class Renderer {
     ctx.fill();
   }
 
+  /**
+   * Contours of the landforms standing in front of the skyline.
+   *
+   * These come from horizon.ridges: points where visibility flips from
+   * visible to hidden, linked across azimuths. Each polyline is the top edge
+   * of one mountain or ridge you can actually see — terrain hidden behind it
+   * was never recorded, so it cannot be drawn.
+   */
   _drawRidges(ctx, basis, focal, w, h) {
     const H = this.horizon;
+    if (!H.ridges?.length) return;
     ctx.lineCap = 'round';
-    for (let b = 0; b < H.bands.length - 1; b++) {
-      const mid = b === 0 ? H.bandEdges[0] * 0.5 : (H.bandEdges[b - 1] + H.bandEdges[b]) / 2;
-      const pts = projectBandPoints(H, b, basis, focal, w, h, true);
-      // Require a decent run length: kills the speckle of one-sample "ridges".
-      for (const run of runsOf(pts, 12)) {
-        ctx.strokeStyle = INK + '0.3)';
-        ctx.lineWidth = 2.6;
+    ctx.lineJoin = 'round';
+
+    for (const ridge of H.ridges) {
+      const pts = [];
+      for (const q of ridge.pts) {
+        const p = projectDir(dirFromAzEl(q.az, q.angle), basis, focal, w, h);
+        pts.push(p ? { x: p.x, y: p.y, dist: q.dist } : null);
+      }
+      for (const run of runsOf(pts, 4)) {
+        ctx.strokeStyle = INK + '0.32)';
+        ctx.lineWidth = 2.8;
         ctx.save(); ctx.translate(0, 1); tracePath(ctx, run); ctx.stroke(); ctx.restore();
-        ctx.strokeStyle = distColor(mid, H.maxDist, 0.55);
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = runGradient(ctx, run, H.maxDist, 0.62);
+        ctx.lineWidth = 1.5;
         tracePath(ctx, run);
         ctx.stroke();
       }
@@ -287,28 +284,101 @@ export class Renderer {
     ctx.fillRect(0, 0, w, h);
   }
 
-  _fillBands(ctx, w, h, basis, focal) {
+  /**
+   * Shaded 3D terrain, built from the visible profiles.
+   *
+   * Each ray carries the upper envelope of the terrain it can see, so the
+   * surface is drawn as a stack of quads per azimuth step: one per profile
+   * segment, spanning to the next ray at the same elevation angles. Because
+   * only visible samples exist in a profile, occlusion is already resolved —
+   * there is no depth buffer and no hidden-surface pass, and nothing behind a
+   * mountain can appear. Colour carries distance (aerial haze) and the
+   * along-ray slope is lit from the north-west, which is what makes the
+   * landscape read as relief rather than flat silhouettes.
+   */
+  _fillTerrain(ctx, w, h, basis, focal) {
     const H = this.horizon;
-    // Farthest first, nearer bands painted over: a layered-ridges panorama.
-    for (let b = H.bands.length - 1; b >= 0; b--) {
-      const t = b / Math.max(1, H.bands.length - 1);
-      const pts = projectBandPoints(H, b, basis, focal, w, h, false);
-      for (const run of runsOf(pts, 2)) {
-        let top = Infinity;
-        for (const p of run) if (p.y < top) top = p.y;
-        top = clamp(top, -60, h);
-        const base = BAND_BASE[Math.min(b, BAND_BASE.length - 1)];
-        const g = ctx.createLinearGradient(0, top, 0, h);
-        // Haze pools at the foot of distant ridges, strongest on the far ones.
-        g.addColorStop(0, base);
-        g.addColorStop(1, `rgba(${HAZE[0]},${HAZE[1]},${HAZE[2]},${0.05 + 0.3 * t})`);
-        ctx.fillStyle = g;
+    const heading = headingFromBasis(basis.f, basis.u);
+    const halfDiag = Math.atan(Math.hypot(w, h) / 2 / focal) * RAD;
+    const half = Math.min(179, halfDiag + 4);
+
+    // One strip per azimuth step, widened when the steps fall below a couple
+    // of pixels (zoomed out) so the cost tracks what is actually visible.
+    const pxPerStep = focal * H.azStep * DEG;
+    const stride = pxPerStep < 1.2 ? 3 : pxPerStep < 2.5 ? 2 : 1;
+
+    const i0 = Math.floor((heading - half) / H.azStep);
+    const i1 = Math.ceil((heading + half) / H.azStep);
+    const R2 = 2 * EFFECTIVE_EARTH_RADIUS;
+
+    // Light from the north-west, 45° up — a convention for terrain maps.
+    const LAZ = 315 * DEG, LEL = 45 * DEG;
+    const lx = Math.sin(LAZ) * Math.cos(LEL), ly = Math.cos(LAZ) * Math.cos(LEL), lz = Math.sin(LEL);
+
+    for (let i = i0; i < i1; i += stride) {
+      const a = idx(H.n, i);
+      const azA = i * H.azStep, azB = (i + stride) * H.azStep;
+      const s = H.profStart[a], e = H.profStart[a + 1];
+      if (e - s < 2) continue;
+
+      const cosAz = Math.cos(azA * DEG), sinAz = Math.sin(azA * DEG);
+      let prevA = null, prevB = null, prevH = null, prevD = null;
+      let firstA = null, firstB = null, firstCss = null;
+
+      for (let k = s; k < e; k++) {
+        const ang = H.profAng[k], dist = H.profDist[k];
+        const pa = projectDir(dirFromAzEl(azA, ang), basis, focal, w, h);
+        const pb = projectDir(dirFromAzEl(azB, ang), basis, focal, w, h);
+        // Height back out of the apparent angle, for the slope shading.
+        const hh = H.obsElev + dist * Math.tan(ang * DEG) + (dist * dist) / R2;
+
+        if (pa && pb && prevA && prevB) {
+          const dd = dist - prevD;
+          const slope = dd > 1 ? (hh - prevH) / dd : 0;
+          // Surface normal for a slope along this azimuth, lit by (lx,ly,lz).
+          const nrm = Math.hypot(slope, 1);
+          const shade = clamp(((-sinAz * slope * lx - cosAz * slope * ly) / nrm + lz / nrm) * 0.78 + 0.42, 0.16, 1.18);
+          const t = clamp(((dist + prevD) / 2) / H.maxDist, 0, 1) ** 0.65;
+          const base = mixRGB(TERRAIN_NEAR, TERRAIN_FAR, t);
+          const col = mixRGB(base.map(v => v * shade), HAZE, t * 0.46);
+
+          // Fill and stroke with the same colour: adjacent quads otherwise
+          // leave hairline gaps where the canvas antialiases both edges.
+          const css = `rgb(${col[0] | 0},${col[1] | 0},${col[2] | 0})`;
+          ctx.fillStyle = css;
+          ctx.strokeStyle = css;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(prevA.x, prevA.y);
+          ctx.lineTo(pa.x, pa.y);
+          ctx.lineTo(pb.x, pb.y);
+          ctx.lineTo(prevB.x, prevB.y);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        if (k === s) { firstA = pa; firstB = pb; }
+        else if (!firstCss && prevA && pa) firstCss = ctx.fillStyle;
+
+        prevA = pa; prevB = pb; prevH = hh; prevD = dist;
+      }
+
+      // Skirt below the nearest visible sample — the ground at your feet.
+      // It takes the colour of the segment just above it so the join is
+      // invisible; a fixed darkening leaves a hard horizontal seam.
+      if (firstA && firstB) {
+        ctx.fillStyle = firstCss ?? `rgb(${TERRAIN_NEAR[0]},${TERRAIN_NEAR[1]},${TERRAIN_NEAR[2]})`;
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = 1;
         ctx.beginPath();
-        tracePath(ctx, run);
-        ctx.lineTo(run[run.length - 1].x, h + 40);
-        ctx.lineTo(run[0].x, h + 40);
+        ctx.moveTo(firstA.x, firstA.y);
+        ctx.lineTo(firstB.x, firstB.y);
+        ctx.lineTo(firstB.x, h + 60);
+        ctx.lineTo(firstA.x, h + 60);
         ctx.closePath();
         ctx.fill();
+        ctx.stroke();
       }
     }
   }
@@ -339,7 +409,16 @@ export class Renderer {
       const bw = Math.max(wName, ctx.measureText(sub).width) + 12;
 
       const isSel = this.selectedId === p.id;
-      const box = { x: s.x - bw / 2, y: s.y - 54, w: bw, h: 36 };
+      // Keep labels clear of the screen edges and of the button columns, so
+      // a summit name never ends up unreadable under a control.
+      const CHROME = 62, CHROME_TOP = 150;
+      let lx = clamp(s.x, bw / 2 + 8, w - bw / 2 - 8);
+      let ly = s.y - 54;
+      if (ly < CHROME_TOP && (lx + bw / 2 > w - CHROME || lx - bw / 2 < CHROME)) ly = s.y + 22;
+      if (ly < 8) ly = s.y + 22;
+      if (lx + bw / 2 > w - CHROME) lx = w - CHROME - bw / 2 - 4;
+      if (lx - bw / 2 < 8) lx = bw / 2 + 8;
+      const box = { x: lx - bw / 2, y: ly, w: bw, h: 36 };
       const collides = placed.some(o =>
         box.x < o.x + o.w && box.x + box.w > o.x &&
         box.y < o.y + o.h && box.y + box.h > o.y);
@@ -360,10 +439,11 @@ export class Renderer {
       ctx.fill();
       ctx.stroke();
 
+      // Leader from the summit to wherever the label ended up.
       ctx.strokeStyle = SNOW + '0.4)';
       ctx.beginPath();
       ctx.moveTo(s.x, s.y - 2);
-      ctx.lineTo(s.x, s.y - 17);
+      ctx.lineTo(lx, box.y + (box.y < s.y ? box.h + 2 : -6));
       ctx.stroke();
 
       if (isSel) {
@@ -378,12 +458,12 @@ export class Renderer {
       ctx.strokeStyle = INK + '0.72)';
       ctx.fillStyle = col;
       ctx.font = '600 12.5px system-ui, sans-serif';
-      if (!isSel) ctx.strokeText(name, s.x, box.y + 13);
-      ctx.fillText(name, s.x, box.y + 13);
+      if (!isSel) ctx.strokeText(name, lx, box.y + 13);
+      ctx.fillText(name, lx, box.y + 13);
       ctx.font = '11px ui-monospace, Menlo, monospace';
       ctx.fillStyle = SNOW + '0.9)';
-      if (!isSel) ctx.strokeText(sub, s.x, box.y + 28);
-      ctx.fillText(sub, s.x, box.y + 28);
+      if (!isSel) ctx.strokeText(sub, lx, box.y + 28);
+      ctx.fillText(sub, lx, box.y + 28);
     }
     return hits;
   }

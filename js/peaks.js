@@ -84,20 +84,28 @@ export async function annotatePeaks(rawPeaks, store, horizon, { includeUnnamed }
     const dist = haversine(lat, lon, p.lat, p.lon);
     if (dist < 150 || dist > maxDist) continue;
 
-    let ele = p.ele;
-    if (ele == null) ele = await store.sample(p.lat, p.lon, dist);
+    // Two heights, deliberately. The OSM `ele` tag is the authoritative
+    // number to SHOW. But the visibility test marches through the DEM, and
+    // the two disagree by tens of metres all the time — if the tag is the
+    // lower of the pair, the terrain at the summit rises above the peak's
+    // own computed angle and a plainly visible mountain gets culled as
+    // "hidden behind something". So geometry uses whichever is higher.
+    const demEle = await store.sample(p.lat, p.lon, dist);
+    const ele = p.ele ?? demEle;
+    const eleGeom = Math.max(ele, demEle);
 
     peaks.push({
       ...p,
       ele,
+      eleGeom,
       dist,
       az: bearing(lat, lon, p.lat, p.lon),
-      angle: apparentAngle(ele, obsElev, dist),
+      angle: apparentAngle(eleGeom, obsElev, dist),
     });
   }
 
   // Biggest first; cap the candidate set before the (pricier) LOS tests.
-  peaks.sort((a, b) => (b.ele ?? 0) - (a.ele ?? 0));
+  peaks.sort((a, b) => (b.eleGeom ?? 0) - (a.eleGeom ?? 0));
 
   // Drop duplicate nodes for the same summit (OSM often has several).
   const deduped = [];
@@ -122,7 +130,7 @@ export async function annotatePeaks(rawPeaks, store, horizon, { includeUnnamed }
     } else {
       // Below the skyline: could still be a visible foreground summit.
       p.onSkyline = false;
-      p.visible = await isPeakVisible(store, lat, lon, obsElev, p);
+      p.visible = await isPeakVisible(store, lat, lon, obsElev, { ...p, ele: p.eleGeom });
     }
 
     // Label priority. "Relief" is how far the summit stands clear of the

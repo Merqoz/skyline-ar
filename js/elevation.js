@@ -123,6 +123,24 @@ export class TileStore {
     return top * (1 - dy) + bot * dy;
   }
 
+  /**
+   * Sample at the best zoom that is actually in memory.
+   *
+   * The march loads fine tiles nearby and coarse ones far away, so a map or
+   * overview asking at a single zoom finds holes. Falling back to a coarser
+   * level (and then a finer one) returns real elevation wherever any tile
+   * covering the point has been loaded.
+   */
+  sampleBest(lat, lon, preferredZ) {
+    for (const dz of [0, -1, 1, -2, 2]) {
+      const z = preferredZ + dz;
+      if (z < 1 || z > 15) continue;
+      const v = this.trySample(lat, lon, z);
+      if (v !== undefined) return v;
+    }
+    return undefined;
+  }
+
   /** Make sure the tile containing (lat, lon) at zoom z is in memory. */
   ensure(lat, lon, z) {
     const { tx, ty } = this._locate(lat, lon, z);

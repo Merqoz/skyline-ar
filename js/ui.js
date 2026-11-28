@@ -18,12 +18,15 @@ export class UI {
       selDist: $('selDist'), selDist2: $('selDist2'),
       rngFov: $('rngFov'), fovVal: $('fovVal'), calVal: $('calVal'),
       chkLabels: $('chkLabels'), chkRidges: $('chkRidges'), chkUnnamed: $('chkUnnamed'),
-      chkInstruments: $('chkInstruments'),
+      chkInstruments: $('chkInstruments'), chkMap: $('chkMap'),
+      rngEye: $('rngEye'), eyeVal: $('eyeVal'),
     };
     this.onSettingsChanged = null;
     this.onViewDistChanged = null;
     this.onClearCache = null;
     this.onCancelLoad = null;
+    this.onEyeChanged = null;
+    this.onMapToggled = null;
     this.onSettingsOpened = null;
     this._cardTimer = null;
     this._bindSettings();
@@ -40,6 +43,15 @@ export class UI {
     this.el.start.classList.add('hidden');
     this.el.progress.classList.remove('hidden');
     this.progress(text, 0, '');
+  }
+
+  /** Flying and walking apply to the virtual panorama only. */
+  setExploreEnabled(on) {
+    this.el.rngEye.disabled = !on;
+    this.el.rngEye.closest('.row').classList.toggle('disabled', !on);
+    $('mapHint').textContent = on
+      ? 'drag to move your viewpoint'
+      : 'your position · from GPS';
   }
 
   setCancelVisible(show) {
@@ -115,6 +127,11 @@ export class UI {
     this._revealCard();
   }
 
+  hideCard() {
+    clearTimeout(this._cardTimer);
+    this.el.card.classList.add('hidden');
+  }
+
   _revealCard() {
     this.el.card.classList.remove('hidden');
     clearTimeout(this._cardTimer);
@@ -129,6 +146,9 @@ export class UI {
     e.chkLabels.checked = settings.showLabels;
     e.chkRidges.checked = settings.showRidges;
     e.chkInstruments.checked = settings.showInstruments;
+    e.chkMap.checked = settings.showMap;
+    e.rngEye.value = settings.eyeOffset;
+    this.syncEye();
     e.chkUnnamed.checked = settings.includeUnnamed;
     e.selDist.value = String(settings.maxDist);
     e.selDist2.value = String(settings.maxDist);
@@ -145,6 +165,16 @@ export class UI {
       settings.showInstruments = e.chkInstruments.checked;
       saveSettings();
       this.onSettingsChanged?.();
+    };
+    e.chkMap.onchange = () => {
+      settings.showMap = e.chkMap.checked;
+      saveSettings();
+      this.onMapToggled?.();
+    };
+    e.rngEye.oninput = () => {
+      settings.eyeOffset = Number(e.rngEye.value);
+      this.syncEye();
+      this.onEyeChanged?.();
     };
     e.chkUnnamed.onchange = () => {
       settings.includeUnnamed = e.chkUnnamed.checked;
@@ -167,6 +197,12 @@ export class UI {
   }
 
   setCacheInfo(text) { $('cacheInfo').textContent = text; }
+
+  syncEye() {
+    const v = settings.eyeOffset;
+    this.el.rngEye.value = v;
+    this.el.eyeVal.textContent = v < 5 ? 'ground' : `${Math.round(v)} m`;
+  }
 
   syncFov() {
     this.el.rngFov.value = settings.vFovDeg;

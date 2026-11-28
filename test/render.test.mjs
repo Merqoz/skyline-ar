@@ -62,29 +62,27 @@ function stubCtx() {
 const canvas = { clientWidth: 390, clientHeight: 780, width: 0, height: 0, getContext: () => ctx };
 const ctx = stubCtx();
 
-// --- synthetic horizon --------------------------------------------------------
-const n = 720, azStep = 0.5, maxDist = 50000;
-const skyline = new Float32Array(n), skyDist = new Float32Array(n), skyElev = new Float32Array(n);
-for (let i = 0; i < n; i++) {
-  skyline[i] = 3 + 6 * Math.sin(i / 23) + 2 * Math.sin(i / 5);
-  skyDist[i] = 6000 + 30000 * (0.5 + 0.5 * Math.sin(i / 40));
-  skyElev[i] = 800 + 600 * Math.sin(i / 23);
-}
-const bandEdges = [5000, 15000, 30000, 50000];
-const bands = bandEdges.map((_, b) => {
-  const a = new Float32Array(n);
-  for (let i = 0; i < n; i++) a[i] = skyline[i] - (bands_gap(b) * (1 + 0.4 * Math.sin(i / 11)));
-  return a;
-});
-function bands_gap(b) { return [3.2, 2.1, 1.0, 0][b]; }
-const horizon = { n, azStep, skyline, skyDist, skyElev, bands, bandEdges, obsElev: 420, maxDist, lat: 62.5, lon: 7.7 };
+// --- real horizon from a synthetic DEM (exercises the true data shape) ---
+const { computeHorizon } = await import('../js/horizon.js');
+const geo = await import('../js/geo.js');
+const LAT = 62.5, LON = 7.7, maxDist = 50000;
+const demStore = {
+  trySample: (lat, lon) => 600
+    + 900 * Math.sin(lat * 190) * Math.cos(lon * 150)
+    + 350 * Math.sin(lat * 520 + lon * 400),
+  ensure: async () => {},
+  sample: async (la, lo) => demStore.trySample(la, lo),
+};
+const horizon = await computeHorizon(demStore, LAT, LON, maxDist, { fast: true });
+assert(horizon.ridges.length > 0, 'synthetic terrain produced no ridge contours');
+assert(horizon.profStart[horizon.n] > horizon.n, 'profiles are suspiciously empty');
 
 const peaks = [];
 for (let k = 0; k < 40; k++) {
   const az = k * 9;
   peaks.push({
     id: k, name: k % 3 ? `Peak ${k}` : null, az,
-    angle: skyline[Math.round(az / azStep) % n],
+    angle: horizon.skyline[Math.round(az / horizon.azStep) % horizon.n],
     ele: 900 + k * 17, dist: 4000 + k * 900,
     onSkyline: k % 2 === 0, score: 10 - k * 0.2, visible: true,
   });

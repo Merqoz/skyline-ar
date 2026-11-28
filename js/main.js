@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { EYE_HEIGHT_M, TILE_CACHE_NAME, settings, saveSettings } from './config.js';
-import { DEG, clamp, fmtElev, wrap360 } from './geo.js';
+import { DEG, clamp, destPoint, fmtElev, haversine, wrap360 } from './geo.js';
 import { TileStore } from './elevation.js';
 import { computeHorizon, planTiles } from './horizon.js';
 import { fetchPeaks, annotatePeaks } from './peaks.js';
@@ -16,6 +16,7 @@ import { OrientationTracker, VirtualOrientation, LocationTracker } from './senso
 import { Camera } from './camera.js';
 import { Renderer, projectSkylinePoints } from './renderer.js';
 import { captureFrame, detectSkyline, skylineColumns, solveAlignment } from './align.js';
+import { Minimap } from './minimap.js';
 import { UI } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -23,6 +24,7 @@ const $ = (id) => document.getElementById(id);
 const ui = new UI();
 const canvas = $('view');
 const renderer = new Renderer(canvas);
+const minimap = new Minimap($('map'));
 const store = new TileStore();
 const camera = new Camera($('cam'));
 const location = new LocationTracker();
@@ -45,6 +47,9 @@ const app = {
   epoch: 0,              // bumped whenever a load is superseded or cancelled
   abort: null,           // AbortController for the in-flight terrain load
   wakeLock: null,
+  peakCentre: null,      // where the peak list was fetched from
+  busy: false,           // a recompute is running
+  moveKeys: new Set(),
 };
 
 // Render-on-change: the loop only redraws when the view moved or something
@@ -92,6 +97,8 @@ $('btnResetCal').onclick = () => resetAlignment();
 $('btnRefresh').onclick = () => { if (app.pos) loadTerrain(app.pos.lat, app.pos.lon); };
 
 ui.onCancelLoad = () => cancelLoading();
+ui.onMapToggled = () => syncMapChrome();
+ui.onEyeChanged = () => queueRecompute({ why: 'eye' }, 160);
 ui.onViewDistChanged = () => { if (app.running && app.pos) loadTerrain(app.pos.lat, app.pos.lon); };
 ui.onSettingsChanged = (what) => {
   ui.syncFov();
@@ -131,6 +138,15 @@ async function startSession(mode) {
   // would send AR calibration drags to a tracker that has no heading field.
   app.dragLook = (mode === 'virtual');
   $('btnAlign').classList.toggle('hidden', mode !== 'ar');
+  // In camera view the viewpoint is wherever you physically stand: a
+  // left-over flying height from a virtual session would slide the whole
+  // contour off the real ridges.
+  if (mode === 'ar' && settings.eyeOffset !== 0) {
+    settings.eyeOffset = 0;
+    ui.syncEye();
+    saveSettings();
+  }
+  ui.setExploreEnabled(mode === 'virtual');
   ui.showProgress(mode === 'ar' ? 'Waking sensors…' : 'Preparing panorama…');
 
   try {
@@ -185,6 +201,8 @@ async function startSession(mode) {
     ui.showHUD();
     startLoop();
     startGestures();
+    startMapGestures();
+    syncMapChrome();
 
     if (mode === 'ar') {
       location.watch(onPositionUpdate);
@@ -229,6 +247,7 @@ function stopSession() {
   app.lastResult = null;
   ui.toggleSettings(false);
   ui.setCancelVisible(false);
+  syncMapChrome();
   ui.showStart();
 }
 
@@ -315,9 +334,11 @@ async function loadTerrain(lat, lon) {
     }, ac.signal);
     if (stale()) return null;
 
-    const horizon = await computeHorizon(store, lat, lon, settings.maxDist, (f) => {
-      ui.progress('Tracing the skyline…', 0.6 + f * 0.4, null);
-    }, ac.signal);
+    const horizon = await computeHorizon(store, lat, lon, settings.maxDist, {
+      eyeHeight: EYE_HEIGHT_M + settings.eyeOffset,
+      onProgress: (f) => ui.progress('Tracing the skyline…', 0.6 + f * 0.4, null),
+      signal: ac.signal,
+    });
     if (stale()) return null;
 
     app.horizon = horizon;
@@ -358,6 +379,7 @@ async function loadPeaks(lat, lon, epoch) {
     const raw = await fetchPeaks(lat, lon, settings.maxDist, app.abort?.signal);
     if (epoch !== app.epoch) return;          // a newer load superseded us
     app.rawPeaks = raw;
+    app.peakCentre = { lat, lon };
   } catch (e) {
     if (e?.name === 'AbortError' || epoch !== app.epoch) return;
     ui.toast('Peak names unavailable right now — the contour still works. Tap ⟳ to retry.',
@@ -398,6 +420,80 @@ function onPositionUpdate(p) {
 }
 
 // ===========================================================================
+// Moving the viewpoint
+//
+// The whole engine is "what is visible from this point", so walking somewhere
+// else or rising into the air is just the same computation from new inputs.
+// A full recompute is ~0.1–0.4 s, so it runs on release rather than live, and
+// any older one in flight is abandoned.
+// ===========================================================================
+
+let moveTimer = 0;
+
+/** Recompute the view from a new position and/or eye height. */
+async function recomputeView({ lat, lon, eye, why } = {}) {
+  if (!app.running || !app.pos) return;
+  const target = { lat: lat ?? app.pos.lat, lon: lon ?? app.pos.lon };
+  const eyeH = EYE_HEIGHT_M + (eye ?? settings.eyeOffset);
+
+  const myEpoch = ++app.epoch;
+  app.abort?.abort(new Error('superseded'));
+  const ac = new AbortController();
+  app.abort = ac;
+  app.busy = true;
+
+  try {
+    const plan = planTiles(target.lat, target.lon, settings.maxDist);
+    const fetched = await store.prefetch(plan, null, ac.signal);
+    if (myEpoch !== app.epoch) return;
+    if (fetched > 0 && why !== 'eye') ui.pill('loading terrain…');
+
+    const horizon = await computeHorizon(store, target.lat, target.lon, settings.maxDist,
+      { eyeHeight: eyeH, fast: true, signal: ac.signal });
+    if (myEpoch !== app.epoch) return;
+
+    app.horizon = horizon;
+    app.pos = target;
+    renderer.setHorizon(horizon);
+    minimap.pin = null;
+    invalidate();
+
+    // Peaks are positioned relative to the observer, so they must be
+    // re-tested from here; refetch the list only after a real walk.
+    const moved = app.peakCentre
+      ? haversine(app.peakCentre.lat, app.peakCentre.lon, target.lat, target.lon) : Infinity;
+    if (moved > settings.maxDist * 0.18) loadPeaks(target.lat, target.lon, myEpoch).catch(() => {});
+    else await reAnnotatePeaks(myEpoch);
+  } catch (e) {
+    if (e?.name !== 'AbortError' && myEpoch === app.epoch) {
+      ui.toast(`Could not recompute from there: ${e.message ?? e}`, { error: true });
+    }
+  } finally {
+    if (myEpoch === app.epoch) app.busy = false;
+  }
+}
+
+/** Debounced recompute, for sliders and held keys. */
+function queueRecompute(opts, delay = 140) {
+  clearTimeout(moveTimer);
+  moveTimer = setTimeout(() => recomputeView(opts), delay);
+}
+
+/** Walk `metres` along `bearingDeg` from the current viewpoint. */
+function stepTo(bearingDeg, metres) {
+  if (!app.pos) return;
+  const p = destPoint(app.pos.lat, app.pos.lon, metres, bearingDeg);
+  recomputeView({ lat: p.lat, lon: p.lon, why: 'walk' });
+}
+
+function setEye(metres) {
+  settings.eyeOffset = clamp(Math.round(metres), 0, 3000);
+  ui.syncEye();
+  saveSettings();
+  queueRecompute({ why: 'eye' }, 90);
+}
+
+// ===========================================================================
 // Render loop
 // ===========================================================================
 
@@ -433,13 +529,16 @@ function startLoop() {
       sig = { f: basis.f, u: basis.u, focal, w, h, mode };
       app.lastResult = renderer.render({ basis, focal, mode, settings });
       updateCenterCard();
+      drawMap();
     }
 
     if (t - lastPill > 250) {
       lastPill = t;
       const r = app.lastResult;
       const bits = [];
-      if (app.horizon) bits.push(`⛰ ${fmtElev(app.horizon.obsElev - EYE_HEIGHT_M)}`);
+      if (app.busy) bits.push('⟳');
+      if (settings.eyeOffset > 5) bits.push(`▲${Math.round(settings.eyeOffset)} m`);
+      if (app.horizon) bits.push(`⛰ ${fmtElev(app.horizon.obsGround)}`);
       if (r) bits.push(`${Math.round(r.heading)}° ${r.pitch >= 0 ? '+' : ''}${r.pitch.toFixed(0)}°`);
       if (app.gpsAccuracy != null && app.mode === 'ar') bits.push(`gps ±${Math.round(app.gpsAccuracy)} m`);
       ui.pill(bits.join(' · '));
@@ -482,7 +581,132 @@ function updateCenterCard() {
       return;
     }
   }
-  app.lastCardKey = null;
+  // Aim has left whatever the card described — take it away rather than
+  // letting a stale reading linger for its timeout.
+  if (app.lastCardKey !== null) { app.lastCardKey = null; ui.hideCard(); }
+}
+
+// ===========================================================================
+// The map
+// ===========================================================================
+
+function mapOpen() {
+  return settings.showMap && app.running;
+}
+
+function drawMap() {
+  if (!mapOpen()) return;
+  const r = app.lastResult;
+  minimap.render({
+    store,
+    horizon: app.horizon,
+    peaks: renderer.peaks,
+    heading: r?.heading,
+    hfov: r?.hfov,
+    pos: app.pos,
+    eyeHeight: settings.eyeOffset,
+  });
+}
+
+function syncMapChrome() {
+  const show = mapOpen();
+  $('mapWrap').classList.toggle('hidden', !show);
+  document.body.classList.toggle('map-open', show);
+  $('moveCtl').classList.toggle('hidden', !app.running || app.mode !== 'virtual');
+  invalidate();
+}
+
+function startMapGestures() {
+  const map = $('map');
+  let dragging = false, moved = 0;
+
+  const toPin = (e) => {
+    const rect = map.getBoundingClientRect();
+    return minimap.unproject(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+  };
+
+  map.addEventListener('pointerdown', (e) => {
+    if (!app.horizon) return;
+    if (app.mode === 'ar') {
+      ui.toast('In camera view your position comes from GPS — switch to the virtual panorama to move around.', { ttl: 4000 });
+      return;
+    }
+    map.setPointerCapture(e.pointerId);
+    dragging = true; moved = 0;
+    minimap.pin = toPin(e);
+    $('mapHint').classList.add('gone');
+    invalidate();
+  });
+
+  map.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    moved++;
+    minimap.pin = toPin(e);
+    invalidate();
+  });
+
+  const finish = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    const pin = minimap.pin;
+    minimap.pin = null;
+    invalidate();
+    if (!pin) return;
+    const rect = map.getBoundingClientRect();
+    const d = minimap.planDist(app.pos, pin, rect.width);
+    if (d < 40) return;                    // a tap, not a move
+    recomputeView({ lat: pin.lat, lon: pin.lon, why: 'map' });
+  };
+  map.addEventListener('pointerup', finish);
+  map.addEventListener('pointercancel', () => { dragging = false; minimap.pin = null; invalidate(); });
+
+  $('btnMapToggle').onclick = () => {
+    const wrap = $('mapWrap');
+    const small = wrap.classList.toggle('collapsed');
+    document.body.classList.toggle('map-small', small);
+    invalidate();
+  };
+
+  // Fly controls
+  const held = (btn, fn) => {
+    let timer = 0, iv = 0;
+    const start = (e) => {
+      e.preventDefault();
+      fn();
+      timer = setTimeout(() => { iv = setInterval(fn, 110); }, 380);
+    };
+    const stop = () => { clearTimeout(timer); clearInterval(iv); };
+    btn.addEventListener('pointerdown', start);
+    btn.addEventListener('pointerup', stop);
+    btn.addEventListener('pointercancel', stop);
+    btn.addEventListener('pointerleave', stop);
+  };
+  const stepEye = (dir) => {
+    const v = settings.eyeOffset;
+    // Geometric steps: 25 m matters near the ground, 250 m at altitude.
+    const inc = Math.max(25, Math.round(v * 0.22 / 25) * 25);
+    setEye(dir > 0 ? v + inc : v - inc);
+  };
+  held($('btnUp'), () => stepEye(1));
+  held($('btnDown'), () => stepEye(-1));
+  $('btnGround').onclick = () => setEye(0);
+
+  // Keyboard: walk with WASD / arrows, fly with Q and E.
+  window.addEventListener('keydown', (e) => {
+    if (!app.running || e.metaKey || e.ctrlKey) return;
+    if (app.mode !== 'virtual' && 'wasdqe'.includes(e.key.toLowerCase())) return;
+    const k = e.key.toLowerCase();
+    const far = e.shiftKey ? 4 : 1;
+    const stride = Math.max(250, settings.maxDist * 0.02) * far;
+    const head = app.lastResult?.heading ?? 0;
+    if (k === 'w' || k === 'arrowup') { e.preventDefault(); stepTo(head, stride); }
+    else if (k === 's' || k === 'arrowdown') { e.preventDefault(); stepTo(head + 180, stride); }
+    else if (k === 'a' || k === 'arrowleft') { e.preventDefault(); stepTo(head - 90, stride); }
+    else if (k === 'd' || k === 'arrowright') { e.preventDefault(); stepTo(head + 90, stride); }
+    else if (k === 'q') stepEye(-1);
+    else if (k === 'e') stepEye(1);
+    else if (k === 'm') { settings.showMap = !settings.showMap; saveSettings(); syncMapChrome(); }
+  });
 }
 
 // ===========================================================================

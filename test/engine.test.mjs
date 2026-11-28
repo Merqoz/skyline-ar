@@ -8,7 +8,7 @@ globalThis.screen = { orientation: { angle: 0 } };
 globalThis.document = { createElement: () => ({ getContext: () => ({}) }) };
 
 const geo = await import('../js/geo.js');
-const { computeHorizon, apparentAngle, horizonAngleAt, sampleHorizon, planTiles } = await import('../js/horizon.js');
+const { computeHorizon, apparentAngle, horizonAngleAt, sampleHorizon, planTiles, depthAt } = await import('../js/horizon.js');
 const { OrientationTracker, VirtualOrientation } = await import('../js/sensors.js');
 const { detectSkyline, skylineColumns, solveAlignment } = await import('../js/align.js');
 
@@ -50,7 +50,7 @@ console.log('horizon.js — synthetic cone mountain, 1000 m summit 10 km due nor
     sample: async (lat, lon) => elevAt(lat, lon),
   };
 
-  const h = await computeHorizon(fakeStore, OBS.lat, OBS.lon, 50000, null);
+  const h = await computeHorizon(fakeStore, OBS.lat, OBS.lon, 50000);
   const expect = apparentAngle(1000, 2, 10000);
   near(h.skyline[0], expect, 0.25, `north skyline ≈ summit angle ${expect.toFixed(2)}°`);
   near(h.skyDist[0], 10000, 600, 'north skyline distance ≈ 10 km');
@@ -58,8 +58,6 @@ console.log('horizon.js — synthetic cone mountain, 1000 m summit 10 km due nor
 
   const iS = Math.round(180 / h.azStep);
   ok(h.skyline[iS] < 0 && h.skyline[iS] > -1, `south = sea-horizon dip (${h.skyline[iS].toFixed(3)}°)`);
-  ok(h.bands[0][0] < 0, 'band ≤5 km sees no mountain due north');
-  near(h.bands[1][0], expect, 0.25, 'band ≤15 km contains the summit');
   near(horizonAngleAt(h, 359.75), expect, 0.5, 'interpolation wraps at 360°');
   // For 2 m eyes with refraction, theory says d = √(2·R′·h) ≈ 5.41 km.
   near(h.skyDist[iS], 5411, 450, 'flat-sea horizon at theoretical √(2R\'h)');
@@ -214,7 +212,7 @@ console.log('horizon.js — spline sampling is smooth but never overshoots');
   const skyline = new Float32Array(n);
   for (let i = 0; i < n; i++) skyline[i] = 2 + Math.sin(i / 9) * 3;
   skyline[100] = 22;                       // a sharp spike (summit)
-  const fake = { n, azStep, skyline, skyDist: new Float32Array(n).fill(9000), skyElev: new Float32Array(n) , bands: [skyline] };
+  const fake = { n, azStep, skyline, skyDist: new Float32Array(n).fill(9000), skyElev: new Float32Array(n) };
 
   near(sampleHorizon(fake, 50).angle, skyline[100], 1e-6, 'exact sample returns the stored value');
 
@@ -259,7 +257,7 @@ console.log('horizon.js — the tile plan covers everything the march samples');
       ensure: async () => {},
       sample: async (lat, lon, d) => recording.trySample(lat, lon, d < 8000 ? 12 : d < 30000 ? 11 : 10),
     };
-    await computeHorizon(recording, LAT, LON, maxDist, null);
+    await computeHorizon(recording, LAT, LON, maxDist, { fast: true });
 
     const missing = [...touched].filter(k => !planned.has(k));
     ok(missing.length === 0,
@@ -281,6 +279,77 @@ console.log('camera.js — field of view derived from the frame geometry');
   const land = estimateVerticalFov(1920, 1080, 844, 390);
   ok(land > 25 && land < 45, `landscape screen → narrower vertical FOV (${land.toFixed(1)}°)`);
   ok(estimateVerticalFov(0, 0, 390, 780) === null, 'no video dimensions → no guess');
+}
+
+console.log('horizon.js — hidden terrain is never recorded (the occlusion rule)');
+{
+  const OBS = { lat: 62.0, lon: 8.0 };
+  const cone = (lat, lon, c, top, R) => {
+    const r = geo.haversine(lat, lon, c.lat, c.lon);
+    return r < R ? top * (1 - r / R) : 0;
+  };
+  const scene = (nearTop, farTop) => {
+    const A = geo.destPoint(OBS.lat, OBS.lon, 5000, 0);
+    const B = geo.destPoint(OBS.lat, OBS.lon, 20000, 0);
+    const elev = (lat, lon) => Math.max(cone(lat, lon, A, nearTop, 2500), cone(lat, lon, B, farTop, 6000));
+    return { trySample: (la, lo) => elev(la, lo), ensure: async () => {}, sample: async (la, lo) => elev(la, lo) };
+  };
+  const northProfile = (h) => {
+    const out = [];
+    for (let k = h.profStart[0]; k < h.profStart[1]; k++) out.push(h.profDist[k]);
+    return out;
+  };
+  const ridgePtsNear = (h, maxAz) => h.ridges.flatMap(r => r.pts)
+    .filter(p => Math.abs(geo.angDiff(p.az, 0)) < maxAz);
+
+  // A big mountain BEHIND a nearer one: lower in the sky, so invisible.
+  const hidden = await computeHorizon(scene(800, 1400), OBS.lat, OBS.lon, 50000, { fast: true });
+  near(hidden.skyDist[0], 5000, 400, 'skyline due north is the NEAR mountain');
+  ok(northProfile(hidden).every(d => d < 8000),
+    'no sample from the hidden far mountain was recorded at all');
+  ok(ridgePtsNear(hidden, 25).every(p => p.dist < 8000),
+    'no contour is drawn for terrain hidden behind the near peak');
+
+  // Reverse it: a low ridge in front of a high skyline must be found.
+  const infront = await computeHorizon(scene(320, 2200), OBS.lat, OBS.lon, 50000, { fast: true });
+  near(infront.skyDist[0], 20000, 1200, 'skyline due north is now the FAR mountain');
+  const front = ridgePtsNear(infront, 20);
+  ok(front.length > 10, `the low near ridge is traced as a foreground contour (${front.length} pts)`);
+  ok(front.every(p => p.dist < 9000), 'and every one of its points is the near ridge');
+  ok(infront.ridges.every(r => r.pts.every(p => p.angle < infront.skyline[Math.round(p.az / infront.azStep) % infront.n] + 1e-6)),
+    'no contour ever rises above the skyline');
+
+  // depthAt answers "how far is the terrain I am pointing at".
+  near(depthAt(infront, 0, 5) / 1000, 20, 1.5, 'depth at 5° up due north ≈ far mountain');
+  ok(depthAt(infront, 0, 30) === 0, 'above the skyline is sky, not terrain');
+}
+
+console.log('horizon.js — raising the viewpoint reveals more (flying up)');
+{
+  const OBS = { lat: 62.0, lon: 8.0 };
+  const cone = (lat, lon, c, top, R) => {
+    const r = geo.haversine(lat, lon, c.lat, c.lon);
+    return r < R ? top * (1 - r / R) : 0;
+  };
+  const A = geo.destPoint(OBS.lat, OBS.lon, 5000, 0);
+  const B = geo.destPoint(OBS.lat, OBS.lon, 20000, 0);
+  const elev = (lat, lon) => Math.max(cone(lat, lon, A, 800, 2500), cone(lat, lon, B, 1400, 6000));
+  const store = { trySample: (la, lo) => elev(la, lo), ensure: async () => {}, sample: async (la, lo) => elev(la, lo) };
+
+  const ground = await computeHorizon(store, OBS.lat, OBS.lon, 50000, { fast: true });
+  const aloft = await computeHorizon(store, OBS.lat, OBS.lon, 50000, { eyeHeight: 2500, fast: true });
+  near(aloft.obsElev - ground.obsElev, 2498, 1, 'eye height is applied to the observer');
+  near(ground.skyDist[0], 5000, 400, 'standing: the near mountain is the horizon');
+  // From high up nothing blocks the view, and the far edge of the terrain has
+  // the highest apparent angle, so the horizon jumps far beyond the peaks.
+  ok(aloft.skyDist[0] > 25000, `from 2.5 km up the horizon runs to ${(aloft.skyDist[0] / 1000).toFixed(0)} km`);
+  ok(aloft.skyline[0] < 0, 'and from up there the whole landscape is below horizontal');
+  const seesFar = (h) => {
+    for (let k = h.profStart[0]; k < h.profStart[1]; k++) if (h.profDist[k] > 15000) return true;
+    return false;
+  };
+  ok(!seesFar(ground), 'standing: terrain past 15 km due north is hidden');
+  ok(seesFar(aloft), 'aloft: that same terrain becomes visible');
 }
 
 console.log(`\nALL ${pass} CHECKS PASSED`);

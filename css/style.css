@@ -201,16 +201,19 @@ html, body {
 .sheet .row select { background: var(--ink-2); color: var(--snow); border: 1px solid var(--glass-line); border-radius: 8px; padding: 7px 9px; }
 .sheet .row.check { justify-content: flex-start; }
 .sheet .row.check input { width: 19px; height: 19px; accent-color: var(--accent); }
-.sheet .row em { color: var(--snow-dim); font-style: normal; font-family: ui-monospace, monospace; margin-left: 6px; }
+.sheet .row em { color: var(--snow-dim); font-style: normal; font-family: ui-monospace, monospace; margin-left: 6px; white-space: nowrap; }
+.sheet .row > span { min-width: 0; }
 .calinfo { color: var(--snow-dim); font-size: 13px !important; }
 
 /* ---------- toasts ---------- */
 #toasts {
-  position: fixed; left: 50%; transform: translateX(-50%);
+  position: fixed;
+  left: 10px; right: 64px;            /* clear of the control column */
   top: calc(64px + var(--safe-top));
-  display: flex; flex-direction: column; gap: 8px; z-index: 60;
-  width: max-content; max-width: 90vw;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  z-index: 60; pointer-events: none;
 }
+.toast { pointer-events: auto; max-width: 100%; }
 .toast {
   background: var(--glass); border: 1px solid var(--glass-line);
   backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
@@ -224,3 +227,62 @@ html, body {
   font-weight: 700; border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: 13px;
 }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } }
+
+
+/* ---------- plan view map ---------- */
+.map-wrap {
+  position: fixed;
+  left: 50%; transform: translateX(-50%);
+  bottom: calc(10px + var(--safe-bottom));
+  width: min(420px, calc(100vw - 20px));
+  height: 168px;
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: 1px solid var(--glass-line);
+  background: var(--ink-2);
+  box-shadow: 0 8px 28px rgba(0,0,0,0.45);
+  z-index: 18;
+  transition: height .22s ease, opacity .22s ease;
+}
+.map-wrap.collapsed { height: 34px; }
+.map-wrap.collapsed #map { opacity: 0; }
+.map-wrap.hidden { display: none !important; }
+#map { width: 100%; height: 100%; display: block; touch-action: none; }
+
+.map-toggle {
+  position: absolute; top: 4px; right: 4px;
+  width: 26px; height: 26px; border-radius: 7px;
+  border: 1px solid var(--glass-line);
+  background: var(--glass); color: var(--snow);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  font-size: 13px; line-height: 1; cursor: pointer; z-index: 2;
+}
+.map-wrap.collapsed .map-toggle { transform: rotate(180deg); }
+
+.map-hint {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  padding: 5px 8px;
+  font-size: 10.5px; text-align: center; color: var(--snow-dim);
+  background: linear-gradient(0deg, rgba(12,19,32,0.82), rgba(12,19,32,0));
+  pointer-events: none;
+  transition: opacity .3s ease;
+}
+.map-hint.gone { opacity: 0; }
+.map-wrap.collapsed .map-hint { display: none; }
+
+/* with the map up, the info card and hint sit above it */
+body.map-open .card { bottom: calc(190px + var(--safe-bottom)); }
+body.map-open .hint { bottom: calc(260px + var(--safe-bottom)); }
+body.map-open.map-small .card { bottom: calc(56px + var(--safe-bottom)); }
+body.map-open.map-small .hint { bottom: calc(126px + var(--safe-bottom)); }
+
+/* ---------- move / fly controls ---------- */
+.move-ctl {
+  position: fixed;
+  right: 10px; top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; gap: 8px; z-index: 20;
+}
+.move-ctl .fab { width: 40px; height: 40px; font-size: 14px; }
+
+.sheet .row.disabled { opacity: .45; }
+.sheet .row.disabled input { pointer-events: none; }

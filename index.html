@@ -84,6 +84,20 @@
   </div>
   <div id="hint" class="hint hidden">Tap ⌖ to auto-align the contour with the real ridge — or drag it by hand · pinch to match zoom</div>
   <div id="card" class="card hidden"></div>
+
+  <!-- Move controls: walk the viewpoint around, and fly it up -->
+  <div id="moveCtl" class="move-ctl hidden">
+    <button id="btnUp" class="fab" title="Rise" aria-label="Rise">▲</button>
+    <button id="btnDown" class="fab" title="Descend" aria-label="Descend">▼</button>
+    <button id="btnGround" class="fab" title="Back to ground level" aria-label="Ground level">⌂</button>
+  </div>
+
+  <!-- Plan view: where you are standing -->
+  <div id="mapWrap" class="map-wrap">
+    <canvas id="map"></canvas>
+    <button id="btnMapToggle" class="map-toggle" aria-label="Collapse map">⌄</button>
+    <div id="mapHint" class="map-hint">drag to move your viewpoint</div>
+  </div>
 </div>
 
 <!-- ===== Settings panel ===== -->
@@ -99,6 +113,11 @@
   <label class="row check"><input id="chkLabels" type="checkbox" checked /> <span>Peak labels</span></label>
   <label class="row check"><input id="chkRidges" type="checkbox" checked /> <span>Inner ridge lines</span></label>
   <label class="row check"><input id="chkInstruments" type="checkbox" checked /> <span>Compass ribbon &amp; pitch ladder</span></label>
+  <label class="row check"><input id="chkMap" type="checkbox" checked /> <span>Plan view map</span></label>
+  <label class="row">
+    <span>Viewpoint height <em id="eyeVal"></em></span>
+    <input id="rngEye" type="range" min="0" max="3000" step="25" />
+  </label>
   <label class="row check"><input id="chkUnnamed" type="checkbox" /> <span>Include unnamed peaks</span></label>
   <label class="row">
     <span>View distance</span>
