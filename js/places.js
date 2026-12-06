@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Place search for the developer map.
+// Place search for the big map.
 //
 // Three kinds of answer, best first:
 //   coordinates  typed straight in: "62.5675, 7.687", "62.5675N 7.687E",

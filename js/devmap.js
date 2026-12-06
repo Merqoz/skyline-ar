@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// The developer map — a full-screen terrain map for putting the viewpoint
+// The big map — a full-screen terrain map for putting the viewpoint
 // anywhere. Drag to move around, pinch / scroll / the buttons to zoom, tap
 // to drop a marker; the app then shows the view from the marker.
 //
@@ -534,7 +534,7 @@ export class DevMap {
 }
 
 /**
- * Everything the developer map draws over its base map, whichever renderer
+ * Everything the big map draws over its base map, whichever renderer
  * the base map has: the viewshed (how far the eye reaches from the
  * viewpoint, direction by direction), the slice in view, the viewing
  * distance, visible summits, your points, traffic with trails, you, and the

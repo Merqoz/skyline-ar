@@ -644,7 +644,7 @@ export class UI {
     $('chkAircraft').checked = settings.showAircraft;
     $('chkVessels').checked = settings.showVessels;
     $('chkTrails').checked = settings.showTrails;
-    $('chkDevMap').checked = settings.devMap;
+    $('chkTrafficEdges').checked = settings.showTrafficEdges;
     $('inRelay').value = settings.trafficRelay ?? '';
     e.selDist.value = String(settings.maxDist);
     e.selDist2.value = String(settings.maxDist);
@@ -698,10 +698,10 @@ export class UI {
       saveSettings();
       this.onSettingsChanged?.();
     };
-    $('chkDevMap').onchange = () => {
-      settings.devMap = $('chkDevMap').checked;
+    $('chkTrafficEdges').onchange = () => {
+      settings.showTrafficEdges = $('chkTrafficEdges').checked;
       saveSettings();
-      this.onDevMapToggled?.();
+      this.onSettingsChanged?.();
     };
     const relayIn = $('inRelay');
     const commitRelay = () => {

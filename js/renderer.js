@@ -218,6 +218,30 @@ export function projectDir(d, basis, focal, w, h) {
   return { x, y, z: cz };
 }
 
+/**
+ * Where on the screen's edge to point at something outside the frame, from
+ * its direction in camera space (cx right, cy up, cz forward). In front, the
+ * pointer sits where the line from the middle of the screen towards it
+ * leaves `box`; behind, it goes to the side you would turn to, nudged up or
+ * down by how high it is. Gives the spot on the box and the unit direction.
+ */
+export function edgeSpot(cx, cy, cz, box, w, h) {
+  let vx = cx, vy = -cy;
+  if (cz <= 0.05) {
+    vx = Math.sign(cx) || 1;
+    vy = clamp(-cy, -0.6, 0.6);
+  }
+  const n = Math.hypot(vx, vy) || 1;
+  vx /= n; vy /= n;
+  const ox = clamp(w / 2, box.left, box.right), oy = clamp(h / 2, box.top, box.bottom);
+  let t = Infinity;
+  if (vx > 1e-9) t = Math.min(t, (box.right - ox) / vx);
+  if (vx < -1e-9) t = Math.min(t, (box.left - ox) / vx);
+  if (vy > 1e-9) t = Math.min(t, (box.bottom - oy) / vy);
+  if (vy < -1e-9) t = Math.min(t, (box.top - oy) / vy);
+  return { x: ox + vx * t, y: oy + vy * t, dx: vx, dy: vy };
+}
+
 /** Azimuth span to draw: the view diagonal, so a rolled phone still fills. */
 function viewSpan(horizon, focal, w, h) {
   const halfDiag = Math.atan(Math.hypot(w, h) / 2 / focal) * RAD;
@@ -369,9 +393,10 @@ export class Renderer {
     // Ships sail on the horizon, exactly where the compass ribbon rides:
     // traffic goes on top of the instruments so a hull is never overprinted.
     const trafficHits = this._drawTraffic(ctx, P, w, h, placed);
+    const trafficEdgeHits = settings.showTrafficEdges !== false ? this._drawTrafficEdges(ctx, basis, focal, w, h) : [];
     this._drawCrosshair(ctx, w, h);
 
-    return { center, peakHits, poiHits, trafficHits, heading, pitch, hfov };
+    return { center, peakHits, poiHits, trafficHits, trafficEdgeHits, heading, pitch, hfov };
   }
 
   // ----- terrain contour -------------------------------------------------------
@@ -1109,6 +1134,130 @@ export class Renderer {
         rgb: trafficRGB(it), top: sel ? 0.95 : 0.8, width: sel ? 2.2 : 1.7, maxJump: w * 0.9,
       });
     }
+  }
+
+  /**
+   * Aircraft and ships outside the frame: a pointer on the screen's edge for
+   * each, aimed the way to turn, carrying its icon, name and distance — so
+   * what the map shows around you can be found through the camera too. The
+   * chosen one first, then what can be seen before what is hidden, nearest
+   * first; at most six, never two on top of each other. Kept clear of the
+   * readout, the buttons on the right, the compass map and the dock.
+   * Returns tap targets: { item, x, y, rect }.
+   */
+  _drawTrafficEdges(ctx, basis, focal, w, h) {
+    const hits = [];
+    if (!this.traffic.length) return hits;
+    const box = { left: 12, right: w - 66, top: 96, bottom: h - 206 };
+    if (box.right - box.left < 140 || box.bottom - box.top < 120) return hits;
+    const dot = (d, v) => d.x * v.x + d.y * v.y + d.z * v.z;
+    const sel = this.selectedTrafficId;
+    const out = [];
+    for (const it of this.traffic) {
+      const d = dirFromAzEl(it.az, it.angle);
+      const cx = dot(d, basis.r), cy = dot(d, basis.u), cz = dot(d, basis.f);
+      if (cz > 0.05) {
+        const x = w / 2 + (cx / cz) * focal, y = h / 2 - (cy / cz) * focal;
+        if (x >= 0 && x <= w && y >= 0 && y <= h) continue;          // in the frame: it has its icon
+      }
+      out.push({ it, cx, cy, cz });
+    }
+    out.sort((a, b) => (b.it.id === sel) - (a.it.id === sel) || a.it.hidden - b.it.hidden || a.it.dist - b.it.dist);
+
+    const taken = [];
+    const overlaps = (r) => taken.some(q => r.x < q.x + q.w + 4 && q.x < r.x + r.w + 4 && r.y < q.y + q.h + 4 && q.y < r.y + r.h + 4);
+    ctx.save();
+    ctx.textBaseline = 'middle';
+    for (const o of out) {
+      if (hits.length >= 6) break;
+      const it = o.it, isSel = it.id === sel;
+      const spot = edgeSpot(o.cx, o.cy, o.cz, box, w, h);
+      const title = trafficTitle(it);
+      const name = title.length > 11 ? `${title.slice(0, 10)}…` : title;
+      const dist = fmtDist(it.dist);
+      ctx.font = `600 11.5px ${F_UI}`;
+      const nameW = ctx.measureText(name).width;
+      ctx.font = `500 10px ${F_MONO}`;
+      const distW = ctx.measureText(dist).width;
+      const cw = Math.ceil(8 + 16 + 6 + nameW + 6 + distW + 9), ch = 26;
+      // Which edge it sits on decides which side of the chip faces out.
+      const side = Math.abs(spot.x - box.right) < 0.5 ? 'r' : Math.abs(spot.x - box.left) < 0.5 ? 'l'
+        : Math.abs(spot.y - box.top) < 0.5 ? 't' : 'b';
+      const gap = 11;
+      let x = side === 'r' ? spot.x - gap - cw : side === 'l' ? spot.x + gap : spot.x - cw / 2;
+      let y = side === 't' ? spot.y + gap : side === 'b' ? spot.y - gap - ch : spot.y - ch / 2;
+      x = clamp(x, box.left, box.right - cw);
+      y = clamp(y, box.top, box.bottom - ch);
+      let rect = { x, y, w: cw, h: ch };
+      if (overlaps(rect)) {
+        // Slide along the edge for room; give up after a few tries.
+        const along = side === 'r' || side === 'l';
+        let placed = null;
+        for (const k of [1, -1, 2, -2, 3, -3]) {
+          const r = along
+            ? { ...rect, y: clamp(y + k * (ch + 6), box.top, box.bottom - ch) }
+            : { ...rect, x: clamp(x + k * (cw + 6), box.left, box.right - cw) };
+          if (!overlaps(r)) { placed = r; break; }
+        }
+        if (!placed) continue;
+        rect = placed;
+      }
+      taken.push(rect);
+
+      const tone = isSel ? ALPEN : it.kind === 'vessel' ? GLACIER : it.emergency ? 'rgba(255,124,110,' : SNOW;
+      const fade = it.hidden && !isSel ? 0.62 : 1;
+      ctx.globalAlpha = fade;
+      // the pointer: a small arrowhead at the edge, aimed the way to turn
+      const ax = clamp(spot.x, rect.x - gap + 2, rect.x + rect.w + gap - 2);
+      const ay = clamp(spot.y, rect.y - gap + 2, rect.y + rect.h + gap - 2);
+      ctx.save();
+      ctx.translate(ax, ay);
+      ctx.rotate(Math.atan2(spot.dy, spot.dx));
+      ctx.beginPath();
+      ctx.moveTo(4, 0); ctx.lineTo(-5, -5.5); ctx.lineTo(-2.5, 0); ctx.lineTo(-5, 5.5);
+      ctx.closePath();
+      ctx.fillStyle = `${tone}0.95)`;
+      ctx.strokeStyle = `${INK}0.7)`;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fill();
+      ctx.restore();
+      // the chip
+      roundRect(ctx, rect.x, rect.y, rect.w, rect.h, 13);
+      ctx.fillStyle = `${INK}0.74)`;
+      ctx.fill();
+      ctx.lineWidth = isSel ? 1.6 : 1;
+      ctx.strokeStyle = `${tone}${isSel ? 0.9 : 0.5})`;
+      if (it.hidden) ctx.setLineDash([3, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // its icon, pointing the way too (a ship stays upright, bow that way)
+      ctx.save();
+      ctx.translate(rect.x + 8 + 8, rect.y + ch / 2);
+      ctx.scale(0.66, 0.66);
+      if (it.kind === 'vessel') {
+        if (spot.dx < 0) ctx.scale(-1, 1);
+        traceShip(ctx);
+      } else {
+        ctx.rotate(Math.atan2(spot.dy, spot.dx));
+        if (it.category === 'A7') traceHeli(ctx); else tracePlane(ctx);
+      }
+      ctx.fillStyle = `${tone}1)`;
+      ctx.fill();
+      ctx.restore();
+      // name and distance
+      ctx.textAlign = 'left';
+      ctx.font = `600 11.5px ${F_UI}`;
+      ctx.fillStyle = `${SNOW}0.97)`;
+      ctx.fillText(name, rect.x + 8 + 16 + 6, rect.y + ch / 2 + 0.5);
+      ctx.font = `500 10px ${F_MONO}`;
+      ctx.fillStyle = `${SNOW}0.7)`;
+      ctx.fillText(dist, rect.x + 8 + 16 + 6 + nameW + 6, rect.y + ch / 2 + 0.5);
+      ctx.globalAlpha = 1;
+      hits.push({ item: it, x: rect.x + rect.w / 2, y: rect.y + rect.h / 2, rect });
+    }
+    ctx.restore();
+    return hits;
   }
 
   _drawTraffic(ctx, P, w, h, placed) {

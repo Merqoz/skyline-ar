@@ -15,7 +15,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v6';   // bumped with the detailed map and place search
+const SHELL_CACHE = 'skylinear-shell-v7';   // bumped with edge pointers and the expand button
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 

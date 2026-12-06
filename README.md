@@ -58,14 +58,14 @@ skyline-ar/
 │   ├── profile.js          line-of-sight cross-section + light on a summit
 │   ├── traffic.js          live aircraft and ships: feed, trails, motion, visibility
 │   ├── mapmarks.js         trail lines and traffic glyphs, shared by view and maps
-│   ├── devmap.js           developer map: shared overlay, maths, terrain-only fallback
-│   ├── devmap-gl.js        developer map, detailed: MapLibre + OpenFreeMap / Kartverket
+│   ├── devmap.js           the big map: shared overlay, maths, terrain-only fallback
+│   ├── devmap-gl.js        the big map, detailed: MapLibre + OpenFreeMap / Kartverket
 │   ├── places.js           place search: coordinates, your things, Photon, Nominatim
 │   └── ui.js               DOM panels, toasts, settings bindings
 ├── relay/
 │   └── worker.js           the optional traffic relay (one Cloudflare Worker)
 ├── vendor/
-│   └── maplibre/           MapLibre GL JS 6.21 (BSD-3), loaded with the developer map
+│   └── maplibre/           MapLibre GL JS 6.21 (BSD-3), loaded with the big map
 └── test/
     ├── geomagnetic.test.mjs  official NOAA WMM test values, 21 checks
     ├── sun.test.mjs          solar geometry from first principles, 31 checks
@@ -74,9 +74,9 @@ skyline-ar/
     ├── cards.test.mjs        every word and figure on the cards, 141 checks
     ├── traffic.test.mjs      traffic feed, trails, motion and visibility, 107 checks
     ├── relay.test.mjs        the relay against fake upstreams, 45 checks
-    ├── render.test.mjs       headless draw test, 33 scenarios
+    ├── render.test.mjs       headless draw test, edge pointers too, 46 scenarios
     ├── minimap.test.mjs      map projection + relief, 17 checks
-    ├── devmap.test.mjs       developer map maths, shading, gestures, detailed map, 92 checks
+    ├── devmap.test.mjs       big map maths, shading, gestures, detailed map, 92 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
     └── integration.test.mjs  mocked-network data flow (npm test)
 ```
@@ -348,11 +348,12 @@ stars; in January the dusk comes at lunchtime. Drag to look around, scroll or pi
 and move around as above. Great for previewing a summit view before a hike.
 Shareable: `index.html?lat=62.5675&lon=7.687&virtual=1`.
 
-### Developer map
+### The big map
 
-A tool for trying the app anywhere without going there. Switch it on in
-**Settings → Developer → Developer map**; then a tap on the compass map
-opens a full-screen map (a drag on the compass still walks, as before).
+The compass map in the corner opens into a full-screen map: tap the
+**expand** button in its top-left corner (or just tap the compass map; a
+drag on it still walks the virtual panorama, as before). It is also a tool
+for trying the app anywhere without going there.
 
 **The map** is a real one: towns, roads, paths, lakes, rivers and peak
 names from OpenStreetMap, served as an open vector map by
@@ -407,6 +408,13 @@ keeps itself up to date while it is open. Between updates — every 10 s for
 aircraft, every 30 s for ships — each one is carried along its course, so
 the icons glide instead of jumping. Two switches in **Settings → Live
 traffic** turn each kind on and off.
+
+Anything **out of the frame** gets a pointer on the screen's edge, aimed
+the way to turn, with its icon, name and distance — six at most, nearest
+first, so the traffic the map shows around you can be found through the
+camera too. Tap a pointer for its card; in the 3D view the view swings
+round to it. **Pointers to those out of view** in the same settings turns
+them off.
 
 Behind each one runs a thin **trail**: where it has been since you opened
 the view, fading towards its tail — about two minutes behind an aircraft, a
@@ -610,7 +618,7 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
    positions kept per target (deduplicated, aged out, capped at 40–60
    points); each point is placed by the same rule as its target, once per
    viewpoint, and drawn as gradient-faded runs.
-13. **Developer map** — Web Mercator over the same Terrarium tiles, fetched
+13. **The big map** — Web Mercator over the same Terrarium tiles, fetched
    at the whole zoom nearest the view and scaled for the fraction, with
    coarser tiles stretched in while finer ones load. Each tile is decoded
    and hillshaded once (one-sided differences at its edges, so tiles meet
@@ -630,7 +638,7 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~640 checks: maths, cards, traffic + trails + relay, developer map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~640 checks: maths, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 ```
 
 ## Troubleshooting
@@ -665,7 +673,7 @@ npm test        # ~640 checks: maths, cards, traffic + trails + relay, developer
 | Live traffic: "BarentsWatch refused the client id or secret" | The client must be an **AIS** client, not an API client, and the id is the whole `email:name` string. |
 | "Ships: the relay works for aircraft but failed on the ship list" | It most likely ran out of CPU time reading the ship list — see "Free-plan limits" under [Live aircraft and ships](#live-aircraft-and-ships). If so, the Worker's logs in the Cloudflare dashboard show requests ending in a CPU-limit error. |
 | An aircraft I can hear isn't drawn | No receiver hears it, or it doesn't broadcast ADS-B; it won't be on globe.airplanes.live either. Low flyers in valleys are often missed. |
-| Developer map shows terrain only, and says so | It could not fetch the map style: no connection, or OpenFreeMap is down. The shading still works from cached elevation tiles. |
+| The big map shows terrain only, and says so | It could not fetch the map style: no connection, or OpenFreeMap is down. The shading still works from cached elevation tiles. |
 | "Kartverket's topo map would not load here" | Kartverket's tiles did not reach this browser (offline, or their server refused this site). The open map is back; try topo again later. |
 | Place search says it "did not answer" | Photon is busy or down; press **Enter** to ask Nominatim instead, or type coordinates. |
 | A plane is drawn a little off the real one | Its position is seconds old and carried forward, and its height may be pressure altitude. A degree or two is normal; if the ridges are off too, re-align. |
@@ -688,7 +696,7 @@ npm test        # ~640 checks: maths, cards, traffic + trails + relay, developer
 - Ships (optional, through your relay): open AIS data from the **Norwegian
   Coastal Administration (Kystverket)**, via **BarentsWatch**, under the
   Norwegian Licence for Open Government Data (NLOD).
-- Developer map: **OpenFreeMap** (openfreemap.org) vector tiles and Liberty
+- The big map: **OpenFreeMap** (openfreemap.org) vector tiles and Liberty
   style, © **OpenMapTiles**, data © **OpenStreetMap** contributors (ODbL) —
   provided as is, free and without keys; drawn by **MapLibre GL JS** (BSD
   3-Clause, in `vendor/maplibre`). Norway topo: © **Kartverket**, CC BY 4.0.

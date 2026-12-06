@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// The developer map with real map detail: towns, roads, paths, water and
+// The big map with real map detail: towns, roads, paths, water and
 // their names, from OpenStreetMap as an open vector map (OpenFreeMap),
 // drawn by MapLibre GL — with the skyline's own elevation tiles as hill
 // shading. Kartverket's topographic map of Norway is the alternative base.

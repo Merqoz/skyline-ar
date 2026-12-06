@@ -676,6 +676,16 @@ body.peek-open .map-hint { opacity: 0; }
   transition: transform .25s var(--ease);
 }
 .map-toggle .ic { width: 15px; height: 15px; }
+/* expand to the big map: the toggle's twin, in the other corner */
+.map-expand {
+  position: absolute; left: -2px; top: -2px; z-index: 2;
+  display: grid; place-items: center;
+  width: 28px; height: 28px; border-radius: 50%;
+  border: 1px solid var(--hairline-2);
+  background: var(--granite); color: var(--snow);
+}
+.map-expand .ic { width: 14px; height: 14px; }
+.map-wrap.collapsed .map-expand { display: none; }
 .map-wrap.collapsed .map-toggle { inset: 8px; width: 30px; height: 30px; transform: rotate(180deg); }
 
 .map-hint {

@@ -39,7 +39,7 @@ const ui = new UI();
 const canvas = $('view');
 const renderer = new Renderer(canvas);
 const minimap = new Minimap($('map'));
-// The developer map draws from the same elevation mirror the skyline chose.
+// The big map draws from the same elevation mirror the skyline chose.
 const terrainMap = new DevMap($('devMapCanvas'), {
   tileUrl: (z, x, y) => (store.host ?? FALLBACK_TILE_HOST)(z, x, y),
 });
@@ -516,7 +516,7 @@ async function reAnnotatePeaks(epoch = app.epoch) {
 function onPositionUpdate(p) {
   app.gpsAccuracy = p.coords.accuracy;
   app.gpsFix = { lat: p.coords.latitude, lon: p.coords.longitude };
-  // Standing at a developer-map marker: GPS must not pull the view back.
+  // Standing at a map marker: GPS must not pull the view back.
   if (!app.pos || app.devPos) return;
   const moved = 111320 * Math.hypot(
     p.coords.latitude - app.pos.lat,
@@ -1477,7 +1477,7 @@ function drawMap() {
 function syncMapChrome() {
   const show = mapOpen();
   $('mapWrap').classList.toggle('hidden', !show);
-  $('mapHint').textContent = settings.devMap ? 'tap for the big map' : 'drag to move';
+  $('mapHint').textContent = app.mode === 'virtual' ? 'drag to move, tap for the map' : 'tap for the big map';
   document.body.classList.toggle('map-open', show);
   $('moveCtl').classList.toggle('hidden', !app.running || app.mode !== 'virtual');
   setTimeout(invalidate, 260);   // after the map's height transition
@@ -1485,7 +1485,7 @@ function syncMapChrome() {
 }
 
 // ===========================================================================
-// The developer map (Settings → Developer): put the viewpoint anywhere.
+// The big map (expand on the compass map): search, look, put the viewpoint anywhere.
 // Its zoom is its own — the camera view's zoom and the viewing distance are
 // never touched by it.
 // ===========================================================================
@@ -1631,7 +1631,7 @@ function viewFromMarker() {
   $('dmQuery').value = '';
   if (app.mode === 'ar') {
     app.devPos = true;
-    ui.toast('Viewing from the marker. GPS is set aside until you choose Back to GPS on the developer map.', { ttl: 6000 });
+    ui.toast('Viewing from the marker. GPS is set aside until you choose Back to GPS on the map.', { ttl: 6000 });
   }
   recomputeView({ lat: m.lat, lon: m.lon, why: 'map' });
 }
@@ -1794,13 +1794,7 @@ $('btnDmOut').onclick = () => devMap.zoomBy(-1);
 $('btnDmHome').onclick = () => { if (app.pos) devMap.centreOn(app.pos.lat, app.pos.lon); };
 $('btnDmGo').onclick = () => viewFromMarker();
 $('btnDmGps').onclick = () => backToGps();
-ui.onDevMapToggled = () => {
-  if (!settings.devMap) {
-    closeDevMap();
-    if (app.devPos) backToGps();
-  }
-  syncMapChrome();
-};
+$('btnMapExpand').onclick = () => openDevMap();
 
 function startMapGestures() {
   const map = $('map');
@@ -1821,10 +1815,6 @@ function startMapGestures() {
       store.sample(at.lat, at.lon, dist).then((elev) => {
         openPoiDraft({ lat: at.lat, lon: at.lon, elev, dist, az: bearing(app.pos.lat, app.pos.lon, at.lat, at.lon) });
       });
-      return;
-    }
-    if (app.mode === 'ar' && !settings.devMap) {
-      ui.toast('In camera view your position comes from GPS — switch to the virtual panorama to move around.', { ttl: 4000 });
       return;
     }
     try { map.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
@@ -1848,9 +1838,9 @@ function startMapGestures() {
     const pin = minimap.pin;
     minimap.pin = null;
     invalidate();
-    // With the developer map on, a tap opens it; a drag still walks.
+    // A tap opens the big map; a drag (in the virtual panorama) still walks.
     const travel = downAt ? Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) : Infinity;
-    if (settings.devMap && travel < 8) { openDevMap(); return; }
+    if (travel < 8) { openDevMap(); return; }
     if (!pin) return;
     const rect = map.getBoundingClientRect();
     const d = minimap.planDist(app.pos, pin, rect.width);
@@ -1894,7 +1884,7 @@ function startMapGestures() {
   // Keyboard: walk with WASD / arrows, fly with Q and E.
   window.addEventListener('keydown', (e) => {
     if (!app.running || e.metaKey || e.ctrlKey) return;
-    // The developer map takes the keys while it is open: arrows pan it,
+    // The big map takes the keys while it is open: arrows pan it,
     // + and − zoom it, Escape closes it. Nothing reaches the view behind.
     if (devMapOpen()) {
       if (e.target.closest?.('input, textarea, select')) return;           // typing a search
@@ -2051,6 +2041,15 @@ function handleTap(x, y) {
     if (d < pd) { pd = d; poi = hit.poi; }
   }
   if (poi) { openDetail(summitFor(poi, app.lastResult.peakHits) ?? poiSubject(poi)); return; }
+
+  // A pointer at the edge to something out of view: the whole chip is the target.
+  for (const hit of app.lastResult.trafficEdgeHits ?? []) {
+    const r = hit.rect;
+    if (x >= r.x - 8 && x <= r.x + r.w + 8 && y >= r.y - 10 && y <= r.y + r.h + 10) {
+      openDetail(trafficSubject(hit.item));
+      return;
+    }
+  }
 
   // Aircraft, ships and summits: whichever is nearest the finger.
   let nearest = null, nd = 44;

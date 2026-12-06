@@ -277,6 +277,57 @@ console.log('renderer.js — the user\'s own points');
     renderer.selectedTrafficId = null;
   }
 
+  // Pointers at the edge to traffic out of the frame.
+  {
+    const { placeTraffic } = await import('../js/traffic.js');
+    const { edgeSpot } = await import('../js/renderer.js');
+    const box = { left: 12, right: 324, top: 96, bottom: 638 }, W = 390, H = 844;
+    let e = edgeSpot(1, 0, 0.5, box, W, H);
+    ok(Math.abs(e.x - box.right) < 1e-9 && e.dx > 0.99, 'something off to the right is pointed at from the right edge');
+    e = edgeSpot(-1, 0.2, 0.5, box, W, H);
+    ok(Math.abs(e.x - box.left) < 1e-9 && e.dy < 0, 'up and to the left: left edge, pointing a little up');
+    e = edgeSpot(0.05, 1, 0.3, box, W, H);
+    ok(Math.abs(e.y - box.top) < 1e-9, 'high above: the top edge');
+    e = edgeSpot(0.2, 0.1, -0.9, box, W, H);
+    ok(Math.abs(e.x - box.right) < 1e-9, 'behind and a little to the right: turn right, so the right edge');
+    e = edgeSpot(0, 0, -1, box, W, H);
+    ok(Math.abs(e.x - box.right) < 1e-9 || Math.abs(e.x - box.left) < 1e-9, 'straight behind still picks a side');
+
+    const now = Date.now();
+    const at = (az, dist, alt, id, kind = 'aircraft') => {
+      const p = geo.destPoint(LAT, LON, dist, az);
+      return { kind, id, lat: p.lat, lon: p.lon, alt, speed: kind === 'vessel' ? 5 : 200, track: 90, at: now,
+        hex: id.slice(2), callsign: id.slice(2).toUpperCase(), name: kind === 'vessel' ? 'MS TEST' : undefined, mmsi: 1 };
+    };
+    const items = [
+      at(180, 20000, 6000, 'a:front'),                 // in the frame (looking south)
+      at(250, 15000, 3000, 'a:west'), at(110, 18000, 4000, 'a:east'), at(10, 8000, 9000, 'a:behind'),
+      at(300, 9000, 2000, 'a:nw'), at(60, 12000, 2500, 'a:ne'), at(330, 25000, 8000, 'a:far'),
+      at(200, 4000, 0, 'v:ship', 'vessel'), at(90, 40000, 10000, 'a:seven'),
+    ];
+    renderer.traffic = placeTraffic(items, horizon, now, () => 0);
+    const settingsOn = { ...settings, showTrafficEdges: true };
+    const r = renderer.render({ basis: basisFor(180, 12, 0), focal: 680, mode: 'ar', settings: settingsOn });
+    const ids = r.trafficEdgeHits.map(h => h.item.id);
+    ok(!ids.includes('a:front'), 'what is in the frame gets its icon, not a pointer');
+    ok(r.trafficEdgeHits.length > 0 && r.trafficEdgeHits.length <= 6, `a handful of pointers at most (${r.trafficEdgeHits.length})`);
+    ok(ids.includes('a:behind'), 'even something behind you is pointed at');
+    const rects = r.trafficEdgeHits.map(h => h.rect);
+    ok(rects.every(q => q.x >= 0 && q.y >= 90 && q.x + q.w <= W - 60 && q.y + q.h <= H - 200),
+      'all clear of the readout, the buttons, the compass map and the dock');
+    ok(rects.every((a, i) => rects.every((b, j) => i === j || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)),
+      'and never on top of each other');
+    const near = [...r.trafficEdgeHits].map(h => h.item.dist);
+    ok(near.length < 2 || near[0] <= Math.max(...near.slice(1)), 'nearest first');
+    renderer.selectedTrafficId = 'a:far';
+    const r2 = renderer.render({ basis: basisFor(180, 12, 0), focal: 680, mode: 'ar', settings: settingsOn });
+    eq(r2.trafficEdgeHits[0]?.item.id, 'a:far', 'the chosen one is always pointed at, first');
+    const r3 = renderer.render({ basis: basisFor(180, 12, 0), focal: 680, mode: 'ar', settings: { ...settings, showTrafficEdges: false } });
+    eq(r3.trafficEdgeHits.length, 0, 'switched off, there are none');
+    renderer.traffic = [];
+    renderer.selectedTrafficId = null;
+  }
+
   // The line itself: breaks, dashes, halos under lines, fading to the tail.
   {
     const { strokeTrail } = await import('../js/mapmarks.js');

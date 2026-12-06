@@ -84,9 +84,9 @@ const DEFAULTS = {
   showAircraft: true,      // live traffic, once a relay is set (traffic.js)
   showVessels: true,
   showTrails: true,        // the line behind each aircraft and ship
+  showTrafficEdges: true,  // pointers at the screen's edge to traffic out of view
   trafficRelay: '',        // address of your own relay (relay/worker.js)
   includeUnnamed: false,
-  devMap: false,           // developer map: tap the compass for a big map of anywhere
   lastLat: null,
   lastLon: null,
 };

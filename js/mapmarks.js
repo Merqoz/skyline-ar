@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Marks shared by the view, the toposcope and the developer map: the line
+// Marks shared by the view, the toposcope and the big map: the line
 // an aircraft or ship leaves behind it, and the plan-view glyph of each.
 // ---------------------------------------------------------------------------
 
