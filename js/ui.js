@@ -2,8 +2,10 @@
 // DOM glue. No app logic here — main.js drives everything through callbacks.
 // ---------------------------------------------------------------------------
 
-import { cardinal, fmtDist, fmtElev } from './geo.js';
+import { cardinal, fmtElev } from './geo.js';
 import { settings, saveSettings } from './config.js';
+import { POI_KINDS } from './poi.js';
+import { drawProfile, layoutProfile, sampleAt } from './profile.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -11,14 +13,21 @@ export class UI {
   constructor() {
     this.el = {
       start: $('startPanel'), progress: $('progressPanel'),
-      progText: $('progText'), progFill: $('progFill'), progSub: $('progSub'),
-      hud: $('hud'), pill: $('statusPill'), hint: $('hint'), card: $('card'),
+      progText: $('progText'), progSub: $('progSub'), ringArc: $('ringArc'), ringTicks: $('ringTicks'),
+      hud: $('hud'), pill: $('statusPill'), hint: $('hint'),
+      peek: $('peek'), detail: $('detailSheet'), dtBody: $('dtBody'), dtChart: $('dtChart'),
+      roHeading: $('roHeading'), roCard: $('roCard'), roSub: $('roSub'), sunClock: $('sunClock'),
       settings: $('settingsPanel'), toasts: $('toasts'),
       inLat: $('inLat'), inLon: $('inLon'), locStatus: $('locStatus'),
       selDist: $('selDist'), selDist2: $('selDist2'),
       rngFov: $('rngFov'), fovVal: $('fovVal'), calVal: $('calVal'),
       chkLabels: $('chkLabels'), chkRidges: $('chkRidges'), chkUnnamed: $('chkUnnamed'),
       chkInstruments: $('chkInstruments'), chkMap: $('chkMap'),
+      chkTrueNorth: $('chkTrueNorth'), declVal: $('declVal'),
+      chkSun: $('chkSun'), rngTime: $('rngTime'), sunTimes: $('sunTimes'),
+      chkPois: $('chkPois'), chkPoiHidden: $('chkPoiHidden'), poiCount: $('poiCount'),
+      poiSheet: $('poiSheet'), poiTitle: $('poiTitle'), poiNote: $('poiNote'),
+      poiKinds: $('poiKinds'), poiWhere: $('poiWhere'),
       rngEye: $('rngEye'), eyeVal: $('eyeVal'),
     };
     this.onSettingsChanged = null;
@@ -27,9 +36,143 @@ export class UI {
     this.onCancelLoad = null;
     this.onEyeChanged = null;
     this.onMapToggled = null;
+    this.onTrueNorthChanged = null;
+    this.onSunToggled = null;
+    this.onTimeScrubbed = null;
+    this.onSunNow = null;
+    this.onPoiSave = null;
+    this.onPoiDelete = null;
+    this.onPoisToggled = null;
+    this.onPoiExport = null;
+    this.onPoiImport = null;
+    this._poiDraft = null;
+    this._installKindSymbols();
+    this._buildRing();
+    this._makeSegmented(this.el.selDist);
+    this._makeSegmented(this.el.selDist2);
+    this._buildPoiKinds();
     this.onSettingsOpened = null;
-    this._cardTimer = null;
+    this.onPeekOpen = null;        // the peek was tapped
+    this.onDetailAction = null;    // (id) — 'mark' | 'edit' | 'go' | 'share' | 'copy'
+    this.onDetailClosed = null;
+    this._chart = null;            // { prof, opts, layout, scrub }
     this._bindSettings();
+    this._wireRangeFills();
+    this._bindCards();
+  }
+
+  // ---- building blocks ----------------------------------------------------
+
+  /** Kind icons come from poi.js, so the sprite and the canvas share them. */
+  _installKindSymbols() {
+    const sprite = $('iconSprite');
+    if (!sprite) return;
+    const NS = 'http://www.w3.org/2000/svg';
+    for (const k of POI_KINDS) {
+      if (document.getElementById(`k-${k.id}`)) continue;
+      const sym = document.createElementNS(NS, 'symbol');
+      sym.setAttribute('id', `k-${k.id}`);
+      sym.setAttribute('viewBox', '0 0 24 24');
+      for (const part of k.paths) {
+        const path = document.createElementNS(NS, 'path');
+        path.setAttribute('d', part.d);
+        if (part.fill) { path.setAttribute('fill', 'currentColor'); path.setAttribute('stroke', 'none'); }
+        sym.appendChild(path);
+      }
+      sprite.appendChild(sym);
+    }
+  }
+
+  /** An inline icon from the sprite. */
+  _icon(id) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'ic');
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS(NS, 'use');
+    use.setAttribute('href', `#${id}`);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  /**
+   * The loading ring: an engraved bearing scale. The horizon is traced one
+   * azimuth at a time, so filling the ring clockwise from north is not a
+   * metaphor for progress — it is the progress.
+   */
+  _buildRing() {
+    const g = this.el.ringTicks;
+    if (!g) return;
+    const NS = 'http://www.w3.org/2000/svg';
+    this._ticks = [];
+    for (let deg = 0; deg < 360; deg += 5) {
+      const major = deg % 45 === 0;
+      const r1 = 94, r2 = major ? 102 : 98;
+      const a = (deg - 90) * Math.PI / 180;
+      const line = document.createElementNS(NS, 'line');
+      line.setAttribute('x1', (Math.cos(a) * r1).toFixed(2));
+      line.setAttribute('y1', (Math.sin(a) * r1).toFixed(2));
+      line.setAttribute('x2', (Math.cos(a) * r2).toFixed(2));
+      line.setAttribute('y2', (Math.sin(a) * r2).toFixed(2));
+      if (major) line.setAttribute('class', 'major');
+      g.appendChild(line);
+      this._ticks.push({ line, frac: deg / 360, major });
+    }
+  }
+
+  /**
+   * Turn a div of radio buttons into something the rest of the code can treat
+   * like a <select>: it has a .value, and assigning .onchange gets called.
+   */
+  _makeSegmented(el) {
+    if (!el) return;
+    const buttons = [...el.querySelectorAll('button[data-v]')];
+    let current = buttons[0]?.dataset.v ?? '';
+    const paint = () => {
+      for (const b of buttons) {
+        const on = b.dataset.v === current;
+        b.setAttribute('aria-checked', String(on));
+        b.tabIndex = on ? 0 : -1;
+      }
+    };
+    Object.defineProperty(el, 'value', {
+      get: () => current,
+      set: (v) => { current = String(v); paint(); },
+      configurable: true,
+    });
+    const choose = (b) => {
+      if (b.dataset.v === current) return;
+      current = b.dataset.v;
+      paint();
+      el.onchange?.();
+    };
+    for (const b of buttons) b.addEventListener('click', () => choose(b));
+    // Arrow keys move along the group, as in any radio group.
+    el.addEventListener('keydown', (e) => {
+      const i = buttons.findIndex(b => b.dataset.v === current);
+      const step = (e.key === 'ArrowRight' || e.key === 'ArrowDown') ? 1
+                 : (e.key === 'ArrowLeft' || e.key === 'ArrowUp') ? -1 : 0;
+      if (!step) return;
+      e.preventDefault();
+      const next = buttons[(i + step + buttons.length) % buttons.length];
+      choose(next);
+      next.focus();
+    });
+    paint();
+  }
+
+  /** Range sliders paint their filled part from a CSS variable. */
+  _wireRangeFills() {
+    const fill = (r) => {
+      const min = Number(r.min || 0), max = Number(r.max || 100);
+      const pct = ((Number(r.value) - min) / (max - min || 1)) * 100;
+      r.style.setProperty('--fill', `${Math.max(0, Math.min(100, pct))}%`);
+    };
+    this._fillRange = fill;
+    for (const r of document.querySelectorAll('input[type="range"]')) {
+      fill(r);
+      r.addEventListener('input', () => fill(r));
+    }
   }
 
   // ---- start / progress / hud visibility ----
@@ -49,9 +192,14 @@ export class UI {
   setExploreEnabled(on) {
     this.el.rngEye.disabled = !on;
     this.el.rngEye.closest('.row').classList.toggle('disabled', !on);
-    $('mapHint').textContent = on
-      ? 'drag to move your viewpoint'
-      : 'your position · from GPS';
+    // The tip is an invitation to drag, which only applies when exploring;
+    // in camera view the position is your GPS fix and there is nothing to do.
+    const tip = $('mapHint');
+    tip.textContent = 'drag to move';
+    tip.classList.toggle('hidden', !on);
+    tip.classList.remove('gone');
+    clearTimeout(this._tipTimer);
+    if (on) this._tipTimer = setTimeout(() => tip.classList.add('gone'), 6500);
   }
 
   setCancelVisible(show) {
@@ -59,7 +207,12 @@ export class UI {
   }
   progress(text, frac, sub) {
     if (text != null) this.el.progText.textContent = text;
-    if (frac != null) this.el.progFill.style.width = `${Math.round(frac * 100)}%`;
+    if (frac != null) {
+      const f = Math.max(0, Math.min(1, frac));
+      // a style, not an attribute: the stylesheet's own value would win over an attribute
+      if (this.el.ringArc) this.el.ringArc.style.strokeDashoffset = String(1 - f);
+      for (const t of this._ticks ?? []) t.line.classList.toggle('lit', t.frac <= f && f > 0);
+    }
     if (sub != null) this.el.progSub.textContent = sub;
   }
   showHUD() {
@@ -75,7 +228,26 @@ export class UI {
     this.el.locStatus.classList.toggle('ok', ok);
   }
 
-  pill(text) { this.el.pill.textContent = text; }
+  /** A transient message in the readout's second line. */
+  pill(text) { this.el.roSub.textContent = text; }
+
+  /**
+   * The instrument readout, top left: where you are aiming in large figures,
+   * and the circumstances underneath.
+   */
+  readout({ heading, pitch, ground, altitude, gps, busy }) {
+    if (heading != null) {
+      this.el.roHeading.textContent = `${String(Math.round(heading) % 360).padStart(3, '0')}°`;
+      this.el.roCard.textContent = cardinal(heading);
+    }
+    const bits = [];
+    if (busy) bits.push('tracing…');
+    if (ground != null) bits.push(`ground <b>${fmtElev(ground)}</b>`);
+    if (altitude > 5) bits.push(`up <b>${Math.round(altitude)} m</b>`);
+    if (pitch != null) bits.push(`tilt <b>${pitch >= 0 ? '+' : '−'}${Math.abs(pitch).toFixed(0)}°</b>`);
+    if (gps != null) bits.push(`gps ±${Math.round(gps)} m`);
+    this.el.roSub.innerHTML = bits.join(' · ');
+  }
 
   // ---- toasts ----
   toast(msg, { error = false, action = null, actionLabel = 'OK', ttl = 4500 } = {}) {
@@ -94,48 +266,363 @@ export class UI {
     setTimeout(() => t.remove(), ttl);
   }
 
-  // ---- info card ----
-  showPeakCard(p) {
-    this.el.card.innerHTML = '';
-    const name = document.createElement('div');
-    name.className = 'c-name';
-    name.textContent = p.name ?? 'Unnamed peak';
-    if (p.onSkyline) {
-      const f = document.createElement('span');
-      f.className = 'c-flag';
-      f.textContent = 'on skyline';
-      name.appendChild(f);
+  // ---- information cards ----------------------------------------------------
+  //
+  // Two sizes. The peek is a single line that follows the crosshair: what it
+  // is, how high, how far. Tapping it (or a label in the view) opens the full
+  // card as a sheet. main.js decides what the cards say (details.js); this
+  // only puts it on the page.
+
+  _bindCards() {
+    this.el.peek.onclick = () => this.onPeekOpen?.();
+    $('btnDetailClose').onclick = () => this.closeDetail();
+    $('btnDtPrimary').onclick = () => this.onDetailAction?.(this._primaryId);
+    $('btnDtGo').onclick = () => this.onDetailAction?.('go');
+    $('btnDtShare').onclick = () => this.onDetailAction?.('share');
+    $('btnCopyCoords').onclick = () => this.onDetailAction?.('copy');
+
+    // The back gesture closes the card instead of leaving the app.
+    window.addEventListener('popstate', () => {
+      if (this.detailOpen) { this._history = false; this.closeDetail(); }
+    });
+    window.addEventListener('resize', () => { if (this.detailOpen) this._drawChart(); });
+
+    this._bindChartScrub();
+    this._bindSheetDrag();
+  }
+
+  /**
+   * The main figure: "1 430 m", with ≈ when it comes from the terrain model.
+   * A string value is already formatted (a ship's "12 kn"), shown as given.
+   */
+  _fillEle(el, ele, approx, unit = 'm') {
+    el.textContent = '';
+    if (ele == null) { el.textContent = '—'; return; }
+    if (approx) {
+      const a = document.createElement('span');
+      a.className = 'approx';
+      a.textContent = '≈';
+      a.title = 'From the terrain model; no surveyed height is mapped';
+      el.append(a);
     }
-    const sub = document.createElement('div');
-    sub.className = 'c-sub';
-    sub.textContent =
-      `${p.ele != null ? fmtElev(p.ele) : 'height unknown'} · ${fmtDist(p.dist)} away · ` +
-      `${cardinal(p.az)} ${Math.round(p.az)}°`;
-    this.el.card.append(name, sub);
-    this._revealCard();
+    el.append(document.createTextNode(typeof ele === 'string' ? ele : groupDigits(ele)));
+    const m = document.createElement('small');
+    m.textContent = unit;
+    el.append(m);
   }
 
-  showRidgeCard(info) {
-    this.el.card.innerHTML = '';
-    const name = document.createElement('div');
-    name.className = 'c-name';
-    name.textContent = 'Ridge line';
-    const sub = document.createElement('div');
-    sub.className = 'c-sub';
-    sub.textContent = `terrain ${fmtElev(info.elev)} · ${fmtDist(info.dist)} away · ${cardinal(info.az)} ${Math.round(info.az)}°`;
-    this.el.card.append(name, sub);
-    this._revealCard();
+  _setButton(btn, a) {
+    btn.querySelector('use').setAttribute('href', `#${a.icon}`);
+    btn.querySelector('span').textContent = a.label;
   }
 
-  hideCard() {
-    clearTimeout(this._cardTimer);
-    this.el.card.classList.add('hidden');
+  /**
+   * Show what the crosshair is on. `v` is built by main.js (peekView).
+   * `refresh` updates the figures of the same subject (moving traffic)
+   * without replaying the entrance.
+   */
+  showPeek(v, { refresh = false } = {}) {
+    const e = this.el.peek;
+    // A new subject replays the entrance, so a change of target is visible —
+    // but not while sweeping along bare skyline, where it would flicker.
+    const replay = !refresh &&
+      (e.classList.contains('hidden') || v.kind !== 'ridge' || this._peekKind !== 'ridge');
+    this._peekKind = v.kind;
+    e.className = `peek k-${v.kind}${v.water ? ' water' : ''}`;
+    e.querySelector('.pk-kind use').setAttribute('href', `#${v.icon}`);
+    e.querySelector('.pk-name').textContent = v.title;
+    e.querySelector('.pk-line').textContent = v.line;
+    e.querySelector('.pk-note').textContent = v.note ?? '';
+    this._fillEle(e.querySelector('.pk-ele'), v.ele, v.approx, v.unit);
+    const fig = v.ele == null ? '' : typeof v.ele === 'string' ? `, ${v.ele} ${v.unit}` : `, ${fmtElev(v.ele)}`;
+    e.setAttribute('aria-label', `${v.title}${fig}, ${v.line}. Open the full card.`);
+    if (replay) {
+      e.style.animation = 'none';
+      void e.offsetWidth;
+      e.style.animation = '';
+    }
+    document.body.classList.add('peek-open');
   }
 
-  _revealCard() {
-    this.el.card.classList.remove('hidden');
-    clearTimeout(this._cardTimer);
-    this._cardTimer = setTimeout(() => this.el.card.classList.add('hidden'), 3500);
+  hidePeek() {
+    this.el.peek.classList.add('hidden');
+    document.body.classList.remove('peek-open');
+  }
+
+  get detailOpen() { return !this.el.detail.classList.contains('hidden'); }
+
+  /** Top edge of the open card, so the 3D view can keep its subject in sight. */
+  detailTop() { return this.el.detail.getBoundingClientRect().top; }
+
+  /** Open (or switch) the full card. `v` is built by main.js (detailView). */
+  openDetail(v) {
+    const d = this.el.detail;
+    const wasOpen = this.detailOpen;
+    this.toggleSettings(false);
+    this.closePoiEditor();
+    this.hidePeek();
+
+    d.className = `sheet detail k-${v.kind}${v.water ? ' water' : ''}${v.traffic ? ' traffic' : ''}`;
+    d.style.transform = '';
+    d.querySelector('.dt-kind use').setAttribute('href', `#${v.icon}`);
+    $('dtName').textContent = v.title;
+    this._fillDetail(v);
+
+    const aka = $('dtAka');
+    aka.textContent = v.aka?.length ? `Also called ${v.aka.join(' or ')}` : '';
+    aka.classList.toggle('hidden', !v.aka?.length);
+
+    $('dtNote').classList.toggle('hidden', !v.note);
+    $('dtNoteHead').textContent = v.note?.head ?? '';
+    $('dtNoteText').textContent = v.note?.text ?? '';
+
+    const links = $('dtLinks');
+    links.textContent = '';
+    for (const l of v.links ?? []) {
+      const a = document.createElement('a');
+      a.href = l.href;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = l.label;
+      links.append(a);
+    }
+    this._primaryId = v.actions.primary.id;
+    this._setButton($('btnDtPrimary'), v.actions.primary);
+    $('btnDtGo').classList.toggle('hidden', !v.actions.go);
+    if (v.actions.go) this._setButton($('btnDtGo'), v.actions.go);
+
+    // The slower parts arrive by themselves (setDetailProfile/Light).
+    this._chart = null;
+    this._clearChart();
+    $('dtLos').textContent = 'Tracing the line of sight…';
+    $('dtLosKey').className = 'los-key none';
+    $('dtEx').textContent = '';
+    $('dtLightTitle').textContent = v.lightTitle;
+    $('dtStrip').textContent = '';
+    this._lightText([{ text: 'Working out the light there…', muted: true }]);
+    this.el.dtBody.scrollTop = 0;
+
+    if (!wasOpen) {
+      if (!this._history) {
+        try { history.pushState({ skylinearCard: 1 }, ''); this._history = true; } catch { /* sandboxed */ }
+      }
+      setTimeout(() => $('dtName').focus({ preventScroll: true }), 40);
+    }
+  }
+
+  /**
+   * The parts of a card that change while it is open — for aircraft and
+   * ships, every second. Leaves scroll position, focus and buttons alone.
+   */
+  refreshDetail(v) {
+    if (!this.detailOpen) return;
+    this._fillDetail(v);
+  }
+
+  _fillDetail(v) {
+    $('dtSituation').textContent = nb(v.situation);
+    this._fillEle($('dtEle'), v.ele, v.approx, v.unit);
+    $('dtRel').textContent = nb(v.rel ?? '');
+    $('dtProm').textContent = nb(v.prominence ?? '');
+
+    const dl = $('dtFacts');
+    dl.textContent = '';
+    for (const f of v.facts) {
+      const row = document.createElement('div');
+      const dt = document.createElement('dt');
+      dt.textContent = f.label;
+      const dd = document.createElement('dd');
+      if (f.mono) dd.className = 'mono';
+      dd.textContent = f.value;
+      if (f.unit) {
+        const u = document.createElement('small');
+        u.textContent = f.unit;
+        dd.append(u);
+      }
+      row.append(dt, dd);
+      dl.append(row);
+    }
+    $('dtCoords').textContent = v.coords;
+    $('dtSource').textContent = v.source ?? '';
+  }
+
+  closeDetail() {
+    if (!this.detailOpen) return;
+    this.el.detail.classList.add('hidden');
+    this.el.detail.style.transform = '';
+    this._chart = null;
+    if (this._history) {
+      this._history = false;
+      if (history.state?.skylinearCard) history.back();
+    }
+    this.onDetailClosed?.();
+  }
+
+  /** The cross-section, once sampled. `prof` null means it could not be. */
+  setDetailProfile(prof, opts = {}) {
+    $('dtLos').textContent = nb(opts.caption ?? '');
+    $('dtLosKey').className = `los-key${!prof ? ' none' : prof.blocker ? ' blocked' : ''}`;
+    if (opts.aria) this.el.dtChart.setAttribute('aria-label', opts.aria);
+    if (!prof) { this._chart = null; this._clearChart(); return; }
+    this._chart = { prof, opts, scrub: -1, layout: null };
+    this._drawChart();
+  }
+
+  _clearChart() {
+    const cv = this.el.dtChart;
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+  }
+
+  _drawChart() {
+    const c = this._chart;
+    if (!c) return;
+    const cv = this.el.dtChart;
+    const w = cv.clientWidth, h = cv.clientHeight;
+    if (!w || !h) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+      cv.width = Math.round(w * dpr);
+      cv.height = Math.round(h * dpr);
+    }
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    c.layout = layoutProfile(c.prof, w, h, { padL: 2, padR: 4, padT: 4, padB: 17 });
+    drawProfile(ctx, c.prof, c.layout, {
+      kind: c.opts.kind, maxDist: c.opts.maxDist, scrub: c.scrub, targetLabel: c.opts.targetLabel,
+    });
+    // Say how much the heights are stretched; a profile that hides its
+    // exaggeration makes every slope look like a wall.
+    const ex = c.layout.ex;
+    $('dtEx').textContent = ex > 1.05 ? `heights ×${ex < 10 ? ex.toFixed(1) : Math.round(ex)}` : 'true scale';
+  }
+
+  /** Run a finger (or the arrow keys) along the profile to read it. */
+  _bindChartScrub() {
+    const cv = this.el.dtChart;
+    let active = false, fade = 0;
+    const at = (ev) => {
+      const c = this._chart;
+      if (!c?.layout) return;
+      const r = cv.getBoundingClientRect();
+      c.scrub = sampleAt(c.prof, c.layout, ev.clientX - r.left);
+      this._drawChart();
+    };
+    const clear = (delay) => {
+      clearTimeout(fade);
+      fade = setTimeout(() => { if (this._chart) { this._chart.scrub = -1; this._drawChart(); } }, delay);
+    };
+    cv.addEventListener('pointerdown', (ev) => {
+      active = true;
+      clearTimeout(fade);
+      try { cv.setPointerCapture(ev.pointerId); } catch { /* fine */ }
+      at(ev);
+    });
+    cv.addEventListener('pointermove', (ev) => {
+      if (!active && ev.pointerType !== 'mouse') return;
+      clearTimeout(fade);
+      at(ev);
+    });
+    cv.addEventListener('pointerup', () => { active = false; clear(1600); });
+    cv.addEventListener('pointercancel', () => { active = false; clear(0); });
+    cv.addEventListener('pointerleave', (ev) => { if (ev.pointerType === 'mouse' && !active) clear(250); });
+    cv.addEventListener('blur', () => clear(0));
+    cv.addEventListener('keydown', (ev) => {
+      const c = this._chart;
+      if (!c || (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft')) return;
+      ev.preventDefault();
+      const step = Math.max(1, Math.round(c.prof.n / 40)) * (ev.key === 'ArrowRight' ? 1 : -1);
+      c.scrub = Math.max(0, Math.min(c.prof.n - 1, (c.scrub < 0 ? 0 : c.scrub) + step));
+      this._drawChart();
+    });
+  }
+
+  /** Pull the card down by its head to put it away. */
+  _bindSheetDrag() {
+    const d = this.el.detail;
+    let y0 = null, dy = 0, pid = null;
+    const down = (ev) => {
+      if (ev.target.closest('button')) return;
+      y0 = ev.clientY; dy = 0; pid = ev.pointerId;
+      try { ev.currentTarget.setPointerCapture(pid); } catch { /* fine */ }
+      d.classList.add('dragging');
+    };
+    const move = (ev) => {
+      if (y0 === null || ev.pointerId !== pid) return;
+      dy = Math.max(0, ev.clientY - y0);
+      d.style.transform = `translate(-50%, ${dy}px)`;
+    };
+    const up = () => {
+      if (y0 === null) return;
+      y0 = null;
+      d.classList.remove('dragging');
+      if (dy > 90) { this.closeDetail(); return; }
+      d.classList.add('settle');
+      d.style.transform = '';
+      setTimeout(() => d.classList.remove('settle'), 240);
+    };
+    for (const h of [d.querySelector('.sheet-grip'), d.querySelector('.dt-head')]) {
+      h.addEventListener('pointerdown', down);
+      h.addEventListener('pointermove', move);
+      h.addEventListener('pointerup', up);
+      h.addEventListener('pointercancel', up);
+    }
+  }
+
+  _lightText(lines) {
+    const text = $('dtLightText');
+    text.textContent = '';
+    for (const l of lines) {
+      const s = document.createElement('span');
+      s.textContent = l.text;
+      if (l.muted) s.className = 'muted';
+      text.append(s);
+    }
+  }
+
+  /**
+   * The light block: a 24-hour strip for the place and one for you, then the
+   * same thing in words (the strip is a picture of the sentences, so screen
+   * readers get the sentences).
+   */
+  setDetailLight(m) {
+    const strip = $('dtStrip');
+    strip.textContent = '';
+    if (m.title) $('dtLightTitle').textContent = m.title;
+    if (m.error) { this._lightText([{ text: m.error, muted: true }]); return; }
+    const pct = (min) => `${(Math.max(0, Math.min(1440, min)) / 14.4).toFixed(3)}%`;
+    for (const row of m.rows) {
+      const label = document.createElement('span');
+      label.className = 'strip-label';
+      label.textContent = row.label;
+      const track = document.createElement('div');
+      track.className = `strip-track${row.you ? ' you' : ''}`;
+      for (const iv of row.intervals) {
+        const i = document.createElement('i');
+        i.style.left = pct(iv.fromMin);
+        i.style.width = pct(iv.toMin - iv.fromMin);
+        track.append(i);
+      }
+      if (m.nowMin != null) {
+        const now = document.createElement('b');
+        now.className = 'strip-now';
+        now.style.left = pct(m.nowMin);
+        track.append(now);
+      }
+      strip.append(label, track);
+    }
+    const axis = document.createElement('div');
+    axis.className = 'strip-axis';
+    for (const hr of [0, 6, 12, 18, 24]) {
+      const s = document.createElement('span');
+      s.textContent = String(hr).padStart(2, '0');
+      s.style.left = pct(hr * 60);
+      axis.append(s);
+    }
+    strip.append(document.createElement('span'), axis);
+    this._lightText(m.lines.map(text => ({ text: nb(text) })));
   }
 
   // ---- settings ----
@@ -147,9 +634,18 @@ export class UI {
     e.chkRidges.checked = settings.showRidges;
     e.chkInstruments.checked = settings.showInstruments;
     e.chkMap.checked = settings.showMap;
+    e.chkTrueNorth.checked = settings.trueNorth;
+    e.chkSun.checked = settings.showSun;
+    e.chkPois.checked = settings.showPois;
+    e.chkPoiHidden.checked = settings.showHiddenPois;
     e.rngEye.value = settings.eyeOffset;
     this.syncEye();
     e.chkUnnamed.checked = settings.includeUnnamed;
+    $('chkAircraft').checked = settings.showAircraft;
+    $('chkVessels').checked = settings.showVessels;
+    $('chkTrails').checked = settings.showTrails;
+    $('chkDevMap').checked = settings.devMap;
+    $('inRelay').value = settings.trafficRelay ?? '';
     e.selDist.value = String(settings.maxDist);
     e.selDist2.value = String(settings.maxDist);
 
@@ -170,6 +666,78 @@ export class UI {
       settings.showMap = e.chkMap.checked;
       saveSettings();
       this.onMapToggled?.();
+    };
+    e.chkSun.onchange = () => {
+      settings.showSun = e.chkSun.checked;
+      saveSettings();
+      this.onSunToggled?.();
+    };
+    e.rngTime.oninput = () => this.onTimeScrubbed?.(Number(e.rngTime.value));
+    e.chkPois.onchange = () => {
+      settings.showPois = e.chkPois.checked;
+      saveSettings();
+      this.onPoisToggled?.();
+    };
+    e.chkPoiHidden.onchange = () => {
+      settings.showHiddenPois = e.chkPoiHidden.checked;
+      saveSettings();
+      this.onPoisToggled?.();
+    };
+    $('chkAircraft').onchange = () => {
+      settings.showAircraft = $('chkAircraft').checked;
+      saveSettings();
+      this.onTrafficSettings?.();
+    };
+    $('chkVessels').onchange = () => {
+      settings.showVessels = $('chkVessels').checked;
+      saveSettings();
+      this.onTrafficSettings?.();
+    };
+    $('chkTrails').onchange = () => {
+      settings.showTrails = $('chkTrails').checked;
+      saveSettings();
+      this.onSettingsChanged?.();
+    };
+    $('chkDevMap').onchange = () => {
+      settings.devMap = $('chkDevMap').checked;
+      saveSettings();
+      this.onDevMapToggled?.();
+    };
+    const relayIn = $('inRelay');
+    const commitRelay = () => {
+      const v = relayIn.value.trim();
+      if (v === (settings.trafficRelay ?? '')) return;
+      settings.trafficRelay = v;
+      saveSettings();
+      this.onTrafficSettings?.();
+    };
+    relayIn.onchange = commitRelay;
+    relayIn.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); commitRelay(); relayIn.blur(); } };
+    $('btnRelayTest').onclick = () => { commitRelay(); this.onRelayTest?.(relayIn.value.trim()); };
+    $('btnPoiExport').onclick = () => this.onPoiExport?.();
+    $('btnPoiImport').onclick = () => $('poiFile').click();
+    $('poiFile').onchange = (ev) => {
+      const file = ev.target.files?.[0];
+      if (file) this.onPoiImport?.(file);
+      ev.target.value = '';
+    };
+    $('btnPoiClose').onclick = () => this.closePoiEditor();
+    $('btnPoiSave').onclick = () => {
+      if (!this._poiDraft) return;
+      this.onPoiSave?.({
+        ...this._poiDraft,
+        title: e.poiTitle.value.trim(),
+        note: e.poiNote.value.trim(),
+      });
+    };
+    $('btnPoiDelete').onclick = () => {
+      if (this._poiDraft?.id) this.onPoiDelete?.(this._poiDraft.id);
+    };
+    $('btnSunNow').onclick = () => this.onSunNow?.();
+    e.chkTrueNorth.onchange = () => {
+      settings.trueNorth = e.chkTrueNorth.checked;
+      saveSettings();
+      this.onTrueNorthChanged?.();
     };
     e.rngEye.oninput = () => {
       settings.eyeOffset = Number(e.rngEye.value);
@@ -198,14 +766,94 @@ export class UI {
 
   setCacheInfo(text) { $('cacheInfo').textContent = text; }
 
+  /** Show the correction actually being applied, so it can be checked. */
+  setDeclination(deg, note) {
+    if (note) { this.el.declVal.textContent = `· ${note}`; return; }
+    this.el.declVal.textContent = deg == null
+      ? ''
+      : `· ${deg >= 0 ? '+' : ''}${deg.toFixed(1)}° ${deg >= 0 ? 'E' : 'W'}`;
+  }
+
+  /** Show the sun bar, its slider position and the real rise/set times. */
+  setSunState({ visible, minutes, following, events }) {
+    $('sunBar').classList.toggle('hidden', !visible);
+    if (!visible) return;
+    const hhmm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    if (minutes != null) {
+      this.el.rngTime.value = minutes;
+      this._fillRange?.(this.el.rngTime);
+      this.el.sunClock.textContent =
+        `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+    }
+    $('btnSunNow').classList.toggle('active', !!following);
+    if (!events) this.el.sunTimes.textContent = '—';
+    else if (events.alwaysUp) this.el.sunTimes.textContent = 'up all day';
+    else if (events.alwaysDown) this.el.sunTimes.textContent = 'no sun here today';
+    else this.el.sunTimes.innerHTML =
+      `↑<b>${events.rise ? hhmm(events.rise) : '—'}</b> ↓<b>${events.set ? hhmm(events.set) : '—'}</b>`;
+  }
+
+  _buildPoiKinds() {
+    const wrap = this.el.poiKinds;
+    wrap.innerHTML = '';
+    for (const k of POI_KINDS) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'poi-kind';
+      b.dataset.kind = k.id;
+      b.setAttribute('aria-pressed', 'false');
+      const label = document.createElement('span');
+      label.textContent = k.label;
+      b.append(this._icon(`k-${k.id}`), label);
+      b.onclick = () => this._selectKind(k.id);
+      wrap.appendChild(b);
+    }
+  }
+
+  _selectKind(id) {
+    if (this._poiDraft) this._poiDraft.kind = id;
+    for (const b of this.el.poiKinds.children) {
+      b.setAttribute('aria-pressed', String(b.dataset.kind === id));
+    }
+  }
+
+  /**
+   * Open the editor on a point. `draft` carries the place; an existing point
+   * also carries its id, which turns this into an edit rather than a create.
+   */
+  openPoiEditor(draft, { existing = false } = {}) {
+    this._poiDraft = { ...draft };
+    $('poiSheetTitle').textContent = existing ? 'Edit point' : 'New point';
+    $('btnPoiDelete').classList.toggle('hidden', !existing);
+    this.el.poiTitle.value = draft.title ?? '';
+    this.el.poiNote.value = draft.note ?? '';
+    this._selectKind(draft.kind ?? 'note');
+    this.el.poiWhere.textContent = draft.where ?? '';
+    this.toggleSettings(false);
+    this.closeDetail();
+    this.el.poiSheet.classList.remove('hidden');
+    setTimeout(() => this.el.poiTitle.focus(), 30);
+  }
+
+  closePoiEditor() {
+    this._poiDraft = null;
+    this.el.poiSheet.classList.add('hidden');
+  }
+
+  get poiEditorOpen() { return !this.el.poiSheet.classList.contains('hidden'); }
+
+  setPoiCount(n) { this.el.poiCount.textContent = n ? `· ${n}` : ''; }
+
   syncEye() {
     const v = settings.eyeOffset;
     this.el.rngEye.value = v;
+    this._fillRange?.(this.el.rngEye);
     this.el.eyeVal.textContent = v < 5 ? 'ground' : `${Math.round(v)} m`;
   }
 
   syncFov() {
     this.el.rngFov.value = settings.vFovDeg;
+    this._fillRange?.(this.el.rngFov);
     this.el.fovVal.textContent = `${Math.round(settings.vFovDeg)}°`;
   }
 
@@ -213,10 +861,29 @@ export class UI {
     this.el.calVal.textContent = `${yawDeg >= 0 ? '+' : ''}${yawDeg.toFixed(1)}°`;
   }
 
+  /** The Live traffic section's status line, and the count in its heading. */
+  setTrafficStatus(text, tone = '', count = '') {
+    const el = $('trafficStatus');
+    el.textContent = text ?? '';
+    el.className = `group-note traffic-status${tone ? ` ${tone}` : ''}`;
+    $('trafficCount').textContent = count;
+  }
+
   toggleSettings(force) {
     const el = this.el.settings;
     const show = force ?? el.classList.contains('hidden');
+    if (show) this.closeDetail();
     el.classList.toggle('hidden', !show);
     if (show) this.onSettingsOpened?.();
   }
+}
+
+/** Keep a number with its unit when a line wraps: "13.7 km", never "13.7 / km". */
+function nb(text) {
+  return String(text).replace(/(\d) (k?m|min|h)\b/g, '$1\u00a0$2');
+}
+
+/** 1430 → "1 430", grouped with a thin space as on the labels. */
+function groupDigits(m) {
+  return Math.round(m).toLocaleString('en-US').replace(/,/g, '\u2009');
 }

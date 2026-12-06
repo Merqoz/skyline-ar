@@ -74,6 +74,10 @@ export class OrientationTracker {
     this.alphaOffset = null; // iOS compass correction
     this.manualYaw = 0;      // user drag calibration, degrees
     this.manualPitch = 0;
+    // Degrees east of true north at the observer's position. Compasses read
+    // magnetic north; adding this turns the reading into a true bearing,
+    // which is the frame the terrain is computed in.
+    this.declination = 0;
     this._sf = null; this._su = null; // smoothed basis
     this._eventName = null;
     this._handler = (e) => this._onEvent(e);
@@ -125,7 +129,10 @@ export class OrientationTracker {
 
   /** Camera basis {f, u, r} in world coordinates, smoothed. */
   getBasis() {
-    const alphaUse = (this.alpha + (this.alphaOffset ?? 0) + this.manualYaw) * DEG;
+    // Heading runs opposite to alpha, so a positive (easterly) declination is
+    // subtracted here to rotate the world the right way round.
+    const alphaUse = (this.alpha + (this.alphaOffset ?? 0) + this.manualYaw
+                      - this.declination) * DEG;
     const M = eulerToMat(alphaUse, this.beta * DEG, this.gamma * DEG);
 
     let f = matVec(M, v3(0, 0, -1));

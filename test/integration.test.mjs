@@ -81,4 +81,19 @@ setTimeout(() => ac.abort(new DOMException('cancelled', 'AbortError')), 30);
 await store2.prefetch(plan, () => {}, ac.signal);
 ok(store2.tiles.size < plan.length, `cancel stopped the load (${store2.tiles.size}/${plan.length} fetched)`);
 
+// Sea-floor depths are lifted to sea level when a tile is decoded, so a
+// fjord is a sheet of water rather than a canyon.
+{
+  const deep = new Uint8ClampedArray(256 * 256 * 4);
+  for (let i = 0; i < deep.length; i += 4) { deep[i] = 127; deep[i + 1] = 56; deep[i + 2] = 0; deep[i + 3] = 255; }  // −200 m
+  const saved = pixels.slice();
+  pixels.set(deep);
+  const sea = new TileStore();
+  sea.host = (z, x, y) => `https://example.org/${z}/${x}/${y}.png`;
+  await sea.fetchTile(12, 2135, 1040);
+  ok(sea.trySample(...(() => { const lon = (2135.5 / 4096) * 360 - 180; const n = Math.PI - 2 * Math.PI * 1040.5 / 4096; return [Math.atan(Math.sinh(n)) * 180 / Math.PI, lon]; })(), 12) === 0,
+     'a sea-floor depth of −200 m reads as sea level');
+  pixels.set(saved);
+}
+
 console.log(`\nINTEGRATION: ${pass} checks passed`);

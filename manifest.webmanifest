@@ -1,15 +1,15 @@
 {
   "name": "SkylineAR",
   "short_name": "SkylineAR",
-  "description": "Point your phone at the horizon — see the terrain contour with peak names, heights and distances.",
+  "description": "A toposcope for your pocket: point your phone at the mountains and every peak gets its name, height and distance.",
   "start_url": ".",
   "display": "fullscreen",
   "orientation": "any",
-  "background_color": "#0c1320",
-  "theme_color": "#0c1320",
+  "background_color": "#121518",
+  "theme_color": "#121518",
   "icons": [
     {
-      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%230c1320'/><path d='M6 46 L20 24 L28 34 L38 16 L58 46 Z' fill='none' stroke='%23f5a353' stroke-width='4' stroke-linejoin='round'/></svg>",
+      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%23121518'/><path d='M8 44 L22 26 L30 35 L40 19 L56 44' fill='none' stroke='%23ff8fa3' stroke-width='4.5' stroke-linejoin='round' stroke-linecap='round'/><path d='M8 50 H56' stroke='%238fc6e6' stroke-width='3' stroke-linecap='round' opacity='.7'/></svg>",
       "sizes": "any",
       "type": "image/svg+xml"
     }

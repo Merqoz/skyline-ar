@@ -7,39 +7,198 @@
 // share the same projection and therefore stay glued to the landscape when
 // you pitch, yaw or roll the phone.
 //
-// Contour design: the skyline is colour-graded by distance — sunrise amber
-// for nearby ridges fading to glacial blue far away — drawn as a smoothed
-// curve with a soft depth wash beneath it, so the line reads as the edge of
-// a landform rather than a squiggle floating over the camera image.
+// Contour design: the skyline is colour-graded by distance — alpenglow rose
+// for the ridges close to you fading to glacier blue far away, the way real
+// mountains go at dusk — drawn as a smoothed curve with a soft depth wash
+// beneath it, so the line reads as the edge of a landform rather than a
+// squiggle floating over the camera image.
+//
+// Lettering follows map convention: summit names in tracked capitals, water
+// in italic, figures in a narrow monospace. Text gets a soft dark halo rather
+// than a hard outline, so it stays readable on snow and sky without looking
+// like a sticker.
 // ---------------------------------------------------------------------------
 
-import { DEG, RAD, cardinal, clamp, dirFromAzEl, fmtDist, fmtElev,
-         headingFromBasis, lerp, pitchFromBasis, wrap360 } from './geo.js';
+import { DEG, RAD, bearing, cardinal, clamp, destPoint, dirFromAzEl, fmtDist, fmtElev,
+         haversine, headingFromBasis, pitchFromBasis, wrap360 } from './geo.js';
 import { EFFECTIVE_EARTH_RADIUS } from './config.js';
-import { sampleHorizon } from './horizon.js';
+import { apparentAngle, sampleHorizon } from './horizon.js';
+import { kindOf } from './poi.js';
+import { trafficTitle } from './traffic.js';
+import { mixRGB, distColor } from './palette.js';
+import { strokeTrail, trafficRGB } from './mapmarks.js';
+
+// Traffic silhouettes, all pointing along +x and centred on the target.
+// An aircraft as seen from below — the shape on every airport sign.
+const PLANE_PTS = (() => {
+  const top = [[11, 0], [8.6, -1.5], [2.2, -1.5], [-4.6, -10], [-7.2, -10], [-3, -1.5],
+    [-8.6, -1.5], [-11.2, -5], [-12.8, -5], [-11.6, 0]];
+  const all = [...top, ...top.slice(1, -1).reverse().map(([x, y]) => [x, -y])];
+  return all.map(([x, y]) => [x * 0.74, y * 0.74]);
+})();
+function tracePlane(ctx) {
+  ctx.beginPath();
+  PLANE_PTS.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
+}
+/** A helicopter: cabin, tail boom and the cross of its rotor. */
+function traceHeli(ctx) {
+  ctx.beginPath();
+  ctx.ellipse(1.5, 0, 4.4, 3.1, 0, 0, Math.PI * 2);
+  ctx.rect(-9.5, -0.8, 7.5, 1.6);
+  ctx.rect(-10.6, -2.8, 1.5, 5.6);
+  for (const a of [Math.PI / 4, -Math.PI / 4]) {
+    const c = Math.cos(a), s = Math.sin(a), L = 8.6, W = 0.8;
+    ctx.moveTo(1.5 + c * L - s * W, s * L + c * W);
+    ctx.lineTo(1.5 + c * L + s * W, s * L - c * W);
+    ctx.lineTo(1.5 - c * L + s * W, -s * L - c * W);
+    ctx.lineTo(1.5 - c * L - s * W, -s * L + c * W);
+    ctx.closePath();
+  }
+}
+/** A ship from the side: hull, wheelhouse and funnel, sitting on its waterline. */
+function traceShip(ctx) {
+  ctx.beginPath();
+  for (const poly of [
+    [[-8, -0.6], [9, -0.6], [6.4, 3.4], [-7.2, 3.4]],
+    [[-4.6, -0.6], [-4.6, -4.6], [1.6, -4.6], [2.4, -0.6]],
+    [[-3.2, -4.6], [-3.2, -7], [-1.6, -7], [-1.6, -4.6]],
+  ]) {
+    poly.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.closePath();
+  }
+}
+
+/** Skyline angle at an azimuth, or 0 when no terrain is loaded yet. */
+const horizonAngleOf = (h, az) => (h ? sampleHorizon(h, az).angle : 0);
 
 const idx = (n, k) => ((k % n) + n) % n;
 
-const NEAR_RGB = [245, 163, 83];   // --accent, close ridges
-const FAR_RGB  = [127, 180, 217];  // --far, distant ridges
+const TERRAIN_NEAR = [92, 112, 92];    // mossy near slopes
+const TERRAIN_FAR = [112, 136, 166];   // blue-grey distance
+const SUN_GOLD = 'rgba(255, 212, 122,';
+const SUN_DIM = 'rgba(255, 212, 122, 0.38)';
+const POI = 'rgba(205, 220, 106,';     // map lichen: your own marks, not the terrain's
+const ALPEN = 'rgba(255, 143, 163,';
+const GLACIER = 'rgba(143, 198, 230,';
 
-const SKY_TOP = '#5b98d6', SKY_MID = '#b9d3ec', SKY_HORIZON = '#f1efe4';
-const TERRAIN_NEAR = [96, 116, 96];    // mossy near slopes
-const TERRAIN_FAR = [116, 142, 170];   // blue-grey distance
-const HAZE = [196, 214, 232];
+const SNOW = 'rgba(244,241,234,';
+const INK = 'rgba(8,10,13,';
 
-const SNOW = 'rgba(238,243,248,';
-const INK = 'rgba(9,14,23,';
+const F_UI = 'Archivo, system-ui, -apple-system, "Segoe UI", sans-serif';
+const F_MONO = '"Martian Mono", ui-monospace, Menlo, monospace';
 
-function mixRGB(a, b, t) {
-  return [Math.round(lerp(a[0], b[0], t)), Math.round(lerp(a[1], b[1], t)), Math.round(lerp(a[2], b[2], t))];
+const rgb = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+
+/** Set a canvas font, with variable-font width where the browser supports it. */
+function setFont(ctx, weight, size, family, stretch = 'normal', style = '') {
+  ctx.font = `${style ? style + ' ' : ''}${weight} ${size}px ${family}`;
+  if ('fontStretch' in ctx) ctx.fontStretch = stretch;
+}
+function setTracking(ctx, em) {
+  if ('letterSpacing' in ctx) ctx.letterSpacing = em ? `${em}em` : '0px';
 }
 
-/** Colour for terrain at `dist`; far ridges also lose presence (aerial depth). */
-function distColor(dist, maxDist, alpha = 1) {
-  const t = clamp(dist / maxDist, 0, 1) ** 0.7;
-  const [r, g, b] = mixRGB(NEAR_RGB, FAR_RGB, t);
-  return `rgba(${r},${g},${b},${alpha * lerp(1, 0.8, t)})`;
+/**
+ * Text with a soft dark halo. Drawn twice so the halo builds to a useful
+ * density; the glyphs themselves land on the same pixels both times.
+ */
+function haloText(ctx, text, x, y, fill, blur = 4, halo = 'rgba(6,8,11,0.82)') {
+  ctx.save();
+  ctx.shadowColor = halo;
+  ctx.shadowBlur = blur;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.fillStyle = fill;
+  ctx.fillText(text, x, y);
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+// Icons for kinds of point, from the same path data as the interface's.
+const KIND_P2D = new Map();
+function kindPaths(id) {
+  if (typeof Path2D === 'undefined') return null;
+  if (!KIND_P2D.has(id)) {
+    KIND_P2D.set(id, kindOf(id).paths.map(part => ({ path: new Path2D(part.d), fill: !!part.fill })));
+  }
+  return KIND_P2D.get(id);
+}
+function drawKind(ctx, id, cx, cy, size, color) {
+  const parts = kindPaths(id);
+  if (!parts) return;
+  ctx.save();
+  ctx.translate(cx - size / 2, cy - size / 2);
+  ctx.scale(size / 24, size / 24);
+  ctx.lineWidth = 2.2;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  for (const part of parts) part.fill ? ctx.fill(part.path) : ctx.stroke(part.path);
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// The sky follows the sun
+//
+// Keyframes of the sky's top, middle and horizon colour against the sun's
+// apparent elevation, from full night through civil twilight and the rose
+// minutes either side of sunset, to a clear midday. Interpolating between
+// them gives a sky that is right for whatever time the slider says — and
+// the same horizon colour becomes the haze the far ridges fade into, so the
+// terrain sits in the same light as the sky above it.
+// ---------------------------------------------------------------------------
+const SKY_KEYS = [
+  [-18, [7, 10, 24],    [11, 17, 37],    [20, 27, 51]],
+  [-10, [11, 18, 44],   [24, 31, 64],    [54, 58, 98]],
+  [-5,  [25, 34, 68],   [70, 66, 112],   [181, 108, 134]],
+  [-1,  [48, 66, 117],  [158, 120, 150], [255, 156, 132]],
+  [3,   [72, 107, 164], [178, 165, 186], [255, 196, 156]],
+  [10,  [71, 126, 190], [154, 192, 224], [238, 229, 212]],
+  [25,  [60, 123, 192], [138, 184, 226], [222, 233, 240]],
+];
+
+export function atmosphereFor(sunPos) {
+  const el = sunPos ? sunPos.elevation + (sunPos.refraction ?? 0) : 30;
+  let a = SKY_KEYS[0], b = SKY_KEYS[SKY_KEYS.length - 1];
+  if (el <= a[0]) b = a;
+  else if (el >= b[0]) a = b;
+  else {
+    for (let i = 0; i < SKY_KEYS.length - 1; i++) {
+      if (el >= SKY_KEYS[i][0] && el <= SKY_KEYS[i + 1][0]) { a = SKY_KEYS[i]; b = SKY_KEYS[i + 1]; break; }
+    }
+  }
+  const t = a === b ? 0 : (el - a[0]) / (b[0] - a[0]);
+  const top = mixRGB(a[1], b[1], t), mid = mixRGB(a[2], b[2], t), horizon = mixRGB(a[3], b[3], t);
+  return {
+    el, top, mid, horizon,
+    haze: mixRGB(horizon, mid, 0.35),
+    // how much daylight reaches the ground
+    light: clamp((el + 6) / 16, 0.16, 1),
+    // a glow toward the sun, strongest in the minutes around sunset
+    glow: 0.5 * Math.exp(-(((el - 1) / 6.5) ** 2)) + (el > 0 ? 0.1 : 0),
+    glowColor: mixRGB(horizon, [255, 214, 168], 0.45),
+    // stars come out once civil twilight is over
+    stars: clamp((-6 - el) / 8, 0, 1),
+  };
+}
+
+/** A fixed field of stars: directions on the sky, so they turn with the view. */
+function makeStars(n = 240) {
+  let seed = 0x5eed1e5;
+  const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const m = rnd();
+    out.push({
+      az: rnd() * 360,
+      el: Math.asin(0.015 + rnd() * 0.985) * RAD,   // uniform over the dome
+      r: 0.45 + m * m * 1.25,
+      a: 0.3 + m * 0.7,
+    });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -138,7 +297,23 @@ export class Renderer {
     this.horizon = null;
     this.peaks = [];
     this.selectedId = null;
+    this.sun = null;          // { position, path, events } from main.js
+    this.pois = [];
+    this.selectedPoiId = null;
+    this.traffic = [];            // placed aircraft and ships (traffic.js)
+    this.selectedTrafficId = null;
+    this.placing = false;     // crosshair is armed to drop a new point
+    this.focus = null;        // { az, angle, kind }: the subject of an open card
+    // How much of the bottom of the screen the map and sun bar cover, so
+    // labels are never written underneath them.
+    this.insets = { bottom: 0 };
+    this.skySun = null;       // sun position for the sky, even with the sun layer off
+    this.atmo = atmosphereFor(null);
+    this._stars = makeStars();
   }
+
+  setSun(sun) { this.sun = sun; }
+  setPois(list) { this.pois = list ?? []; }
 
   setHorizon(h) { this.horizon = h; }
   setPeaks(p) { this.peaks = p; }
@@ -164,27 +339,39 @@ export class Renderer {
     const pitch = pitchFromBasis(basis.f);
     const hfov = 2 * Math.atan((w / 2) / focal) * RAD;
     const P = (d) => projectDir(d, basis, focal, w, h);
+    this.atmo = atmosphereFor(this.skySun ?? this.sun?.position ?? null);
 
     if (mode === 'virtual') this._drawSky(ctx, w, h, P, heading);
 
     let center = null;
     if (this.horizon) {
       if (mode === 'virtual') this._fillTerrain(ctx, w, h, basis, focal);
-      if (settings.showRidges) this._drawRidges(ctx, basis, focal, w, h);
+      if (mode === 'virtual') this._shadeForeground(ctx, w, h, P, heading);
+      if (settings.showRidges) this._drawRidges(ctx, basis, focal, w, h, mode);
       this._drawSkyline(ctx, projectSkylinePoints(this.horizon, basis, focal, w, h), mode, h);
       center = { type: 'ridge', az: heading, ...sampleHorizon(this.horizon, heading) };
     }
 
-    const peakHits = settings.showLabels ? this._drawPeaks(ctx, P, w, h) : [];
+    if (this.sun && settings.showSun) this._drawSun(ctx, P, w, h);
+    // Trails lie under every label and instrument; the icons go on top later.
+    this._drawTrails(ctx, P, w);
+    const placed = [];
+    const peakHits = settings.showLabels ? this._drawPeaks(ctx, P, w, h, placed) : [];
+    const poiHits = this._drawPois(ctx, P, w, h, placed);
+    this._drawFocus(ctx, P);
 
     if (settings.showInstruments !== false) {
       this._drawCompass(ctx, w, h, P, heading, pitch, hfov);
       this._drawLadder(ctx, w, h, P, heading, pitch, hfov);
-      if (this.horizon) this._drawLegend(ctx, w, h);
+      // With the toposcope open its range rings are the legend.
+      if (this.horizon && !settings.showMap) this._drawLegend(ctx, w, h);
     }
+    // Ships sail on the horizon, exactly where the compass ribbon rides:
+    // traffic goes on top of the instruments so a hull is never overprinted.
+    const trafficHits = this._drawTraffic(ctx, P, w, h, placed);
     this._drawCrosshair(ctx, w, h);
 
-    return { center, peakHits, heading, pitch, hfov };
+    return { center, peakHits, poiHits, trafficHits, heading, pitch, hfov };
   }
 
   // ----- terrain contour -------------------------------------------------------
@@ -206,14 +393,16 @@ export class Renderer {
       ctx.stroke();
       ctx.restore();
 
-      // Soft glow, then the crisp graded line.
-      ctx.strokeStyle = runGradient(ctx, run, H.maxDist, 0.2);
-      ctx.lineWidth = 7;
+      // A faint glow, then the crisp graded line. Over a camera picture the
+      // glow helps the line hold its own; over the drawn terrain the edge is
+      // already there, so it stays a whisper.
+      ctx.strokeStyle = runGradient(ctx, run, H.maxDist, mode === 'ar' ? 0.16 : 0.1);
+      ctx.lineWidth = mode === 'ar' ? 5 : 4;
       tracePath(ctx, run);
       ctx.stroke();
 
       ctx.strokeStyle = runGradient(ctx, run, H.maxDist, 1);
-      ctx.lineWidth = mode === 'ar' ? 2.4 : 2;
+      ctx.lineWidth = mode === 'ar' ? 2.3 : 1.8;
       tracePath(ctx, run);
       ctx.stroke();
     }
@@ -247,9 +436,10 @@ export class Renderer {
    * of one mountain or ridge you can actually see — terrain hidden behind it
    * was never recorded, so it cannot be drawn.
    */
-  _drawRidges(ctx, basis, focal, w, h) {
+  _drawRidges(ctx, basis, focal, w, h, mode = 'ar') {
     const H = this.horizon;
     if (!H.ridges?.length) return;
+    const quiet = mode === 'virtual';
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
@@ -260,11 +450,13 @@ export class Renderer {
         pts.push(p ? { x: p.x, y: p.y, dist: q.dist } : null);
       }
       for (const run of runsOf(pts, 4)) {
-        ctx.strokeStyle = INK + '0.32)';
-        ctx.lineWidth = 2.8;
-        ctx.save(); ctx.translate(0, 1); tracePath(ctx, run); ctx.stroke(); ctx.restore();
-        ctx.strokeStyle = runGradient(ctx, run, H.maxDist, 0.62);
-        ctx.lineWidth = 1.5;
+        if (!quiet) {
+          ctx.strokeStyle = INK + '0.32)';
+          ctx.lineWidth = 2.8;
+          ctx.save(); ctx.translate(0, 1); tracePath(ctx, run); ctx.stroke(); ctx.restore();
+        }
+        ctx.strokeStyle = runGradient(ctx, run, H.maxDist, quiet ? 0.34 : 0.62);
+        ctx.lineWidth = quiet ? 1.1 : 1.5;
         tracePath(ctx, run);
         ctx.stroke();
       }
@@ -274,14 +466,64 @@ export class Renderer {
   // ----- virtual panorama --------------------------------------------------------
 
   _drawSky(ctx, w, h, P, heading) {
+    const A = this.atmo;
     const p0 = P(dirFromAzEl(heading, 0));
     const yh = p0 ? clamp(p0.y, 1, h * 1.6) : h * 0.55;
     const g = ctx.createLinearGradient(0, Math.min(0, yh - h), 0, yh);
-    g.addColorStop(0, SKY_TOP);
-    g.addColorStop(0.68, SKY_MID);
-    g.addColorStop(1, SKY_HORIZON);
+    g.addColorStop(0, rgb(A.top));
+    g.addColorStop(0.62, rgb(A.mid));
+    g.addColorStop(1, rgb(A.horizon));
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, w, h);
+
+    if (A.stars > 0.01) this._drawStars(ctx, P, w, h, A.stars);
+
+    // Warm light pooling toward the sun, held at the horizon once it has set.
+    const sun = this.skySun;
+    if (sun && A.glow > 0.02) {
+      const el = Math.max(-2.5, sun.elevation + sun.refraction);
+      const sp = P(dirFromAzEl(sun.azimuth, el));
+      if (sp) {
+        const R = Math.max(w, h) * 0.8;
+        const gl = ctx.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, R);
+        gl.addColorStop(0, rgb(A.glowColor, Math.min(0.75, A.glow)));
+        gl.addColorStop(0.35, rgb(A.glowColor, Math.min(0.75, A.glow) * 0.35));
+        gl.addColorStop(1, rgb(A.glowColor, 0));
+        ctx.fillStyle = gl;
+        ctx.fillRect(0, 0, w, h);
+      }
+    }
+  }
+
+  /**
+   * Darken the ground toward the bottom of the screen. The nearest terrain
+   * is otherwise one flat colour; a gentle falloff toward the viewer is how
+   * landscape painting has always given a foreground weight.
+   */
+  _shadeForeground(ctx, w, h, P, heading) {
+    const p0 = P(dirFromAzEl(heading, 0));
+    const top = p0 ? clamp(p0.y, -h, h) : h * 0.5;
+    if (top >= h) return;
+    const g = ctx.createLinearGradient(0, Math.max(0, top), 0, h);
+    g.addColorStop(0, 'rgba(10,12,16,0)');
+    g.addColorStop(1, `rgba(10,12,16,${(0.16 + 0.2 * this.atmo.light).toFixed(3)})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, Math.max(0, top), w, h - Math.max(0, top));
+  }
+
+  _drawStars(ctx, P, w, h, strength) {
+    ctx.fillStyle = SNOW + '1)';
+    for (const st of this._stars) {
+      // Stars below the skyline are behind the mountains.
+      if (this.horizon && st.el < horizonAngleOf(this.horizon, st.az) + 0.2) continue;
+      const p = P(dirFromAzEl(st.az, st.el));
+      if (!p || p.x < -4 || p.x > w + 4 || p.y < -4 || p.y > h + 4) continue;
+      ctx.globalAlpha = st.a * strength;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, st.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   }
 
   /**
@@ -311,8 +553,22 @@ export class Renderer {
     const i1 = Math.ceil((heading + half) / H.azStep);
     const R2 = 2 * EFFECTIVE_EARTH_RADIUS;
 
-    // Light from the north-west, 45° up — a convention for terrain maps.
-    const LAZ = 315 * DEG, LEL = 45 * DEG;
+    // Lit by the real sun when it is up, so the slopes that are bright on
+    // screen are the slopes that are bright outside. After it sets, fall back
+    // to the cartographer's north-west light at low contrast — a dusk look
+    // rather than a black screen.
+    const sunPos = this.skySun ?? this.sun?.position;
+    const sunUp = sunPos ? (sunPos.elevation + sunPos.refraction) > -0.5 : false;
+    const LAZ = (sunUp ? sunPos.azimuth : 315) * DEG;
+    const LEL = (sunUp ? Math.max(2, sunPos.elevation) : 45) * DEG;
+    const amb = sunUp ? 0.42 : 0.62;          // flatter, duller light at night
+    const gain = sunUp ? 0.78 : 0.42;
+    // Ground takes the light of the hour, and the far ridges fade into the
+    // same haze colour as the horizon above them.
+    const A = this.atmo;
+    const light = A.light;
+    const haze = A.haze;
+    const night = [26, 32, 56];
     const lx = Math.sin(LAZ) * Math.cos(LEL), ly = Math.cos(LAZ) * Math.cos(LEL), lz = Math.sin(LEL);
 
     for (let i = i0; i < i1; i += stride) {
@@ -337,10 +593,11 @@ export class Renderer {
           const slope = dd > 1 ? (hh - prevH) / dd : 0;
           // Surface normal for a slope along this azimuth, lit by (lx,ly,lz).
           const nrm = Math.hypot(slope, 1);
-          const shade = clamp(((-sinAz * slope * lx - cosAz * slope * ly) / nrm + lz / nrm) * 0.78 + 0.42, 0.16, 1.18);
+          const shade = clamp(((-sinAz * slope * lx - cosAz * slope * ly) / nrm + lz / nrm) * gain + amb, 0.16, 1.18);
           const t = clamp(((dist + prevD) / 2) / H.maxDist, 0, 1) ** 0.65;
           const base = mixRGB(TERRAIN_NEAR, TERRAIN_FAR, t);
-          const col = mixRGB(base.map(v => v * shade), HAZE, t * 0.46);
+          const lit = mixRGB(night, base.map(v => v * shade), light);
+          const col = mixRGB(lit, haze, t * (0.34 + 0.24 * light));
 
           // Fill and stroke with the same colour: adjacent quads otherwise
           // leave hairline gaps where the canvas antialiases both edges.
@@ -385,85 +642,288 @@ export class Renderer {
 
   // ----- peaks -------------------------------------------------------------------
 
-  _drawPeaks(ctx, P, w, h) {
-    const placed = [];
+  _drawPeaks(ctx, P, w, h, placed) {
     const hits = [];
 
     // Label priority: how far a summit stands clear of its surroundings
     // (set in peaks.js) beats raw height — a lone 900 m horn matters more
-    // than a bump on a 1400 m plateau.
+    // than a bump on a 1400 m plateau. The leading few get larger names,
+    // which gives the view the hierarchy a printed panorama has.
     const ordered = [...this.peaks].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
 
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    let rank = 0;
     for (const p of ordered) {
       const s = P(dirFromAzEl(p.az, p.angle));
       if (!s || s.x < -30 || s.x > w + 30 || s.y < -20 || s.y > h + 20) continue;
 
       hits.push({ peak: p, x: s.x, y: s.y });
 
-      const name = p.name ?? 'Unnamed peak';
+      const big = rank < 3;
+      const nameSize = big ? 15 : 12.5;
+      const name = (p.name ?? 'Unnamed peak').toLocaleUpperCase('nb');
       const sub = `${p.ele != null ? fmtElev(p.ele) : '—'} · ${fmtDist(p.dist)}`;
-      ctx.font = '600 12.5px system-ui, sans-serif';
+
+      setFont(ctx, 700, nameSize, F_UI, 'semi-condensed');
+      setTracking(ctx, 0.07);
       const wName = ctx.measureText(name).width;
-      ctx.font = '11px ui-monospace, Menlo, monospace';
-      const bw = Math.max(wName, ctx.measureText(sub).width) + 12;
+      setFont(ctx, 500, 10, F_MONO, 'condensed');
+      setTracking(ctx, 0);
+      const wSub = ctx.measureText(sub).width;
+      const bw = Math.max(wName, wSub) + 10;
+      const bh = nameSize + 15;
 
       const isSel = this.selectedId === p.id;
       // Keep labels clear of the screen edges and of the button columns, so
       // a summit name never ends up unreadable under a control.
-      const CHROME = 62, CHROME_TOP = 150;
+      const CHROME = 66, CHROME_TOP = 150;
       let lx = clamp(s.x, bw / 2 + 8, w - bw / 2 - 8);
-      let ly = s.y - 54;
-      if (ly < CHROME_TOP && (lx + bw / 2 > w - CHROME || lx - bw / 2 < CHROME)) ly = s.y + 22;
-      if (ly < 8) ly = s.y + 22;
+      let ly = s.y - 16 - bh;                         // top of the label block
+      if (ly < CHROME_TOP && (lx + bw / 2 > w - CHROME || lx - bw / 2 < CHROME)) ly = s.y + 16;
+      if (ly < 8) ly = s.y + 16;
+      ly = Math.min(ly, h - this.insets.bottom - bh - 6);
       if (lx + bw / 2 > w - CHROME) lx = w - CHROME - bw / 2 - 4;
       if (lx - bw / 2 < 8) lx = bw / 2 + 8;
-      const box = { x: lx - bw / 2, y: ly, w: bw, h: 36 };
+      const box = { x: lx - bw / 2, y: ly, w: bw, h: bh };
       const collides = placed.some(o =>
         box.x < o.x + o.w && box.x + box.w > o.x &&
         box.y < o.y + o.h && box.y + box.h > o.y);
       if (collides && !isSel) continue;
       placed.push(box);
+      rank++;
 
-      const col = isSel ? '#f5a353' : SNOW + '0.95)';
+      const accent = isSel ? ALPEN + '1)' : SNOW + '0.97)';
 
-      // Summit marker: a small filled triangle sitting on the point.
-      ctx.fillStyle = col;
-      ctx.strokeStyle = INK + '0.55)';
+      // Leader from the summit to the label, then the summit's own mark:
+      // a small solid triangle, the map symbol for a peak.
+      const above = box.y < s.y;
+      ctx.strokeStyle = SNOW + '0.55)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(s.x, s.y - 1);
-      ctx.lineTo(s.x + 5.5, s.y + 8);
-      ctx.lineTo(s.x - 5.5, s.y + 8);
+      ctx.moveTo(s.x, s.y - 3);
+      ctx.lineTo(lx, above ? box.y + box.h + 2 : box.y - 2);
+      ctx.stroke();
+
+      ctx.fillStyle = accent;
+      ctx.strokeStyle = INK + '0.6)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y - 1.5);
+      ctx.lineTo(s.x + (big ? 5 : 4.2), s.y + (big ? 7.5 : 6.4));
+      ctx.lineTo(s.x - (big ? 5 : 4.2), s.y + (big ? 7.5 : 6.4));
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
-      // Leader from the summit to wherever the label ended up.
-      ctx.strokeStyle = SNOW + '0.4)';
-      ctx.beginPath();
-      ctx.moveTo(s.x, s.y - 2);
-      ctx.lineTo(lx, box.y + (box.y < s.y ? box.h + 2 : -6));
-      ctx.stroke();
+      const nameY = box.y + nameSize;
+      const subY = nameY + 13;
+      setFont(ctx, 700, nameSize, F_UI, 'semi-condensed');
+      setTracking(ctx, 0.07);
+      haloText(ctx, name, lx, nameY, accent, big ? 5 : 4);
+      setTracking(ctx, 0);
+      setFont(ctx, 500, 10, F_MONO, 'condensed');
+      haloText(ctx, sub, lx, subY, isSel ? SNOW + '0.95)' : 'rgba(222,226,218,0.88)', 3.5);
 
       if (isSel) {
-        ctx.fillStyle = INK + '0.62)';
-        ctx.strokeStyle = 'rgba(245,163,83,0.55)';
-        roundRect(ctx, box.x - 3, box.y - 3, box.w + 6, box.h + 4, 8);
+        ctx.fillStyle = ALPEN + '0.95)';
+        roundRect(ctx, lx - Math.min(wName, bw) / 2, subY + 4, Math.min(wName, bw), 2, 1);
         ctx.fill();
+      }
+    }
+    setTracking(ctx, 0);
+    return hits;
+  }
+
+  /**
+   * The sun: today's track across the sky, and where it is now.
+   *
+   * The arc is drawn solid while the sun is clear of the terrain and faint
+   * where the ridges hide it, so you can see at a glance how much of the day
+   * reaches the spot you are standing on. The crossing points are marked with
+   * the times the sun actually appears and disappears behind the skyline,
+   * which in a valley is nothing like the almanac's.
+   */
+  _drawSun(ctx, P, w, h) {
+    const { position, path, events } = this.sun;
+
+    if (path?.length) {
+      ctx.lineCap = 'round';
+      for (let i = 1; i < path.length; i++) {
+        const a = path[i - 1], b = path[i];
+        const pa = P(dirFromAzEl(a.azimuth, a.apparent));
+        const pb = P(dirFromAzEl(b.azimuth, b.apparent));
+        if (!pa || !pb) continue;
+        const lit = (a.apparent > a.terrain) && (b.apparent > b.terrain);
+        ctx.strokeStyle = lit ? SUN_GOLD + '0.85)' : SUN_DIM;
+        ctx.lineWidth = lit ? 2 : 1.2;
+        if (!lit) ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(pa.x, pa.y);
+        ctx.lineTo(pb.x, pb.y);
         ctx.stroke();
+        ctx.setLineDash([]);
       }
 
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = INK + '0.72)';
-      ctx.fillStyle = col;
-      ctx.font = '600 12.5px system-ui, sans-serif';
-      if (!isSel) ctx.strokeText(name, lx, box.y + 13);
-      ctx.fillText(name, lx, box.y + 13);
-      ctx.font = '11px ui-monospace, Menlo, monospace';
-      ctx.fillStyle = SNOW + '0.9)';
-      if (!isSel) ctx.strokeText(sub, lx, box.y + 28);
-      ctx.fillText(sub, lx, box.y + 28);
+      // Hour ticks along the track.
+      ctx.textAlign = 'center';
+      setFont(ctx, 600, 9.5, F_MONO, 'condensed');
+      for (const s of path) {
+        if (s.minutes % 120 !== 0 || s.apparent < s.terrain - 1) continue;
+        const p = P(dirFromAzEl(s.azimuth, s.apparent));
+        if (!p || p.x < 10 || p.x > w - 10) continue;
+        ctx.fillStyle = SUN_GOLD + '0.8)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+        const label = String(s.time.getHours()).padStart(2, '0');
+        haloText(ctx, label, p.x, p.y - 7, SUN_GOLD + '0.95)', 3);
+      }
+
+      // Where the sun meets the skyline, with the real times.
+      for (const [when, az, tag] of [[events?.rise, events?.riseAzimuth, '↑'],
+                                     [events?.set, events?.setAzimuth, '↓']]) {
+        if (!when || az == null) continue;
+        const p = P(dirFromAzEl(az, horizonAngleOf(this.horizon, az)));
+        if (!p) continue;
+        ctx.strokeStyle = SUN_GOLD + '0.9)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+        ctx.stroke();
+        const t = `${tag} ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`;
+        setFont(ctx, 600, 11, F_MONO, 'condensed');
+        haloText(ctx, t, p.x, p.y - 11, SUN_GOLD + '1)', 4);
+      }
+    }
+
+    // The disc itself, dimmed when terrain is in the way.
+    if (position) {
+      const el = position.elevation + position.refraction;
+      const p = P(dirFromAzEl(position.azimuth, el));
+      if (p) {
+        const hidden = this.horizon && el < horizonAngleOf(this.horizon, position.azimuth);
+        const r = 9;
+        if (!hidden) {
+          const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 4);
+          g.addColorStop(0, SUN_GOLD + '0.65)');
+          g.addColorStop(1, SUN_GOLD + '0)');
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, r * 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        if (hidden) {
+          ctx.strokeStyle = SUN_DIM;
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([3, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else {
+          ctx.fillStyle = SUN_GOLD + '0.95)';
+          ctx.fill();
+        }
+      }
+    }
+  }
+
+  /**
+   * Points of interest: the marks you put on the landscape yourself.
+   *
+   * Drawn in mint rather than the terrain's amber or the summits' white, so
+   * at a glance it is obvious which labels are measured from data and which
+   * are yours. Only points whose ground is visible from here reach this
+   * function at all — the filtering happens in poi.js, on the same occlusion
+   * rule as everything else.
+   */
+  _drawPois(ctx, P, w, h, placed) {
+    const hits = [];
+    if (!this.pois.length) return hits;
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    for (const p of this.pois) {
+      const s = P(dirFromAzEl(p.az, p.angle));
+      if (!s || s.x < -40 || s.x > w + 40 || s.y < -30 || s.y > h + 30) continue;
+      hits.push({ poi: p, x: s.x, y: s.y });
+
+      const sel = this.selectedPoiId === p.id;
+      const water = p.kind === 'water';
+      const title = p.title || 'Untitled';
+
+      // Water is lettered in italic, the way maps have always done it.
+      setFont(ctx, 600, 12.5, F_UI, 'normal', water ? 'italic' : '');
+      const tw = ctx.measureText(title).width;
+      const chipH = 23;
+      const chipW = tw + 33 + (p.note ? 9 : 0);
+
+      // The chip sits beside the mark, flipping left near the right edge.
+      const CHROME = 66;
+      let cx = s.x + 12;
+      if (cx + chipW > w - CHROME) cx = s.x - 12 - chipW;
+      cx = clamp(cx, 6, Math.max(6, w - CHROME - chipW));
+      const floor = h - this.insets.bottom;
+      const cy = clamp(s.y - chipH / 2, 6, Math.max(6, floor - chipH - 6));
+
+      const box = { x: cx, y: cy, w: chipW, h: chipH };
+      const clash = placed.some(o =>
+        box.x < o.x + o.w && box.x + box.w > o.x &&
+        box.y < o.y + o.h && box.y + box.h > o.y);
+      const showChip = sel || !clash;
+      if (showChip) placed.push(box);
+
+      // The mark itself: a small diamond on the exact spot.
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = POI + '1)';
+      ctx.strokeStyle = INK + '0.8)';
+      ctx.lineWidth = 1.3;
+      const r = sel ? 6 : 4.6;
+      ctx.beginPath();
+      ctx.rect(-r, -r, r * 2, r * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      if (!showChip) continue;
+
+      // tether from the mark to its chip
+      ctx.strokeStyle = POI + '0.6)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(s.x + (cx > s.x ? 6 : -6), s.y);
+      ctx.lineTo(cx > s.x ? cx : cx + chipW, clamp(s.y, cy + 4, cy + chipH - 4));
+      ctx.stroke();
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.35)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 2;
+      ctx.fillStyle = sel ? POI + '1)' : 'rgba(18,21,24,0.82)';
+      roundRect(ctx, box.x, box.y, box.w, box.h, 7);
+      ctx.fill();
+      ctx.restore();
+      ctx.strokeStyle = POI + (sel ? '1)' : '0.6)');
+      ctx.lineWidth = 1;
+      roundRect(ctx, box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1, 6.5);
+      ctx.stroke();
+
+      const ink = sel ? '#1d2208' : null;
+      drawKind(ctx, p.kind, box.x + 12, box.y + chipH / 2, 13, ink ?? POI + '1)');
+      setFont(ctx, 600, 12.5, F_UI, 'normal', water ? 'italic' : '');
+      ctx.fillStyle = ink ?? SNOW + '0.97)';
+      ctx.fillText(title, box.x + 23, box.y + 15.5);
+
+      if (p.note) {
+        // A dot on the chip means there is more to read than the title.
+        ctx.fillStyle = ink ? 'rgba(29,34,8,0.65)' : POI + '0.85)';
+        ctx.beginPath();
+        ctx.arc(box.x + box.w - 9, box.y + chipH / 2, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     return hits;
   }
@@ -498,43 +958,58 @@ export class Renderer {
     }
     if (ticks.length < 2) return;
 
-    // The ribbon itself: solid when it is the real horizon, dashed when pinned.
+    // The ribbon: solid when it is the true horizon, dashed when it has been
+    // pinned to the edge of the view because you are looking steeply.
     ctx.save();
-    ctx.setLineDash(pinned ? [5, 6] : []);
-    ctx.strokeStyle = SNOW + (pinned ? '0.3)' : '0.42)');
-    ctx.lineWidth = 1.2;
+    ctx.setLineDash(pinned ? [4, 6] : []);
+    ctx.strokeStyle = INK + '0.28)';
+    ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(ticks[0].x, ticks[0].y);
     for (const t of ticks) ctx.lineTo(t.x, t.y);
     ctx.stroke();
+    ctx.strokeStyle = SNOW + (pinned ? '0.32)' : '0.5)');
+    ctx.lineWidth = 1;
+    ctx.stroke();
     ctx.restore();
 
-    // Text follows the ribbon so it stays parallel to the horizon.
     const a0 = ticks[0], a1 = ticks[ticks.length - 1];
     let rot = Math.atan2(a1.y - a0.y, a1.x - a0.x);
     if (Math.cos(rot) < 0) rot += Math.PI;
 
+    const CARD = { 0: 'N', 90: 'E', 180: 'S', 270: 'W', 45: 'NE', 135: 'SE', 225: 'SW', 315: 'NW' };
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
     for (const t of ticks) {
-      const major = t.az % 45 === 0, mid = t.az % 15 === 0;
-      const len = major ? 13 : mid ? 8 : 5;
-      ctx.strokeStyle = major ? 'rgba(245,163,83,0.95)' : SNOW + '0.55)';
-      ctx.lineWidth = major ? 2 : 1;
+      const d = Math.round(t.az);
+      const major = d % 45 === 0, mid = d % 15 === 0;
+      const len = major ? 11 : mid ? 7 : 4;
+      ctx.strokeStyle = major
+        ? (d === 0 ? ALPEN + '1)' : SNOW + '0.92)')
+        : SNOW + (mid ? '0.6)' : '0.34)');
+      ctx.lineWidth = major ? 1.8 : 1;
       ctx.beginPath();
       ctx.moveTo(t.x, t.y);
       ctx.lineTo(t.x - t.ux * len, t.y - t.uy * len);
       ctx.stroke();
 
-      if (!major) continue;
+      let label = null, cardinal = false;
+      if (major) { label = CARD[d]; cardinal = d % 90 === 0; }
+      else if (d % 30 === 0) label = String(d);
+      if (!label) continue;
+
       ctx.save();
-      ctx.translate(t.x - t.ux * (len + 11), t.y - t.uy * (len + 11));
+      ctx.translate(t.x - t.ux * (len + 6), t.y - t.uy * (len + 6));
       ctx.rotate(rot);
-      ctx.font = '700 11.5px system-ui, sans-serif';
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = INK + '0.7)';
-      ctx.fillStyle = SNOW + '0.96)';
-      ctx.strokeText(cardinal(t.az), 0, 0);
-      ctx.fillText(cardinal(t.az), 0, 0);
+      if (major) {
+        setFont(ctx, 700, cardinal ? 13.5 : 11, F_UI, 'semi-condensed');
+        setTracking(ctx, 0.06);
+        haloText(ctx, label, 0, 0, d === 0 ? ALPEN + '1)' : SNOW + (cardinal ? '0.97)' : '0.85)'), 4);
+        setTracking(ctx, 0);
+      } else {
+        setFont(ctx, 600, 9.5, F_MONO, 'condensed');
+        haloText(ctx, label, 0, 0, 'rgba(236,238,232,0.88)', 2.2, 'rgba(6,8,11,0.55)');
+      }
       ctx.restore();
     }
   }
@@ -550,6 +1025,7 @@ export class Renderer {
     const hi = Math.min(85, Math.round((pitch + 24) / 5) * 5);
 
     ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
     for (let e = lo; e <= hi; e += 5) {
       const base = P(dirFromAzEl(azLad, e));
       const side = P(dirFromAzEl(azLad + 1.2, e));
@@ -560,65 +1036,236 @@ export class Renderer {
       sx /= L; sy /= L;
 
       const zero = e === 0, major = e % 10 === 0;
-      const len = zero ? 26 : major ? 16 : 8;
-      ctx.strokeStyle = zero ? 'rgba(245,163,83,0.9)' : SNOW + (major ? '0.6)' : '0.35)');
-      ctx.lineWidth = zero ? 2 : 1;
+      const len = zero ? 24 : major ? 14 : 7;
+      ctx.strokeStyle = zero ? ALPEN + '0.95)' : SNOW + (major ? '0.6)' : '0.32)');
+      ctx.lineWidth = zero ? 1.8 : 1;
       ctx.beginPath();
       ctx.moveTo(base.x, base.y);
       ctx.lineTo(base.x + sx * len, base.y + sy * len);
       ctx.stroke();
 
       if (!major) continue;
+      if (base.y > h - this.insets.bottom - 6) continue;   // under the chrome
       ctx.save();
       ctx.translate(base.x + sx * (len + 5), base.y + sy * (len + 5));
       ctx.rotate(Math.atan2(sy, sx));
-      ctx.font = '600 10.5px ui-monospace, Menlo, monospace';
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = INK + '0.7)';
-      ctx.fillStyle = zero ? 'rgba(245,163,83,0.95)' : SNOW + '0.8)';
-      ctx.strokeText(`${e}°`, 0, 3.5);
-      ctx.fillText(`${e}°`, 0, 3.5);
+      setFont(ctx, 600, 9.5, F_MONO, 'condensed');
+      haloText(ctx, `${e > 0 ? '+' : e < 0 ? '−' : ''}${Math.abs(e)}°`, 0, 0,
+        zero ? ALPEN + '1)' : 'rgba(236,238,232,0.9)', 2.2, 'rgba(6,8,11,0.55)');
       ctx.restore();
     }
+    ctx.textBaseline = 'alphabetic';
   }
 
   /** Legend making the distance colour-grading readable. */
   _drawLegend(ctx, w, h) {
     const H = this.horizon;
-    const bw = 88, bh = 5;
-    const x = 14, y = h - 26;
+    const bw = 92, bh = 4;
+    const x = 16, y = h - this.insets.bottom - 22;
     const g = ctx.createLinearGradient(x, 0, x + bw, 0);
-    for (let i = 0; i <= 8; i++) g.addColorStop(i / 8, distColor((i / 8) * H.maxDist, H.maxDist, 0.95));
-    ctx.fillStyle = INK + '0.45)';
-    roundRect(ctx, x - 6, y - 13, bw + 12, bh + 26, 8);
+    for (let i = 0; i <= 8; i++) g.addColorStop(i / 8, distColor((i / 8) * H.maxDist, H.maxDist, 1));
+    ctx.fillStyle = INK + '0.5)';
+    roundRect(ctx, x - 8, y - 15, bw + 16, bh + 24, 9);
     ctx.fill();
     ctx.fillStyle = g;
-    roundRect(ctx, x, y, bw, bh, 2.5);
+    roundRect(ctx, x, y, bw, bh, 2);
     ctx.fill();
-    ctx.font = '9.5px ui-monospace, Menlo, monospace';
-    ctx.fillStyle = SNOW + '0.75)';
+    setFont(ctx, 500, 9, F_MONO, 'condensed');
+    ctx.fillStyle = 'rgba(222,226,218,0.85)';
     ctx.textAlign = 'left';
     ctx.fillText('near', x, y - 5);
     ctx.textAlign = 'right';
     ctx.fillText(fmtDist(H.maxDist), x + bw, y - 5);
   }
 
-  _drawCrosshair(ctx, w, h) {
-    const on = this.selectedId !== null;
-    ctx.strokeStyle = on ? 'rgba(245,163,83,0.95)' : SNOW + '0.8)';
-    ctx.lineWidth = on ? 1.8 : 1.2;
-    ctx.beginPath();
-    ctx.arc(w / 2, h / 2, on ? 6 : 4, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.strokeStyle = SNOW + '0.8)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(w / 2 - 11, h / 2); ctx.lineTo(w / 2 - 6, h / 2);
-    ctx.moveTo(w / 2 + 6, h / 2);  ctx.lineTo(w / 2 + 11, h / 2);
-    ctx.moveTo(w / 2, h / 2 - 11); ctx.lineTo(w / 2, h / 2 - 6);
-    ctx.moveTo(w / 2, h / 2 + 6);  ctx.lineTo(w / 2, h / 2 + 11);
-    ctx.stroke();
+  /**
+   * Aircraft and ships, where they are right now.
+   *
+   * Each gets the silhouette people recognise at a glance — an aircraft seen
+   * from below, a ship from the side — turned the way it is moving across
+   * the screen, which is worked out by projecting where it will be in half a
+   * minute. One that terrain hides is drawn as a faint outline without a
+   * label: something is behind that ridge, and will come out from it.
+   * Labels give way to summit names and your own points.
+   */
+  /**
+   * The line each aircraft or ship leaves behind: the positions reported
+   * since the view opened, joined to where it is now. Each point was placed
+   * with the target's own rule (traffic.js), so a stretch that went behind
+   * a ridge is dashed exactly as a hidden icon is. The selected one is
+   * drawn firmer.
+   */
+  _drawTrails(ctx, P, w) {
+    for (const it of this.traffic) {
+      if (!it.trail?.length) continue;
+      const pts = it.trail.map(q => {
+        const s = P(dirFromAzEl(q.az, q.angle));
+        return s && { x: s.x, y: s.y, hidden: q.hidden };
+      });
+      const head = P(dirFromAzEl(it.az, it.angle));
+      pts.push(head && { x: head.x, y: head.y, hidden: it.hidden });
+      const sel = this.selectedTrafficId === it.id;
+      strokeTrail(ctx, pts, {
+        rgb: trafficRGB(it), top: sel ? 0.95 : 0.8, width: sel ? 2.2 : 1.7, maxJump: w * 0.9,
+      });
+    }
   }
+
+  _drawTraffic(ctx, P, w, h, placed) {
+    const hits = [];
+    const H = this.horizon;
+    if (!this.traffic.length || !H) return hits;
+    const floor = h - this.insets.bottom;
+
+    for (const it of this.traffic) {
+      const s = P(dirFromAzEl(it.az, it.angle));
+      if (!s || s.x < -30 || s.x > w + 30 || s.y < -30 || s.y > h + 30) continue;
+      hits.push({ item: it, x: s.x, y: s.y });
+
+      // Direction of travel on screen: project 30 s ahead.
+      let dir = null;
+      if (it.speed > 0.5 && it.track !== null && it.track !== undefined) {
+        const ahead = destPoint(it.pos.lat, it.pos.lon, Math.max(400, it.speed * 30), it.track);
+        const d2 = haversine(H.lat, H.lon, ahead.lat, ahead.lon);
+        const s2 = P(dirFromAzEl(bearing(H.lat, H.lon, ahead.lat, ahead.lon),
+          apparentAngle(it.pos.alt, H.obsElev, d2)));
+        if (s2 && Math.hypot(s2.x - s.x, s2.y - s.y) > 1.5) dir = Math.atan2(s2.y - s.y, s2.x - s.x);
+      }
+
+      const sel = this.selectedTrafficId === it.id;
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      if (it.kind === 'vessel') {
+        if (dir !== null && Math.cos(dir) < -0.05) ctx.scale(-1, 1);   // sailing leftwards
+        traceShip(ctx);
+      } else {
+        ctx.rotate(dir ?? -Math.PI / 2);
+        if (it.category === 'A7') traceHeli(ctx); else tracePlane(ctx);
+      }
+      if (it.hidden) {
+        ctx.setLineDash([2, 2]);
+        ctx.lineWidth = 1.1;
+        ctx.strokeStyle = SNOW + '0.42)';
+        ctx.stroke();
+      } else {
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = INK + '0.78)';
+        ctx.stroke();
+        ctx.fillStyle = it.emergency ? 'rgba(255,124,110,1)' : SNOW + '0.98)';
+        ctx.fill();
+      }
+      ctx.restore();
+
+      if (sel) {
+        for (const [c, lw] of [[INK + '0.45)', 4], [SNOW + '0.95)', 1.6]]) {
+          ctx.strokeStyle = c;
+          ctx.lineWidth = lw;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, 15, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      if (it.hidden && !sel) continue;
+
+      // Label: name over a quiet figure — height for aircraft, speed for ships.
+      const title = trafficTitle(it);
+      const sub = it.kind === 'aircraft'
+        ? (it.ground ? 'on the ground' : fmtElev(it.pos.alt))
+        : (it.speed > 0.26 ? `${Math.round(it.speed / 0.514444)} kn` : '');
+      setFont(ctx, 600, 11.5, F_UI);
+      const tw = ctx.measureText(title).width;
+      setFont(ctx, 500, 9.5, F_MONO, 'condensed');
+      const sw = sub ? ctx.measureText(sub).width : 0;
+      const bw = Math.max(tw, sw) + 4, bh = sub ? 26 : 15;
+      const gap = sel ? 21 : 14;                 // clear of the selection ring
+      let lx = s.x + gap;
+      if (lx + bw > w - 66) lx = s.x - gap - bw;
+      const ly = clamp(s.y - bh / 2, 6, Math.max(6, floor - bh - 6));
+      const box = { x: lx - 2, y: ly, w: bw, h: bh };
+      const clash = placed.some(o =>
+        box.x < o.x + o.w && box.x + box.w > o.x && box.y < o.y + o.h && box.y + box.h > o.y);
+      if (clash && !sel) continue;
+      placed.push(box);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      setFont(ctx, 600, 11.5, F_UI);
+      haloText(ctx, title, lx, ly + 11, SNOW + '0.97)');
+      if (sub) {
+        setFont(ctx, 500, 9.5, F_MONO, 'condensed');
+        haloText(ctx, sub, lx, ly + 23, 'rgba(206,212,204,0.92)');
+      }
+    }
+    return hits;
+  }
+
+  /**
+   * The place an open card is about. Summits and points already light up
+   * their own labels; a stretch of skyline has no label, so it gets a ring.
+   */
+  _drawFocus(ctx, P) {
+    const f = this.focus;
+    if (!f || f.kind !== 'ridge') return;
+    const s = P(dirFromAzEl(f.az, f.angle));
+    if (!s) return;
+    for (const [c, lw, r] of [[INK + '0.45)', 4, 9], [GLACIER + '1)', 1.8, 9]]) {
+      ctx.strokeStyle = c;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = GLACIER + '1)';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  _drawCrosshair(ctx, w, h) {
+    const cx = w / 2, cy = h / 2;
+    if (this.placing) {
+      // Armed to drop a point: a lichen reticle, so it is obvious that the
+      // next tap writes something rather than selecting something.
+      for (const [col, lw] of [[INK + '0.45)', 3.4], [POI + '1)', 1.6]]) {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 13, 0, Math.PI * 2);
+        ctx.moveTo(cx - 21, cy); ctx.lineTo(cx - 7, cy);
+        ctx.moveTo(cx + 7, cy); ctx.lineTo(cx + 21, cy);
+        ctx.moveTo(cx, cy - 21); ctx.lineTo(cx, cy - 7);
+        ctx.moveTo(cx, cy + 7); ctx.lineTo(cx, cy + 21);
+        ctx.stroke();
+      }
+      ctx.fillStyle = POI + '1)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    // A ring broken at the four points of the compass, like a sighting
+    // reticle; it takes the colour of whatever it has locked on to.
+    const onPeak = this.selectedId !== null && this.selectedId !== undefined;
+    const onPoi = !!this.selectedPoiId;
+    const col = onPoi ? POI + '1)' : onPeak ? ALPEN + '1)' : SNOW + '0.9)';
+    const r = onPeak || onPoi ? 10.5 : 8.5;
+    const gap = 0.36;
+    for (const [c, lw] of [[INK + '0.4)', 3.2], [col, onPeak || onPoi ? 1.8 : 1.3]]) {
+      ctx.strokeStyle = c;
+      ctx.lineWidth = lw;
+      for (let k = 0; k < 4; k++) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, k * Math.PI / 2 + gap, (k + 1) * Math.PI / 2 - gap);
+        ctx.stroke();
+      }
+    }
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
 }
 
 function roundRect(ctx, x, y, w, h, r) {

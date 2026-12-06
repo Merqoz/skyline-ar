@@ -42,12 +42,30 @@ out body 800;`;
         lon: el.lon,
         name: el.tags?.name || el.tags?.['name:en'] || null,
         ele: parseEle(el.tags?.ele),
+        tags: pickTags(el.tags),
       }));
     } catch (e) {
       lastErr = e; // try the next mirror
     }
   }
   throw lastErr ?? new Error('No Overpass endpoint reachable');
+}
+
+/**
+ * The few extra tags the information card uses: links out, other names, and
+ * prominence where a mapper has recorded it. Everything else is dropped so a
+ * few hundred peaks stay small in memory.
+ */
+function pickTags(t = {}) {
+  const out = {};
+  const str = (v, max = 200) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+  if (str(t.wikipedia)) out.wikipedia = str(t.wikipedia);
+  if (str(t.wikidata, 40)) out.wikidata = str(t.wikidata, 40);
+  if (str(t['name:en'], 120)) out['name:en'] = str(t['name:en'], 120);
+  if (str(t.alt_name, 240)) out.alt_name = str(t.alt_name, 240);
+  const prom = parseEle(t.prominence);
+  if (prom != null && prom > 0) out.prominence = prom;
+  return out;
 }
 
 /**
@@ -97,6 +115,7 @@ export async function annotatePeaks(rawPeaks, store, horizon, { includeUnnamed }
     peaks.push({
       ...p,
       ele,
+      eleSource: p.ele != null ? 'map' : 'dem',
       eleGeom,
       dist,
       az: bearing(lat, lon, p.lat, p.lon),

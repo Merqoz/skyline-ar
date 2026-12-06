@@ -18,14 +18,14 @@ const stubCtx = (w = 480, h = 192) => {
   const noop = () => {};
   return {
     lineWidth: 1, strokeStyle: '', fillStyle: '', font: '', textAlign: '',
-    beginPath: noop, closePath: noop, stroke: noop, fill: noop, save: noop, restore: noop,
+    beginPath: noop, closePath: noop, stroke: noop, fill: noop, save: noop, restore: noop, clip: noop,
     setLineDash: noop, scale: noop, translate: noop, rotate: noop,
     setTransform: (...a) => num('setTransform', ...a),
     clearRect: (...a) => num('clearRect', ...a),
     fillRect: (...a) => num('fillRect', ...a),
     moveTo: (...a) => num('moveTo', ...a),
     lineTo: (...a) => num('lineTo', ...a),
-    arc: (...a) => num('arc', ...a),
+    arc: (...a) => num('arc', ...a.filter(v => typeof v !== 'boolean')),   // last arg: anticlockwise flag
     arcTo: (...a) => num('arcTo', ...a),
     roundRect: (...a) => num('roundRect', ...a.filter(v => typeof v === 'number')),
     fillText: (t, x, y) => num('fillText', x, y),
@@ -124,6 +124,19 @@ console.log('minimap.js — survives the states it will actually hit');
   map.pin = { lat: LAT + 0.02, lon: LON + 0.02 };
   map.render({ store, horizon, peaks: [{ lat: LAT + 0.01, lon: LON, id: 1 }], heading: 0, hfov: 62, pos: { lat: LAT, lon: LON }, eyeHeight: 1800 });
   ok(true, 'drag pin, peaks and an altitude readout');
+  map.pin = null;
+  const traffic = [
+    { kind: 'aircraft', pos: { lat: LAT + 0.03, lon: LON }, speed: 200, track: 45, hidden: false,
+      trail: [{ lat: LAT + 0.01, lon: LON - 0.04 }, { lat: LAT + 0.02, lon: LON - 0.02 }] },
+    { kind: 'vessel', pos: { lat: LAT - 0.02, lon: LON + 0.02 }, speed: 4, track: 90, emergency: false,
+      trail: [{ lat: LAT - 0.02, lon: LON - 0.01 }] },
+    { kind: 'aircraft', pos: { lat: LAT - 0.03, lon: LON }, speed: 0, track: null, hidden: true },
+    { kind: 'vessel', pos: { lat: LAT, lon: LON + 0.05 }, speed: 6, track: 270 },
+    { kind: 'vessel', pos: { lat: LAT, lon: LON - 0.05 }, speed: 0, track: null },
+    { kind: 'vessel', pos: { lat: LAT + 3, lon: LON }, speed: 6, track: 0 },     // far off the face
+  ];
+  map.render({ store, horizon, peaks: [], heading: 0, hfov: 62, pos: { lat: LAT, lon: LON }, eyeHeight: 0, traffic });
+  ok(true, 'aircraft and ships, moving and still, on and off the face, with their trails');
 }
 
 console.log('elevation.js — a map pixel finds data at whatever zoom is loaded');

@@ -23,14 +23,14 @@
 // Terrain that is hidden is never recorded, so it can never be drawn.
 // ---------------------------------------------------------------------------
 
-import { AZ_STEP_DEG, EFFECTIVE_EARTH_RADIUS, EYE_HEIGHT_M, zoomForDistance } from './config.js';
+import { AZ_STEP_DEG, EFFECTIVE_EARTH_RADIUS, EYE_HEIGHT_M, ZOOM_BANDS, zoomForDistance } from './config.js';
 import { DEG, clamp, destPoint, lonLatToGlobalPx, RAD, wrap360 } from './geo.js';
 
 // Profile decimation: keep a visible sample when it changes the silhouette
 // enough to matter on screen, or steps meaningfully further away.
 const PROF_MIN_ANG = 0.10;   // degrees
 const PROF_MIN_RATIO = 1.22; // distance ratio
-const PROF_MAX = 28;         // hard cap per ray
+const PROF_MAX = 32;         // hard cap per ray
 
 // Crest linking tolerances (how much a ridge may wander between rays).
 const LINK_ANG = 1.3;        // degrees of elevation
@@ -51,8 +51,9 @@ const CREST_DEPTH_RATIO = 1.3;
  * rectangle actually intersects that annulus — exact, with no gaps and no
  * downloads of terrain we will never sample.
  */
-export function planTiles(lat, lon, maxDist) {
-  const edges = [0, 8000, 30000, maxDist].filter((d, i, a) => i === 0 || d > a[i - 1]);
+export function planTiles(lat, lon, maxDist, bands = ZOOM_BANDS) {
+  const edges = [0, ...bands.map(b => b.to).filter(t => t < maxDist), maxDist]
+    .filter((d, i, a) => i === 0 || d > a[i - 1]);
   const out = [];
   const seen = new Set();
 
@@ -63,7 +64,7 @@ export function planTiles(lat, lon, maxDist) {
     const r0 = Math.max(0, edges[k] - pad);
     const r1 = Math.min(edges[k + 1] + pad, maxDist + pad);
     if (r1 <= r0) continue;
-    const z = zoomForDistance((edges[k] + edges[k + 1]) / 2);
+    const z = zoomForDistance((edges[k] + edges[k + 1]) / 2, bands);
     const span = Math.pow(2, z);
 
     // Mercator metres-per-pixel varies with latitude: it shrinks toward the
@@ -115,16 +116,25 @@ function stepAt(d) {
 /**
  * Compute everything visible from (lat, lon).
  *
- * opts: { eyeHeight, onProgress, signal, fast }
+ * opts: { eyeHeight, onProgress, signal, fast, azStep, bands }
  *   eyeHeight — metres above the ground at that point (fly up by raising it)
  *   fast      — skip event-loop yields; for a quick preview while moving
+ *   azStep    — degrees between rays (coarser = cheaper)
+ *   bands     — zoom per distance (see ZOOM_BANDS / COARSE_BANDS in config.js)
  */
 export async function computeHorizon(store, lat, lon, maxDist, opts = {}) {
-  const { eyeHeight = EYE_HEIGHT_M, onProgress, signal, fast = false } = opts;
+  const { eyeHeight = EYE_HEIGHT_M, onProgress, signal, fast = false,
+          azStep = AZ_STEP_DEG, bands = ZOOM_BANDS } = opts;
 
-  const obsGround = await store.sample(lat, lon, 0);
+  // The ground underfoot, read at the same zoom the march starts with.
+  const z0 = zoomForDistance(0, bands);
+  let obsGround = store.trySample(lat, lon, z0);
+  if (obsGround === undefined) {
+    await store.ensure(lat, lon, z0);
+    obsGround = store.trySample(lat, lon, z0) ?? 0;
+  }
   const obsElev = obsGround + eyeHeight;
-  const n = Math.round(360 / AZ_STEP_DEG);
+  const n = Math.round(360 / azStep);
 
   const skyline = new Float32Array(n).fill(-90);
   const skyDist = new Float32Array(n);
@@ -133,6 +143,7 @@ export async function computeHorizon(store, lat, lon, maxDist, opts = {}) {
   // Visible profiles, packed flat with per-ray offsets.
   const profStart = new Int32Array(n + 1);
   const pAng = [], pDist = [];
+  const rAng = [], rDist = [];          // scratch for the ray being walked
   const crestsPerRay = new Array(n);
 
   const CHUNK = fast ? n : 12;   // rays per event-loop breath
@@ -141,18 +152,20 @@ export async function computeHorizon(store, lat, lon, maxDist, opts = {}) {
     const iEnd = Math.min(n, i0 + CHUNK);
 
     for (let i = i0; i < iEnd; i++) {
-      const az = i * AZ_STEP_DEG;
+      const az = i * azStep;
       profStart[i] = pAng.length;
 
       let maxAng = -91, maxD = 0, maxH = obsGround;
       let keptAng = -999, keptD = 0;
+      rAng.length = 0; rDist.length = 0;
+      let minAng = PROF_MIN_ANG, minRatio = PROF_MIN_RATIO;
       let visible = false, lastAng = -91, lastD = 0;
       const crests = [];        // triples: angle, distance, distance-behind
       let pending = -1;
 
       for (let d = 40; d <= maxDist; d += stepAt(d)) {
         const p = destPoint(lat, lon, d, az);
-        const z = zoomForDistance(d);
+        const z = zoomForDistance(d, bands);
         let h = store.trySample(p.lat, p.lon, z);
         if (h === undefined) {
           await store.ensure(p.lat, p.lon, z);
@@ -167,10 +180,20 @@ export async function computeHorizon(store, lat, lon, maxDist, opts = {}) {
           // edge read as a ridge rather than a wrinkle on a slope.
           if (pending >= 0) { crests[pending + 2] = d; pending = -1; }
           maxAng = ang; maxD = d; maxH = h;
-          if ((ang - keptAng > PROF_MIN_ANG || d > keptD * PROF_MIN_RATIO) &&
-              pAng.length - profStart[i] < PROF_MAX - 1) {
-            pAng.push(ang); pDist.push(d);
+          if (ang - keptAng > minAng || d > keptD * minRatio) {
+            rAng.push(ang); rDist.push(d);
             keptAng = ang; keptD = d;
+            // At the cap, thin by half and coarsen the thresholds rather
+            // than stopping. Truncating here would leave the steep close
+            // walls — exactly the ones with the most angular detail —
+            // described by nothing above their lower slopes.
+            if (rAng.length >= PROF_MAX) {
+              let w = 1;
+              for (let k = 2; k < rAng.length; k += 2) { rAng[w] = rAng[k]; rDist[w] = rDist[k]; w++; }
+              rAng.length = w; rDist.length = w;
+              minAng *= 2; minRatio = 1 + (minRatio - 1) * 2;
+              keptAng = rAng[w - 1]; keptD = rDist[w - 1];
+            }
           }
           lastAng = ang; lastD = d;
           visible = true;
@@ -184,7 +207,8 @@ export async function computeHorizon(store, lat, lon, maxDist, opts = {}) {
       }
 
       // The summit of the ray always belongs to the profile.
-      if (keptD !== maxD) { pAng.push(maxAng); pDist.push(maxD); }
+      if (rDist[rDist.length - 1] !== maxD) { rAng.push(maxAng); rDist.push(maxD); }
+      for (let k = 0; k < rAng.length; k++) { pAng.push(rAng[k]); pDist.push(rDist[k]); }
       profStart[i + 1] = pAng.length;
 
       skyline[i] = maxAng;
@@ -199,11 +223,11 @@ export async function computeHorizon(store, lat, lon, maxDist, opts = {}) {
   }
 
   const horizon = {
-    n, azStep: AZ_STEP_DEG, skyline, skyDist, skyElev,
+    n, azStep, skyline, skyDist, skyElev,
     profAng: new Float32Array(pAng), profDist: new Float32Array(pDist), profStart,
     obsElev, obsGround, eyeHeight, lat, lon, maxDist,
   };
-  horizon.ridges = linkCrests(crestsPerRay, skyline, n, AZ_STEP_DEG);
+  horizon.ridges = linkCrests(crestsPerRay, skyline, n, azStep);
   return horizon;
 }
 
@@ -329,7 +353,40 @@ export function depthAt(h, azDeg, elDeg) {
     const mid = (lo + hi) >> 1;
     if (h.profAng[mid] < elDeg) lo = mid + 1; else hi = mid;
   }
-  return h.profDist[lo];
+  if (lo === s) return h.profDist[lo];
+
+  // Between two visible samples there are two very different cases. On a
+  // smooth slope the distance changes gently and interpolating is right. At
+  // an occlusion step — looking just over a crest at ground far behind it —
+  // the distance jumps, and everything in that angular gap is the FAR
+  // surface, because the near one ended at the crest. Interpolating there
+  // would invent a distance that no terrain occupies.
+  const aLo = h.profAng[lo - 1], dLo = h.profDist[lo - 1];
+  const aHi = h.profAng[lo], dHi = h.profDist[lo];
+  if (dHi < dLo * 1.25 && aHi > aLo) {
+    const t = Math.min(1, Math.max(0, (elDeg - aLo) / (aHi - aLo)));
+    return dLo + (dHi - dLo) * t;
+  }
+  return dHi;
+}
+
+/**
+ * What point of the landscape lies in a given direction — the pick behind
+ * "tap the mountain to put a note on it".
+ *
+ * Returns the position and height of the visible ground at that azimuth and
+ * elevation angle, or null when the direction is sky. The height comes back
+ * out of the viewing geometry rather than a fresh DEM lookup, so it agrees
+ * exactly with the surface that was drawn.
+ */
+export function pickPoint(h, azDeg, elDeg) {
+  const dist = depthAt(h, azDeg, elDeg);
+  if (!dist) return null;
+  const az = wrap360(azDeg);
+  const p = destPoint(h.lat, h.lon, dist, az);
+  const drop = (dist * dist) / (2 * EFFECTIVE_EARTH_RADIUS);
+  const elev = h.obsElev + dist * Math.tan(elDeg * DEG) + drop;
+  return { lat: p.lat, lon: p.lon, elev, dist, az };
 }
 
 /**

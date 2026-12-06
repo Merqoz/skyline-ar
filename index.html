@@ -3,138 +3,418 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-<meta name="theme-color" content="#0c1320" />
+<meta name="theme-color" content="#121518" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<title>SkylineAR — point at a mountain, know its name</title>
+<title>SkylineAR — a toposcope for your pocket</title>
+<meta name="description" content="Point your phone at the mountains and every peak gets its name, height and distance — worked out from the ground you are standing on." />
 <link rel="manifest" href="manifest.webmanifest" />
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%230c1320'/><path d='M6 46 L20 24 L28 34 L38 16 L58 46 Z' fill='none' stroke='%23f5a353' stroke-width='4' stroke-linejoin='round'/></svg>" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%23121518'/><path d='M8 44 L22 26 L30 35 L40 19 L56 44' fill='none' stroke='%23ff8fa3' stroke-width='4.5' stroke-linejoin='round' stroke-linecap='round'/><path d='M8 50 H56' stroke='%238fc6e6' stroke-width='3' stroke-linecap='round' opacity='.7'/></svg>" />
+<link rel="preload" href="fonts/archivo-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="preload" href="fonts/martian-mono-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
 
+<!-- Icon set. One stroke weight, drawn for this app on a 24px grid. The
+     symbols for kinds of point (k-*) are added from js/poi.js so the
+     interface and the canvas draw them from the same path data. -->
+<svg id="iconSprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2.3" fill="currentColor"/><circle cx="15.5" cy="12" r="2.3" fill="currentColor"/><circle cx="7.5" cy="17" r="2.3" fill="currentColor"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 24 24"><path d="M12 2.8 21.2 12 12 21.2 2.8 12Z"/><path d="M12 8.6v6.8M8.6 12h6.8"/></symbol>
+  <symbol id="i-align" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 1.8v3M12 19.2v3M1.8 12h3M19.2 12h3"/><path d="M7.4 14.6l2.5-3 1.8 1.9 2.3-2.9 2.6 4"/></symbol>
+  <symbol id="i-retrace" viewBox="0 0 24 24"><path d="M19.4 13.6A7.6 7.6 0 1 1 17.2 6.6"/><path d="M18.2 2.9v4.4h-4.4"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-rise" viewBox="0 0 24 24"><path d="M12 19V5.5M6.5 11 12 5.5 17.5 11"/></symbol>
+  <symbol id="i-descend" viewBox="0 0 24 24"><path d="M12 5v13.5M6.5 13 12 18.5 17.5 13"/></symbol>
+  <symbol id="i-ground" viewBox="0 0 24 24"><path d="M12 3.5v10M7.8 9.6 12 13.8l4.2-4.2"/><path d="M4 18.5h16"/><path d="M7.5 21.2h9" opacity=".5"/></symbol>
+  <symbol id="i-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.6"/><circle cx="12" cy="12" r="1.9" fill="currentColor" stroke="none"/><path d="M12 2.2v3M12 18.8v3M2.2 12h3M18.8 12h3"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6.5 9.5 12 15l5.5-5.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5.5 12h13"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 4.8 4.8"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 4 3.5 8.5 12 13l8.5-4.5z"/><path d="m3.5 12.5 8.5 4.5 8.5-4.5"/><path d="m3.5 16.2 8.5 4.3 8.5-4.3" opacity=".55"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3 7 7M17 17l1.7 1.7M5.3 18.7 7 17M17 7l1.7-1.7"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M3.5 8.2h3.6l1.8-2.6h6.2l1.8 2.6h3.6v11H3.5Z"/><circle cx="12" cy="13.6" r="3.6"/></symbol>
+  <symbol id="i-explore" viewBox="0 0 24 24"><path d="M2.8 19.5 8.6 11l3.2 4.4 2.9-3.9 6.5 8Z"/><path d="M5.4 7.6a9.2 4.2 0 0 1 13.2 0"/><path d="M16 5.2l2.6 2.4-3 1.5"/></symbol>
+  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 14.5V3.5M7.5 8 12 3.5 16.5 8"/><path d="M4.5 14v5.5h15V14"/></symbol>
+  <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 3.5v11M7.5 10l4.5 4.5 4.5-4.5"/><path d="M4.5 14v5.5h15V14"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.6h5V7M6.6 7l.9 12.6h9l.9-12.6"/></symbol>
+  <symbol id="i-ridge" viewBox="0 0 24 24"><path d="M2 18.5 8 9.5l3.6 5 3.2-4.6L22 18.5"/></symbol>
+  <symbol id="i-stand" viewBox="0 0 24 24"><path d="M2.6 20.4 9.8 9.6l3 4.4 2.3-3.1 6.3 9.5Z"/><path d="M9.8 9.6V3.2"/><path d="M9.8 3.4h5.6l-1.6 1.9 1.6 1.9H9.8" fill="currentColor"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4.2 19.8l.9-4.1 10.6-10.6a1.9 1.9 0 0 1 2.7 0l.5.5a1.9 1.9 0 0 1 0 2.7L8.3 18.9Z"/><path d="M13.9 6.9l3.2 3.2"/></symbol>
+  <symbol id="i-plane" viewBox="0 0 24 24"><path d="M12.00 3.48 10.77 5.45 10.77 10.70 3.80 16.27 3.80 18.40 10.77 14.96 10.77 19.55 7.90 21.68 7.90 23.00 12.00 22.01 16.10 23.00 16.10 21.68 13.23 19.55 13.23 14.96 20.20 18.40 20.20 16.27 13.23 10.70 13.23 5.45Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-ship" viewBox="0 0 24 24"><path d="M2.80 13.81 22.35 13.81 19.36 18.41 3.72 18.41ZM6.71 13.81 6.71 9.21 13.84 9.21 14.76 13.81ZM8.32 9.21 8.32 6.45 10.16 6.45 10.16 9.21Z" fill="currentColor" stroke="none"/><path d="M3 20.5c1.5-1 3-1 4.5 0s3 1 4.5 0 3-1 4.5 0 3 1 4.5 0" stroke-width="1.4"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.6" y="8.6" width="11" height="11" rx="2.2"/><path d="M15.4 8.4V6.6a2.2 2.2 0 0 0-2.2-2.2H6.6a2.2 2.2 0 0 0-2.2 2.2v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8"/></symbol>
+</svg>
+
 <!-- Camera feed (AR mode) -->
 <video id="cam" autoplay muted playsinline></video>
 
-<!-- Render canvas: skyline, ridges, peaks, compass -->
-<canvas id="view"></canvas>
+<!-- Render canvas: skyline, ridges, peaks, instruments -->
+<canvas id="view" aria-label="Live view of the terrain"></canvas>
 
 <!-- ===== Start screen ===== -->
-<div id="startPanel" class="panel-screen">
+<div id="startPanel" class="panel-screen start">
+  <!-- The hero is the product: a labelled skyline, near ridges in front of
+       far ones, the sun about to go behind the rock. Invented ridges; the
+       names are common Norwegian mountain names, not particular peaks. -->
+  <svg class="hero" viewBox="0 0 390 214" preserveAspectRatio="xMidYMax meet" aria-hidden="true">
+    <defs>
+      <linearGradient id="hSky" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#121518"/>
+        <stop offset=".55" stop-color="#1c2033"/>
+        <stop offset="1" stop-color="#3a2d43"/>
+      </linearGradient>
+      <radialGradient id="hGlow" cx="64" cy="150" r="190" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#ff8fa3" stop-opacity=".42"/>
+        <stop offset=".45" stop-color="#ff8fa3" stop-opacity=".1"/>
+        <stop offset="1" stop-color="#ff8fa3" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <rect width="390" height="214" fill="url(#hSky)"/>
+    <rect width="390" height="214" fill="url(#hGlow)"/>
+    <g class="h-stars" fill="#f4f1ea">
+      <circle cx="212" cy="22" r=".9" opacity=".7"/><circle cx="268" cy="44" r=".7" opacity=".5"/>
+      <circle cx="331" cy="18" r="1.1" opacity=".8"/><circle cx="362" cy="58" r=".7" opacity=".45"/>
+      <circle cx="176" cy="51" r=".6" opacity=".4"/><circle cx="296" cy="74" r=".8" opacity=".35"/>
+      <circle cx="244" cy="12" r=".6" opacity=".5"/>
+    </g>
+
+    <!-- the sun's track, and where it goes behind the near ridge -->
+    <path class="h-sunpath" d="M20 36 Q40 56 54 74"/>
+    <path class="h-sunpath dashed" d="M54 74 Q66 100 76 160"/>
+    <circle cx="54" cy="74" r="15" fill="#ffd47a" opacity=".16"/>
+    <circle cx="54" cy="74" r="6.5" fill="#ffd47a"/>
+    <text class="h-time" x="41" y="79" text-anchor="end">↓ 21:21</text>
+
+    <!-- far, mid, near: fills first, so nearer rock hides what is behind it,
+         then the lines, each one drawing itself in -->
+    <path class="h-fill far"  d="M0 150 L18 138 L34 142 L52 121 L66 128 L84 105 L98 116 L112 109 L130 126 L150 113 L168 97 L184 110 L200 102 L222 124 L240 114 L258 127 L276 106 L292 118 L310 99 L326 112 L344 98 L360 116 L376 108 L390 119 L390 214 L0 214 Z"/>
+    <path class="h-line far"  d="M0 150 L18 138 L34 142 L52 121 L66 128 L84 105 L98 116 L112 109 L130 126 L150 113 L168 97 L184 110 L200 102 L222 124 L240 114 L258 127 L276 106 L292 118 L310 99 L326 112 L344 98 L360 116 L376 108 L390 119" pathLength="1"/>
+    <path class="h-fill mid"  d="M0 168 L22 151 L40 158 L62 135 L80 147 L98 139 L118 156 L140 141 L158 150 L176 129 L196 145 L214 137 L236 158 L256 146 L276 160 L298 143 L318 152 L338 137 L358 150 L376 144 L390 155 L390 214 L0 214 Z"/>
+    <path class="h-line mid"  d="M0 168 L22 151 L40 158 L62 135 L80 147 L98 139 L118 156 L140 141 L158 150 L176 129 L196 145 L214 137 L236 158 L256 146 L276 160 L298 143 L318 152 L338 137 L358 150 L376 144 L390 155" pathLength="1"/>
+    <path class="h-fill near" d="M0 202 L26 183 L46 189 L70 158 L88 168 L112 108 L126 124 L138 116 L158 151 L178 143 L200 171 L224 161 L246 177 L272 157 L296 169 L322 152 L346 173 L370 163 L390 177 L390 214 L0 214 Z"/>
+    <path class="h-line near" d="M0 202 L26 183 L46 189 L70 158 L88 168 L112 108 L126 124 L138 116 L158 151 L178 143 L200 171 L224 161 L246 177 L272 157 L296 169 L322 152 L346 173 L370 163 L390 177" pathLength="1"/>
+
+    <circle class="h-cross" cx="76.5" cy="161" r="4.2"/>
+
+    <g class="h-label l1">
+      <path d="M112 104 V72"/><path class="tri" d="M112 103.5 l3.6 6.2 h-7.2Z"/>
+      <text class="h-name" x="112" y="57">STORTIND</text>
+      <text class="h-sub" x="112" y="68">1 680 m · 7.8 km</text>
+    </g>
+    <g class="h-label l2">
+      <path d="M310 95 V68"/><path class="tri" d="M310 94.5 l3.4 5.8 h-6.8Z"/>
+      <text class="h-name far" x="310" y="53">BLÅFJELLET</text>
+      <text class="h-sub" x="310" y="64">1 312 m · 21 km</text>
+    </g>
+  </svg>
+
   <div class="start-inner">
     <div class="brand">
-      <svg viewBox="0 0 64 64" width="46" height="46" aria-hidden="true">
-        <path d="M6 46 L20 24 L28 34 L38 16 L58 46 Z" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linejoin="round"/>
-      </svg>
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 18.5 8 9.5l3.6 5 3.2-4.6L22 18.5"/></svg>
       <h1>Skyline<span>AR</span></h1>
     </div>
-    <p class="tagline">Point your phone at the horizon. See the terrain contour drawn over the real mountains, with peak names, heights and distances — computed live from elevation data for wherever you stand.</p>
+    <p class="tagline">A toposcope for your pocket.</p>
+    <p class="lede">Point your phone at the mountains and every peak gets its name, height and distance — worked out from the ground you're standing on.</p>
 
-    <div class="loc-box">
-      <div class="loc-row">
-        <button id="btnUseGPS" class="btn ghost">Use my GPS position</button>
-        <button id="btnExample" class="btn ghost">Try an example</button>
+    <section class="loc-card" aria-labelledby="locHead">
+      <div class="loc-head">
+        <h2 id="locHead">Where are you?</h2>
+        <span id="locStatus" class="loc-status">not set</span>
       </div>
-      <div class="loc-row"><span id="locStatus" class="loc-status">location not set</span></div>
-      <div class="loc-row">
-        <input id="inLat" type="text" inputmode="decimal" placeholder="latitude e.g. 62.5675" />
-        <input id="inLon" type="text" inputmode="decimal" placeholder="longitude e.g. 7.6870" />
+      <div class="loc-actions">
+        <button id="btnUseGPS" class="btn soft"><svg class="ic"><use href="#i-locate"/></svg>Use my position</button>
+        <button id="btnExample" class="btn soft">Try Romsdalen</button>
       </div>
-      <div class="loc-row">
-        <label for="selDist">View distance</label>
-        <select id="selDist">
-          <option value="30000">30 km</option>
-          <option value="50000" selected>50 km</option>
-          <option value="80000">80 km (more data)</option>
-        </select>
+      <div class="loc-fields">
+        <label class="fld"><span>Latitude</span><input id="inLat" type="text" inputmode="decimal" placeholder="62.5675" autocomplete="off" /></label>
+        <label class="fld"><span>Longitude</span><input id="inLon" type="text" inputmode="decimal" placeholder="7.6870" autocomplete="off" /></label>
       </div>
-    </div>
+      <div class="fld">
+        <span>How far to look</span>
+        <div id="selDist" class="seg" role="radiogroup" aria-label="How far to look">
+          <button type="button" role="radio" data-v="30000">30 km</button>
+          <button type="button" role="radio" data-v="50000">50 km</button>
+          <button type="button" role="radio" data-v="80000">80 km</button>
+        </div>
+      </div>
+    </section>
 
     <div class="start-actions">
-      <button id="btnAR" class="btn primary">Start camera view</button>
-      <button id="btnVirtual" class="btn">Virtual panorama</button>
+      <button id="btnAR" class="btn primary"><svg class="ic"><use href="#i-camera"/></svg>Open the camera</button>
+      <button id="btnVirtual" class="btn"><svg class="ic"><use href="#i-explore"/></svg>Explore in 3D</button>
     </div>
-    <p class="fineprint">Camera view needs a phone with GPS + compass, served over HTTPS.
-    Virtual panorama works anywhere — including this desktop.</p>
-    <p class="fineprint credits">Elevation: Terrain Tiles on AWS (Mapzen / SRTM et al.) · Peaks: © OpenStreetMap contributors</p>
+    <p class="fineprint">The camera needs a phone with GPS and a compass, on HTTPS. Exploring in 3D works anywhere, this desktop included.</p>
+    <p class="fineprint credits">Elevation: Terrain Tiles on AWS (Mapzen, SRTM et al.) · Peaks © OpenStreetMap contributors · Magnetic model: WMM2025, NOAA/NGA</p>
   </div>
 </div>
 
-<!-- ===== Loading overlay ===== -->
-<div id="progressPanel" class="panel-screen hidden">
-  <div class="progress-inner">
-    <div class="prog-ridge"><svg viewBox="0 0 200 40" preserveAspectRatio="none"><path id="progRidgePath" d="M0 40 L30 14 L55 28 L85 6 L120 30 L150 12 L200 40" fill="none" stroke="var(--accent)" stroke-width="2"/></svg></div>
-    <div id="progText" class="prog-text">Waking sensors…</div>
-    <div class="prog-bar"><div id="progFill"></div></div>
-    <div id="progSub" class="prog-sub"></div>
+<!-- ===== Loading: the horizon is traced around you, so the ring fills ===== -->
+<div id="progressPanel" class="panel-screen loading hidden">
+  <div class="loader">
+    <div class="ring-wrap">
+      <svg class="topo-ring" viewBox="-128 -128 256 256" aria-hidden="true">
+        <circle class="ring-face" r="104"/>
+        <g id="ringTicks" class="ring-ticks"></g>
+        <circle class="ring-track" r="84"/>
+        <circle id="ringArc" class="ring-arc" r="84" pathLength="1" transform="rotate(-90)"/>
+        <g class="ring-cardinals">
+          <text y="-112" class="n">N</text><text x="117" y="4.5">E</text><text y="121">S</text><text x="-117" y="4.5">W</text>
+        </g>
+      </svg>
+      <div class="loader-center">
+        <div id="progText" class="prog-text">Waking sensors…</div>
+        <div id="progSub" class="prog-sub"></div>
+      </div>
+    </div>
     <button id="btnCancelLoad" class="btn ghost prog-cancel hidden">Cancel</button>
   </div>
 </div>
 
 <!-- ===== Running HUD ===== -->
 <div id="hud" class="hidden">
-  <div id="statusPill" class="pill">—</div>
-  <div class="fab-col">
-    <button id="btnSettings" class="fab" title="Settings" aria-label="Settings">⚙</button>
-    <button id="btnAlign" class="fab hidden" title="Auto-align contour with camera" aria-label="Auto-align">⌖</button>
-    <button id="btnRefresh" class="fab" title="Recompute terrain here" aria-label="Recompute terrain">⟳</button>
-    <button id="btnResetCal" class="fab" title="Reset alignment" aria-label="Reset alignment">◎</button>
-    <button id="btnExit" class="fab" title="Exit" aria-label="Exit">✕</button>
-  </div>
-  <div id="hint" class="hint hidden">Tap ⌖ to auto-align the contour with the real ridge — or drag it by hand · pinch to match zoom</div>
-  <div id="card" class="card hidden"></div>
-
-  <!-- Move controls: walk the viewpoint around, and fly it up -->
-  <div id="moveCtl" class="move-ctl hidden">
-    <button id="btnUp" class="fab" title="Rise" aria-label="Rise">▲</button>
-    <button id="btnDown" class="fab" title="Descend" aria-label="Descend">▼</button>
-    <button id="btnGround" class="fab" title="Back to ground level" aria-label="Ground level">⌂</button>
+  <div id="statusPill" class="readout" role="status">
+    <div class="ro-main"><span id="roHeading" class="ro-hd">—</span><span id="roCard" class="ro-card"></span></div>
+    <div id="roSub" class="ro-sub"></div>
   </div>
 
-  <!-- Plan view: where you are standing -->
-  <div id="mapWrap" class="map-wrap">
-    <canvas id="map"></canvas>
-    <button id="btnMapToggle" class="map-toggle" aria-label="Collapse map">⌄</button>
-    <div id="mapHint" class="map-hint">drag to move your viewpoint</div>
+  <button id="btnExit" class="rb solo" title="Leave" aria-label="Leave"><svg class="ic"><use href="#i-close"/></svg></button>
+
+  <div class="rail tools" role="toolbar" aria-label="Tools">
+    <button id="btnSettings" class="rb" title="Settings" aria-label="Settings"><svg class="ic"><use href="#i-tune"/></svg></button>
+    <button id="btnAddPoi" class="rb" title="Mark a point on the landscape" aria-label="Mark a point"><svg class="ic"><use href="#i-mark"/></svg></button>
+    <button id="btnAlign" class="rb hidden" title="Snap the contour to the real ridge" aria-label="Auto-align"><svg class="ic"><use href="#i-align"/></svg></button>
+    <button id="btnRefresh" class="rb" title="Work out the view from here again" aria-label="Recompute"><svg class="ic"><use href="#i-retrace"/></svg></button>
+  </div>
+
+  <!-- Height: fly the viewpoint up for an overview (3D only) -->
+  <div id="moveCtl" class="rail fly hidden" role="toolbar" aria-label="Viewpoint height">
+    <button id="btnUp" class="rb" title="Rise" aria-label="Rise"><svg class="ic"><use href="#i-rise"/></svg></button>
+    <button id="btnGround" class="rb" title="Back to the ground" aria-label="Back to the ground"><svg class="ic"><use href="#i-ground"/></svg></button>
+    <button id="btnDown" class="rb" title="Descend" aria-label="Descend"><svg class="ic"><use href="#i-descend"/></svg></button>
+  </div>
+
+  <div id="hint" class="hint hidden">Tap ⌖ to snap the contour to the real ridge, or drag it by hand · pinch to match zoom</div>
+  <!-- The peek: what the crosshair is on, at a glance. Tap for the full card. -->
+  <div class="peek-wrap" aria-live="polite">
+    <button id="peek" class="peek hidden" type="button" aria-haspopup="dialog" aria-controls="detailSheet">
+      <svg class="ic pk-kind" aria-hidden="true"><use href="#k-summit"/></svg>
+      <span class="pk-main">
+        <span class="pk-name"></span>
+        <span class="pk-line"></span>
+        <span class="pk-note"></span>
+      </span>
+      <span class="pk-side">
+        <span class="pk-ele"></span>
+        <span class="pk-open" aria-hidden="true"><svg class="ic"><use href="#i-chevron"/></svg></span>
+      </span>
+    </button>
+  </div>
+
+  <!-- Bottom dock: the toposcope (where you stand) and the sun -->
+  <div class="dock">
+    <div id="mapWrap" class="map-wrap">
+      <canvas id="map" aria-label="Toposcope: a plan of where you are standing"></canvas>
+      <button id="btnMapToggle" class="map-toggle" aria-label="Fold the map away"><svg class="ic"><use href="#i-chevron"/></svg></button>
+      <div id="mapHint" class="map-hint">drag to move</div>
+    </div>
+    <div id="sunBar" class="sun-bar hidden">
+      <div class="sun-row">
+        <button id="btnSunNow" class="sun-now" title="Back to now"><svg class="ic"><use href="#i-sun"/></svg><span>now</span></button>
+        <span id="sunTimes" class="sun-times">—</span>
+      </div>
+      <div class="sun-row scrub">
+        <span id="sunClock" class="sun-clock">—</span>
+        <input id="rngTime" type="range" min="0" max="1439" step="5" aria-label="Time of day" />
+      </div>
+    </div>
+  </div>
+
+  <!-- The full card for a summit, a point of yours, or a stretch of skyline -->
+  <div id="detailSheet" class="sheet detail hidden" role="dialog" aria-labelledby="dtName">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <header class="dt-head">
+      <svg class="ic dt-kind" aria-hidden="true"><use href="#k-summit"/></svg>
+      <h2 id="dtName" class="dt-name" tabindex="-1"></h2>
+      <button id="btnDetailClose" class="rb small" type="button" aria-label="Close"><svg class="ic"><use href="#i-close"/></svg></button>
+    </header>
+    <div id="dtBody" class="sheet-body dt-body">
+      <p id="dtSituation" class="dt-situation"></p>
+      <p id="dtAka" class="dt-aka hidden"></p>
+      <div id="dtNote" class="dt-note hidden"><span id="dtNoteHead" class="dt-note-head"></span><p id="dtNoteText"></p></div>
+      <div class="dt-hero">
+        <span id="dtEle" class="dt-ele"></span>
+        <span class="dt-hero-side"><span id="dtRel" class="dt-rel"></span><span id="dtProm" class="dt-prom"></span></span>
+      </div>
+      <figure class="dt-profile">
+        <figcaption class="dt-cap">
+          <span class="dt-los"><i id="dtLosKey" class="los-key" aria-hidden="true"></i><span id="dtLos">Tracing the line of sight…</span></span>
+          <span id="dtEx" class="dt-ex"></span>
+        </figcaption>
+        <canvas id="dtChart" class="dt-chart" role="img" tabindex="0" aria-label="Cross-section of the ground between you and this place"></canvas>
+      </figure>
+      <dl id="dtFacts" class="dt-facts"></dl>
+      <section class="dt-light" aria-labelledby="dtLightTitle">
+        <h3 class="dt-h3"><svg class="ic" aria-hidden="true"><use href="#i-sun"/></svg><span id="dtLightTitle">Sun on the summit</span></h3>
+        <div id="dtStrip" class="strip" aria-hidden="true"></div>
+        <p id="dtLightText" class="dt-lighttext"></p>
+      </section>
+      <div class="dt-where">
+        <span id="dtCoords" class="dt-coords"></span>
+        <button id="btnCopyCoords" class="chip-btn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg>Copy</button>
+      </div>
+      <p id="dtLinks" class="dt-links"></p>
+      <p id="dtSource" class="dt-source"></p>
+    </div>
+    <div class="dt-actions">
+      <button id="btnDtPrimary" class="btn soft" type="button"><svg class="ic" aria-hidden="true"><use href="#i-mark"/></svg><span>Mark it</span></button>
+      <button id="btnDtGo" class="btn soft" type="button"><svg class="ic" aria-hidden="true"><use href="#i-stand"/></svg><span>Stand on top</span></button>
+      <button id="btnDtShare" class="btn soft icon-only" type="button" aria-label="Share" title="Share"><svg class="ic" aria-hidden="true"><use href="#i-export"/></svg></button>
+    </div>
+  </div>
+
+  <!-- Point of interest editor -->
+  <div id="poiSheet" class="sheet hidden" role="dialog" aria-labelledby="poiSheetTitle">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <div class="sheet-head">
+      <h2 id="poiSheetTitle">New point</h2>
+      <button id="btnPoiClose" class="rb small" aria-label="Close"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+    <div id="poiWhere" class="poi-where">—</div>
+    <label class="fld"><span>Name</span><input id="poiTitle" type="text" maxlength="120" placeholder="Storhornet, the good campsite, river crossing…" /></label>
+    <label class="fld"><span>Notes</span><textarea id="poiNote" rows="3" maxlength="2000" placeholder="Anything worth remembering about this spot"></textarea></label>
+    <div class="fld"><span>Kind</span><div id="poiKinds" class="poi-kinds"></div></div>
+    <div class="poi-actions">
+      <button id="btnPoiDelete" class="btn ghost danger"><svg class="ic"><use href="#i-trash"/></svg>Delete</button>
+      <button id="btnPoiSave" class="btn primary">Save point</button>
+    </div>
   </div>
 </div>
 
-<!-- ===== Settings panel ===== -->
-<div id="settingsPanel" class="sheet hidden">
+<!-- ===== Settings ===== -->
+<!-- ===== Developer map (Settings → Developer): put the viewpoint anywhere ===== -->
+<div id="devMap" class="devmap hidden" role="dialog" aria-modal="true" aria-label="Developer map">
+  <div id="devMapGl" class="dm-gl" aria-label="Map. Drag to move, pinch or scroll to zoom, tap to place a marker."></div>
+  <canvas id="devMapCanvas" aria-label="Terrain map. Drag to move, pinch or scroll to zoom, tap to place a marker."></canvas>
+  <form id="dmSearch" class="dm-search" role="search" autocomplete="off">
+    <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+    <input id="dmQuery" type="search" enterkeyhint="search" spellcheck="false" autocapitalize="words"
+           placeholder="Search places or coordinates" aria-label="Search for a place, peak or coordinates"
+           role="combobox" aria-autocomplete="list" aria-controls="dmResults" aria-expanded="false" />
+  </form>
+  <ul id="dmResults" class="dm-results hidden" role="listbox" aria-label="Places found"></ul>
+  <button id="btnDmClose" class="rb solo" type="button" aria-label="Close the map"><svg class="ic"><use href="#i-close"/></svg></button>
+  <div class="rail dm-rail" role="toolbar" aria-label="Map controls">
+    <button id="btnDmIn" class="rb" type="button" title="Zoom in" aria-label="Zoom in"><svg class="ic"><use href="#i-plus"/></svg></button>
+    <button id="btnDmOut" class="rb" type="button" title="Zoom out" aria-label="Zoom out"><svg class="ic"><use href="#i-minus"/></svg></button>
+    <button id="btnDmHome" class="rb" type="button" title="Back to the viewpoint" aria-label="Back to the viewpoint"><svg class="ic"><use href="#i-locate"/></svg></button>
+    <button id="btnDmBase" class="rb hidden" type="button" title="Base map" aria-label="Choose the base map" aria-haspopup="true" aria-expanded="false" aria-controls="dmBases"><svg class="ic"><use href="#i-layers"/></svg></button>
+  </div>
+  <div id="dmBases" class="dm-bases hidden" role="menu" aria-label="Base map">
+    <button class="dm-base" type="button" role="menuitemradio" data-base="map" aria-checked="true">
+      <span class="dm-base-name">Map</span><span class="dm-base-note">OpenStreetMap, worldwide</span>
+    </button>
+    <button class="dm-base" type="button" role="menuitemradio" data-base="topo" aria-checked="false">
+      <span class="dm-base-name">Norway topo</span><span class="dm-base-note">Kartverket: paths, contours, every name</span>
+    </button>
+  </div>
+  <div class="dm-card" role="status">
+    <p id="dmPlace" class="dm-place">Tap the map to place a marker.</p>
+    <p id="dmCoords" class="dm-coords"></p>
+    <div class="dm-actions">
+      <button id="btnDmGps" class="btn ghost hidden" type="button">Back to GPS</button>
+      <button id="btnDmGo" class="btn primary" type="button" disabled><svg class="ic"><use href="#i-stand"/></svg><span>View from here</span></button>
+    </div>
+  </div>
+</div>
+
+<div id="settingsPanel" class="sheet settings hidden" role="dialog" aria-labelledby="setHead">
+  <div class="sheet-grip" aria-hidden="true"></div>
   <div class="sheet-head">
-    <h2>Settings</h2>
-    <button id="btnCloseSettings" class="fab small">✕</button>
+    <h2 id="setHead">Settings</h2>
+    <button id="btnCloseSettings" class="rb small" aria-label="Close"><svg class="ic"><use href="#i-close"/></svg></button>
   </div>
-  <label class="row">
-    <span>Camera field of view <em id="fovVal"></em></span>
-    <input id="rngFov" type="range" min="30" max="95" step="1" />
-  </label>
-  <label class="row check"><input id="chkLabels" type="checkbox" checked /> <span>Peak labels</span></label>
-  <label class="row check"><input id="chkRidges" type="checkbox" checked /> <span>Inner ridge lines</span></label>
-  <label class="row check"><input id="chkInstruments" type="checkbox" checked /> <span>Compass ribbon &amp; pitch ladder</span></label>
-  <label class="row check"><input id="chkMap" type="checkbox" checked /> <span>Plan view map</span></label>
-  <label class="row">
-    <span>Viewpoint height <em id="eyeVal"></em></span>
-    <input id="rngEye" type="range" min="0" max="3000" step="25" />
-  </label>
-  <label class="row check"><input id="chkUnnamed" type="checkbox" /> <span>Include unnamed peaks</span></label>
-  <label class="row">
-    <span>View distance</span>
-    <select id="selDist2">
-      <option value="30000">30 km</option>
-      <option value="50000">50 km</option>
-      <option value="80000">80 km</option>
-    </select>
-  </label>
-  <div class="row">
-    <span>Offline terrain cache <em id="cacheInfo">—</em></span>
-    <button id="btnClearCache" class="btn ghost">Clear</button>
+  <div class="sheet-body">
+    <section class="group">
+      <h3>On screen</h3>
+      <label class="row sw"><span>Peak names</span><input id="chkLabels" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Ridges in front of the skyline</span><input id="chkRidges" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Compass and pitch scale</span><input id="chkInstruments" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Toposcope map</span><input id="chkMap" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Sun path and real sunset</span><input id="chkSun" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Unnamed peaks too</span><input id="chkUnnamed" type="checkbox" role="switch" /></label>
+    </section>
+
+    <section class="group">
+      <h3>Camera and compass</h3>
+      <label class="row stack"><span class="row-top"><span>Field of view</span><em id="fovVal"></em></span><input id="rngFov" type="range" min="30" max="95" step="1" /></label>
+      <label class="row sw"><span>True north <em id="declVal"></em></span><input id="chkTrueNorth" type="checkbox" role="switch" checked /></label>
+      <div class="row"><span>Alignment <em id="calVal">0°</em></span><button id="btnResetCal" class="chip-btn" title="Reset alignment">Reset</button></div>
+      <p class="group-note">Double-tap the view also resets the alignment.</p>
+    </section>
+
+    <section class="group">
+      <h3>Exploring</h3>
+      <div class="row stack">
+        <span class="row-top"><span>How far to look</span></span>
+        <div id="selDist2" class="seg" role="radiogroup" aria-label="How far to look">
+          <button type="button" role="radio" data-v="30000">30 km</button>
+          <button type="button" role="radio" data-v="50000">50 km</button>
+          <button type="button" role="radio" data-v="80000">80 km</button>
+        </div>
+      </div>
+      <label class="row stack"><span class="row-top"><span>Viewpoint height</span><em id="eyeVal"></em></span><input id="rngEye" type="range" min="0" max="3000" step="25" /></label>
+    </section>
+
+    <section class="group">
+      <h3>Your points <em id="poiCount"></em></h3>
+      <label class="row sw"><span>Show them</span><input id="chkPois" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Even when terrain hides them</span><input id="chkPoiHidden" type="checkbox" role="switch" /></label>
+      <div class="row">
+        <span>Back up or share</span>
+        <span class="poi-io">
+          <button id="btnPoiExport" class="chip-btn"><svg class="ic"><use href="#i-export"/></svg>Export</button>
+          <button id="btnPoiImport" class="chip-btn"><svg class="ic"><use href="#i-import"/></svg>Import</button>
+          <input id="poiFile" type="file" accept="application/json,.json" hidden />
+        </span>
+      </div>
+      <p class="group-note">Points live in this browser only. Export them to keep them safe.</p>
+    </section>
+
+    <section class="group">
+      <h3>Live traffic <em id="trafficCount"></em></h3>
+      <label class="row sw"><span>Aircraft</span><input id="chkAircraft" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Ships</span><input id="chkVessels" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Trails behind them</span><input id="chkTrails" type="checkbox" role="switch" checked /></label>
+      <div class="row stack">
+        <label class="row-top" for="inRelay"><span>Your relay</span></label>
+        <div class="relay-row">
+          <input id="inRelay" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="skyline-traffic.you.workers.dev" />
+          <button id="btnRelayTest" class="chip-btn" type="button">Test</button>
+        </div>
+      </div>
+      <p id="trafficStatus" class="group-note traffic-status" role="status"></p>
+      <p class="group-note">Aircraft and ship positions come from open feeds that a web page is not allowed to read directly, so the app asks a small relay of your own. It is free and takes about five minutes to set up — see “Live aircraft and ships” in the README.</p>
+    </section>
+
+    <section class="group">
+      <h3>Offline</h3>
+      <div class="row"><span>Saved terrain <em id="cacheInfo">—</em></span><button id="btnClearCache" class="chip-btn">Clear</button></div>
+    </section>
+
+    <section class="group">
+      <h3>Developer</h3>
+      <label class="row sw"><span>Developer map</span><input id="chkDevMap" type="checkbox" role="switch" /></label>
+      <p class="group-note">Tap the compass map to open a big map of anywhere. Drag to move around, pinch, scroll or use the buttons to zoom, and tap to place a marker to view from. In camera view the marker stands in for your GPS position until you choose Back to GPS.</p>
+    </section>
   </div>
-  <div class="row calinfo">Alignment offset: <span id="calVal">0°</span> · double-tap the view to reset</div>
 </div>
 
-<div id="toasts"></div>
+<div id="toasts" aria-live="polite"></div>
 
 <script type="module" src="js/main.js"></script>
 </body>

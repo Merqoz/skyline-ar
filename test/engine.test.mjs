@@ -8,7 +8,7 @@ globalThis.screen = { orientation: { angle: 0 } };
 globalThis.document = { createElement: () => ({ getContext: () => ({}) }) };
 
 const geo = await import('../js/geo.js');
-const { computeHorizon, apparentAngle, horizonAngleAt, sampleHorizon, planTiles, depthAt } = await import('../js/horizon.js');
+const { computeHorizon, apparentAngle, horizonAngleAt, sampleHorizon, planTiles, depthAt, pickPoint } = await import('../js/horizon.js');
 const { OrientationTracker, VirtualOrientation } = await import('../js/sensors.js');
 const { detectSkyline, skylineColumns, solveAlignment } = await import('../js/align.js');
 
@@ -319,9 +319,24 @@ console.log('horizon.js — hidden terrain is never recorded (the occlusion rule
   ok(infront.ridges.every(r => r.pts.every(p => p.angle < infront.skyline[Math.round(p.az / infront.azStep) % infront.n] + 1e-6)),
     'no contour ever rises above the skyline');
 
-  // depthAt answers "how far is the terrain I am pointing at".
-  near(depthAt(infront, 0, 5) / 1000, 20, 1.5, 'depth at 5° up due north ≈ far mountain');
+  // depthAt answers "how far is the terrain I am pointing at". At 5° the ray
+  // meets the far cone's flank, which is nearer than its summit — so check
+  // the answer against the cone's own geometry rather than a round number.
+  const d5 = depthAt(infront, 0, 5);
+  const coneHeight = (d) => 2200 * (1 - Math.abs(20000 - d) / 6000);
+  near(apparentAngle(coneHeight(d5), infront.obsElev, d5), 5, 0.2,
+    `depthAt(5°) lands on ground that really is at 5° (${(d5 / 1000).toFixed(1)} km out)`);
+  ok(d5 < 20000, 'and nearer than the summit, as a point on the flank must be');
   ok(depthAt(infront, 0, 30) === 0, 'above the skyline is sky, not terrain');
+
+  // pickPoint turns that into a place on the map — the basis of dropping a
+  // note by aiming at the mountain.
+  const hit = pickPoint(infront, 0, 5);
+  near(hit.dist, d5, 1, 'pickPoint reports the same distance');
+  near(hit.elev, coneHeight(d5), 25, 'and a height matching the real terrain there');
+  near(geo.bearing(infront.lat, infront.lon, hit.lat, hit.lon), 0, 0.5, 'due north of the observer');
+  near(geo.haversine(infront.lat, infront.lon, hit.lat, hit.lon), d5, 30, 'at the picked distance');
+  ok(pickPoint(infront, 0, 30) === null, 'and aiming at sky picks nothing');
 }
 
 console.log('horizon.js — raising the viewpoint reveals more (flying up)');
@@ -350,6 +365,33 @@ console.log('horizon.js — raising the viewpoint reveals more (flying up)');
   };
   ok(!seesFar(ground), 'standing: terrain past 15 km due north is hidden');
   ok(seesFar(aloft), 'aloft: that same terrain becomes visible');
+}
+
+console.log('horizon.js — coarse options for side questions (a summit\u2019s own horizon)');
+{
+  const { COARSE_BANDS, ZOOM_BANDS, zoomForDistance } = await import('../js/config.js');
+  const OBS = { lat: 63.0, lon: 10.0 };
+  const CTR = geo.destPoint(OBS.lat, OBS.lon, 10000, 0);
+  const zooms = new Set();
+  const store = {
+    trySample: (lat, lon, z) => {
+      zooms.add(z);
+      const r = geo.haversine(lat, lon, CTR.lat, CTR.lon);
+      return r < 3000 ? 1000 * (1 - r / 3000) : 0;
+    },
+    ensure: async () => {},
+  };
+  const h = await computeHorizon(store, OBS.lat, OBS.lon, 50000, { azStep: 1, bands: COARSE_BANDS, fast: true });
+  ok(h.n === 360 && h.azStep === 1, 'one ray per degree when asked');
+  near(h.skyline[0], apparentAngle(1000, 2, 10000), 0.35, 'and the summit still stands at its angle');
+  ok([...zooms].every(z => z >= 9 && z <= 11), `sampled only at the coarse zooms (${[...zooms].sort().join(', ')})`);
+  ok(zoomForDistance(5000) === 12 && zoomForDistance(5000, COARSE_BANDS) === 10, 'zoom bands are chosen per call');
+  ok(zoomForDistance(1e9, ZOOM_BANDS) === 10, 'the last band reaches to any distance');
+
+  const fine = planTiles(62.5, 7.9, 60000);
+  const coarse = planTiles(62.5, 7.9, 60000, COARSE_BANDS);
+  ok(coarse.length * 3 < fine.length, `the coarse plan is a fraction of the full one (${coarse.length} vs ${fine.length} tiles)`);
+  ok(coarse.every(t => t.z >= 9 && t.z <= 11), 'and uses only coarse tiles');
 }
 
 console.log(`\nALL ${pass} CHECKS PASSED`);

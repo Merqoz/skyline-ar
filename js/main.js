@@ -7,16 +7,30 @@
 //   virtual — synthetic panorama, drag/pinch drives the view
 // ---------------------------------------------------------------------------
 
-import { EYE_HEIGHT_M, TILE_CACHE_NAME, settings, saveSettings } from './config.js';
-import { DEG, clamp, destPoint, fmtElev, haversine, wrap360 } from './geo.js';
+import { EYE_HEIGHT_M, FALLBACK_TILE_HOST, TILE_CACHE_NAME, settings, saveSettings, zoomForDistance } from './config.js';
+import { DEG, RAD, bearing, cardinal, clamp, destPoint, fmtDist, fmtElev, haversine, wrap360 } from './geo.js';
 import { TileStore } from './elevation.js';
-import { computeHorizon, planTiles } from './horizon.js';
+import { computeHorizon, horizonAngleAt, planTiles, pickPoint } from './horizon.js';
 import { fetchPeaks, annotatePeaks } from './peaks.js';
 import { OrientationTracker, VirtualOrientation, LocationTracker } from './sensors.js';
 import { Camera } from './camera.js';
 import { Renderer, projectSkylinePoints } from './renderer.js';
 import { captureFrame, detectSkyline, skylineColumns, solveAlignment } from './align.js';
+import { declination, modelValidity } from './geomagnetic.js';
+import { sunPosition, sunPath, sunlitIntervals, terrainSunEvents, startOfLocalDay } from './sun.js';
+import { PoiStore, annotatePois } from './poi.js';
+import { sampleProfile } from './profile.js';
+import { TrafficFeed, placeTraffic } from './traffic.js';
+import {
+  peakSubject, poiSubject, ridgeSubject, situation, peekLine, relativeHeight, facts,
+  sightCaption, fmtCoords, fmtHeight, otherNames, osmUrl, wikipediaUrl, shareLink, shareText, prominenceLine,
+  lightAt, lightSummary, clockMinutes,
+  trafficSubject, trafficDetail, trafficLinks, trafficSource, compassWords, fmtKm,
+} from './details.js';
 import { Minimap } from './minimap.js';
+import { DevMap } from './devmap.js';
+import { GlDevMap, hasWebGL, loadMapLibre } from './devmap-gl.js';
+import { PlaceSearch, searchTrouble } from './places.js';
 import { UI } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -25,7 +39,23 @@ const ui = new UI();
 const canvas = $('view');
 const renderer = new Renderer(canvas);
 const minimap = new Minimap($('map'));
+// The developer map draws from the same elevation mirror the skyline chose.
+const terrainMap = new DevMap($('devMapCanvas'), {
+  tileUrl: (z, x, y) => (store.host ?? FALLBACK_TILE_HOST)(z, x, y),
+});
+let devMap = terrainMap;     // becomes the detailed map on first opening, where it can run
+const pois = new PoiStore();
 const store = new TileStore();
+
+// Live aircraft and ships, through the user's own relay (traffic.js).
+const traffic = new TrafficFeed();
+traffic.onChange = () => { showTrafficStatus(); invalidate(); };
+const TRAFFIC_FRAME_MS = 250;     // moving targets redraw at 4 fps when nothing else does
+
+/** Terrain height for placing a ship on a lake or a plane on its airfield. */
+const groundAt = (lat, lon, dist) => store.trySample(lat, lon, zoomForDistance(dist));
+/** Where a target has been since the view opened: the line drawn behind it. */
+const trailOf = (id) => traffic.trailOf(id);
 const camera = new Camera($('cam'));
 const location = new LocationTracker();
 
@@ -39,8 +69,7 @@ const app = {
   pos: null,             // { lat, lon }
   gpsAccuracy: null,
   raf: 0,
-  lastCardKey: null,
-  cardArmedAt: 0,
+  cardArmedAt: 0,         // no peeks until the view has settled after start
   lastResult: null,
   hintShown: false,
   starting: false,
@@ -50,12 +79,42 @@ const app = {
   peakCentre: null,      // where the peak list was fetched from
   busy: false,           // a recompute is running
   moveKeys: new Set(),
+  sunTime: null,         // null = follow the clock; otherwise a chosen moment
+  sunTimer: 0,
+  placing: false,
+  peek: null,            // subject under the crosshair (details.js)
+  peekTimer: 0,
+  detail: null,          // subject of the open card
+  detailAbort: null,
+  lightCache: new Map(), // subject + day → sunlight worked out from there
+  pendingLook: null,     // face this bearing when the next 3D view opens
+  trafficAt: 0,          // when moving traffic was last redrawn
+  peekAt: 0,             // when the peek's figures were last refreshed
+  swingRaf: 0,
+  devPos: false,         // camera view standing at a map marker instead of the GPS fix
+  gpsFix: null,          // the last GPS position heard, for "Back to GPS"
 };
+
+// ?debug exposes the internals to the console (and to automated tours).
+if (new URLSearchParams(window.location.search).has('debug')) {
+  window.__skylinear = { app, renderer, ui, settings, traffic };
+  Object.defineProperty(window.__skylinear, 'devMap', { get: () => devMap });   // whichever map is in use
+}
 
 // Render-on-change: the loop only redraws when the view moved or something
 // below called invalidate(). Cuts battery drain massively on a still phone.
 let needsRedraw = true;
 const invalidate = () => { needsRedraw = true; };
+
+// Canvas text only picks up a web font once it has loaded; ask for the faces
+// the renderer uses up front and redraw the moment they arrive.
+if (document.fonts?.load) {
+  Promise.all([
+    document.fonts.load('700 13px Archivo'),
+    document.fonts.load('600 12px Archivo'),
+    document.fonts.load('500 11px "Martian Mono"'),
+  ]).then(() => invalidate()).catch(() => {});
+}
 
 // ===========================================================================
 // Start screen wiring
@@ -82,8 +141,7 @@ $('btnUseGPS').onclick = async () => {
 $('btnExample').onclick = () => {
   $('inLat').value = '62.56750';
   $('inLon').value = '7.68700';
-  ui.setLocStatus('example: Åndalsnes, Romsdalen', true);
-  ui.toast('Example position set — try "Virtual panorama".', { ttl: 4000 });
+  ui.setLocStatus('Åndalsnes, Romsdalen', true);
 };
 
 $('btnAR').onclick = () => startSession('ar');
@@ -97,9 +155,23 @@ $('btnResetCal').onclick = () => resetAlignment();
 $('btnRefresh').onclick = () => { if (app.pos) loadTerrain(app.pos.lat, app.pos.lon); };
 
 ui.onCancelLoad = () => cancelLoading();
+ui.onTrueNorthChanged = () => { applyDeclination(); invalidate(); };
+ui.onSunToggled = () => updateSun({ full: true });
+ui.onSunNow = () => { app.sunTime = null; updateSun(); };
+ui.onTimeScrubbed = (minutes) => {
+  const d = startOfLocalDay(sunMoment());
+  d.setMinutes(minutes);
+  app.sunTime = d;
+  updateSun();
+};
 ui.onMapToggled = () => syncMapChrome();
 ui.onEyeChanged = () => queueRecompute({ why: 'eye' }, 160);
-ui.onViewDistChanged = () => { if (app.running && app.pos) loadTerrain(app.pos.lat, app.pos.lon); };
+ui.onViewDistChanged = () => {
+  if (app.running && app.pos) {
+    traffic.setArea(app.pos.lat, app.pos.lon, settings.maxDist / 1000);
+    loadTerrain(app.pos.lat, app.pos.lon);
+  }
+};
 ui.onSettingsChanged = (what) => {
   ui.syncFov();
   invalidate();
@@ -113,6 +185,9 @@ function initFromUrlAndSettings() {
   if (lat != null) $('inLat').value = lat;
   if (lon != null) $('inLon').value = lon;
   if (lat != null && lon != null) ui.setLocStatus('saved position', true);
+  // A shared link faces whatever the sender was looking at.
+  const look = Number(q.get('look'));
+  if (q.has('look') && Number.isFinite(look)) app.pendingLook = wrap360(look);
   if (q.get('virtual') === '1' && lat != null && lon != null) {
     startSession('virtual');
   }
@@ -203,12 +278,20 @@ async function startSession(mode) {
     startGestures();
     startMapGestures();
     syncMapChrome();
+    startSunClock();
+    updateSun({ full: true });
+    refreshPois().catch(() => {});
+    traffic.setArea(pos.lat, pos.lon, settings.maxDist / 1000);
+    traffic.start();
 
     if (mode === 'ar') {
       location.watch(onPositionUpdate);
       keepAwake();
       setTimeout(checkSensorReality, 1600);
-      if (!app.hintShown) { ui.hint(true); app.hintShown = true; setTimeout(() => ui.hint(false), 9000); }
+      if (!app.hintShown) {
+        $('hint').textContent = 'Line the contour up with the real ridge — drag it, or tap the snap button · pinch to match zoom';
+        ui.hint(true); app.hintShown = true; setTimeout(() => ui.hint(false), 9000);
+      }
     }
   } catch (e) {
     console.error(e);
@@ -231,6 +314,10 @@ function abandonStart() {
 
 function stopSession() {
   app.running = false;
+  closeDevMap();
+  app.devPos = false;
+  traffic.stop();
+  renderer.traffic = [];
   app.epoch++;
   app.abort?.abort(new Error('session ended'));
   app.abort = null;
@@ -244,7 +331,18 @@ function stopSession() {
   app.rawPeaks = null;
   renderer.setHorizon(null);
   renderer.setPeaks([]);
+  renderer.setSun(null);
+  renderer.setPois([]);
+  renderer.selectedPoiId = null;
+  setPlacing(false);
+  ui.closePoiEditor();
+  clearInterval(app.sunTimer);
+  app.sun = null;
+  app.sunTime = null;
+  ui.setSunState({ visible: false });
   app.lastResult = null;
+  ui.closeDetail();
+  clearPeek();
   ui.toggleSettings(false);
   ui.setCancelVisible(false);
   syncMapChrome();
@@ -343,8 +441,13 @@ async function loadTerrain(lat, lon) {
 
     app.horizon = horizon;
     app.pos = { lat, lon };
+    ui.closeDetail();
+    clearPeek();
     renderer.setHorizon(horizon);
     renderer.setPeaks([]);
+    applyDeclination();
+    updateSun({ full: true });
+    refreshPois(myEpoch).catch(() => {});
     invalidate();
 
     const failedNow = store.failedCount - failedBefore;
@@ -354,12 +457,20 @@ async function loadTerrain(lat, lon) {
         { error: true, ttl: 8000 });
     }
 
-    // Face the most dramatic direction first in virtual mode.
+    // Face the most dramatic direction first in virtual mode — or, after
+    // "stand on top" or a shared link, the direction asked for.
     if (app.tracker instanceof VirtualOrientation) {
-      let best = 0;
-      for (let i = 0; i < horizon.n; i++) if (horizon.skyline[i] > horizon.skyline[best]) best = i;
-      app.tracker.heading = best * horizon.azStep;
-      app.tracker.pitch = clamp(horizon.skyline[best] * 0.5, 0, 12);
+      if (app.pendingLook != null) {
+        const az = app.pendingLook;
+        app.pendingLook = null;
+        app.tracker.heading = az;
+        app.tracker.pitch = clamp(horizonAngleAt(horizon, az) * 0.6, -6, 12);
+      } else {
+        let best = 0;
+        for (let i = 0; i < horizon.n; i++) if (horizon.skyline[i] > horizon.skyline[best]) best = i;
+        app.tracker.heading = best * horizon.azStep;
+        app.tracker.pitch = clamp(horizon.skyline[best] * 0.5, 0, 12);
+      }
     }
 
     ui.setCancelVisible(false);
@@ -404,7 +515,9 @@ async function reAnnotatePeaks(epoch = app.epoch) {
 
 function onPositionUpdate(p) {
   app.gpsAccuracy = p.coords.accuracy;
-  if (!app.pos) return;
+  app.gpsFix = { lat: p.coords.latitude, lon: p.coords.longitude };
+  // Standing at a developer-map marker: GPS must not pull the view back.
+  if (!app.pos || app.devPos) return;
   const moved = 111320 * Math.hypot(
     p.coords.latitude - app.pos.lat,
     (p.coords.longitude - app.pos.lon) * Math.cos(app.pos.lat * DEG));
@@ -417,6 +530,228 @@ function onPositionUpdate(p) {
     });
     setTimeout(() => { app._movePrompt = false; }, 11000);
   }
+}
+
+// ===========================================================================
+// Points of interest
+// ===========================================================================
+
+/** Re-test every saved point against the view from where we now stand. */
+async function refreshPois(epoch = app.epoch) {
+  ui.setPoiCount(pois.size);
+  if (!app.horizon || !settings.showPois) { renderer.setPois([]); invalidate(); return; }
+  const list = await annotatePois(pois.list(), store, app.horizon,
+    { showHidden: settings.showHiddenPois });
+  if (epoch !== app.epoch || !app.running) return;
+  renderer.setPois(list);
+  invalidate();
+}
+
+/** Arm or disarm the crosshair for dropping a new point. */
+function setPlacing(on) {
+  app.placing = on;
+  renderer.placing = on;
+  if (on) { ui.closeDetail(); clearPeek(); }
+  $('btnAddPoi').classList.toggle('armed', on);
+  ui.hint(on);
+  if (on) {
+    $('hint').textContent = app.mode === 'ar'
+      ? 'Aim at the spot on the mountain and tap to mark it'
+      : 'Tap the spot you want to mark — on the view or on the map';
+  }
+  invalidate();
+}
+
+/** Turn a point on screen into a place on the ground, and open the editor. */
+function placeFromScreen(x, y) {
+  if (!app.horizon || !app.lastResult) return false;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const focal = focalPx();
+  const basis = app.tracker.getBasis();
+
+  // Screen point → a direction in the world, through the same pinhole model
+  // everything else is drawn with.
+  const cx = (x - w / 2) / focal, cy = -(y - h / 2) / focal;
+  const d = {
+    x: basis.f.x + cx * basis.r.x + cy * basis.u.x,
+    y: basis.f.y + cx * basis.r.y + cy * basis.u.y,
+    z: basis.f.z + cx * basis.r.z + cy * basis.u.z,
+  };
+  const len = Math.hypot(d.x, d.y, d.z) || 1;
+  const az = wrap360(Math.atan2(d.x / len, d.y / len) * RAD);
+  const el = Math.asin(clamp(d.z / len, -1, 1)) * RAD;
+
+  const hit = pickPoint(app.horizon, az, el);
+  if (!hit) {
+    ui.toast('That is sky — aim at the ground or a ridge.', { ttl: 3000 });
+    return false;
+  }
+  openPoiDraft(hit);
+  return true;
+}
+
+function openPoiDraft(hit, { title = '', kind = 'note' } = {}) {
+  setPlacing(false);
+  clearPeek();
+  ui.openPoiEditor({
+    lat: hit.lat, lon: hit.lon, elev: hit.elev, kind, title,
+    where: `${fmtElev(hit.elev)} · ${fmtDist(hit.dist)} away · ${cardinal(hit.az)} ${Math.round(hit.az)}° · ${hit.lat.toFixed(5)}, ${hit.lon.toFixed(5)}`,
+  });
+}
+
+function openPoiForEdit(p) {
+  clearPeek();
+  ui.openPoiEditor({
+    id: p.id, lat: p.lat, lon: p.lon, elev: p.elev,
+    title: p.title, note: p.note, kind: p.kind,
+    where: `${p.elev != null ? fmtElev(p.elev) : '—'} · ${fmtDist(p.dist ?? 0)} away · ${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`,
+  }, { existing: true });
+}
+
+ui.onPoiSave = async (draft) => {
+  const title = draft.title || 'Untitled';
+  if (draft.id) pois.update(draft.id, { ...draft, title });
+  else pois.add({ ...draft, title });
+  if (pois.lastError) ui.toast(pois.lastError, { error: true, ttl: 7000 });
+  ui.closePoiEditor();
+  await refreshPois();
+  ui.toast(draft.id ? 'Point updated' : `Marked “${title}”`, { ttl: 2500 });
+};
+
+ui.onPoiDelete = async (id) => {
+  const p = pois.get(id);
+  pois.remove(id);
+  ui.closePoiEditor();
+  renderer.selectedPoiId = null;
+  await refreshPois();
+  ui.toast(`Deleted “${p?.title ?? 'point'}”`, {
+    actionLabel: 'Undo',
+    action: async () => { if (p) { pois.add(p); await refreshPois(); } },
+    ttl: 7000,
+  });
+};
+
+ui.onPoisToggled = () => refreshPois();
+
+ui.onPoiExport = () => {
+  if (!pois.size) { ui.toast('Nothing to export yet.', { ttl: 2500 }); return; }
+  const blob = new Blob([pois.exportJson()], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `skylinear-points-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  ui.toast(`Exported ${pois.size} point${pois.size === 1 ? '' : 's'}.`, { ttl: 3000 });
+};
+
+ui.onPoiImport = async (file) => {
+  try {
+    const res = pois.importJson(await file.text());
+    if (!res.ok) { ui.toast(res.error, { error: true, ttl: 5000 }); return; }
+    await refreshPois();
+    ui.toast(`Imported ${res.added} point${res.added === 1 ? '' : 's'}` +
+      (res.skipped ? `, skipped ${res.skipped} already here` : ''), { ttl: 4000 });
+  } catch (_) {
+    ui.toast('Could not read that file.', { error: true, ttl: 4000 });
+  }
+};
+
+$('btnAddPoi').onclick = () => {
+  if (!app.horizon) { ui.toast('Wait for the terrain to load first.', { ttl: 2500 }); return; }
+  if (app.placing) { setPlacing(false); return; }
+  setPlacing(true);
+};
+
+// ===========================================================================
+// The sun
+// ===========================================================================
+
+/** The moment the sun layer is showing: the real clock, or a scrubbed time. */
+function sunMoment() {
+  return app.sunTime ?? new Date();
+}
+
+/**
+ * Recompute the sun layer. The track and the terrain crossings only change
+ * when the day or the viewpoint does; the disc moves with the clock, so the
+ * two are refreshed on different schedules.
+ */
+function updateSun({ full = false } = {}) {
+  if (!app.pos) {
+    renderer.setSun(null);
+    renderer.skySun = null;
+    ui.setSunState({ visible: false });
+    return;
+  }
+  const when = sunMoment();
+  const { lat, lon } = app.pos;
+  // The sky takes its colour from the sun whether or not the sun's track is
+  // being drawn — switching the layer off should not turn dusk into noon.
+  renderer.skySun = sunPosition(when, lat, lon);
+  if (!settings.showSun) {
+    renderer.setSun(null);
+    ui.setSunState({ visible: false });
+    invalidate();
+    return;
+  }
+
+  if (full || !app.sun || !sameDay(app.sun.day, when)) {
+    const path = sunPath(when, lat, lon, app.horizon, 10);
+    const events = terrainSunEvents(when, lat, lon, app.horizon);
+    app.sun = { day: startOfLocalDay(when), path, events };
+  }
+  app.sun.position = sunPosition(when, lat, lon);
+  renderer.setSun(app.sun);
+
+  ui.setSunState({
+    visible: true,
+    minutes: when.getHours() * 60 + when.getMinutes(),
+    following: app.sunTime === null,
+    events: app.sun.events,
+  });
+  invalidate();
+}
+
+const sameDay = (a, b) => a && b && startOfLocalDay(a).getTime() === startOfLocalDay(b).getTime();
+
+/** Keep the disc honest while the clock runs. */
+function startSunClock() {
+  clearInterval(app.sunTimer);
+  app.sunTimer = setInterval(() => {
+    if (app.running && app.sunTime === null) updateSun();
+  }, 30000);
+}
+
+/**
+ * Set the compass correction for wherever we now are.
+ *
+ * Phone compasses report magnetic north. The terrain is computed in true
+ * bearings, so without this the whole contour sits rotated by the local
+ * declination — about 4° in Åndalsnes, 11° in Tromsø.
+ */
+function applyDeclination() {
+  if (!(app.tracker instanceof OrientationTracker)) return;
+  if (!settings.trueNorth || !app.pos) {
+    app.tracker.declination = 0;
+    ui.setDeclination(null);
+    return;
+  }
+  const { valid } = modelValidity(new Date());
+  if (!valid) {
+    // Past the model's validity window the extrapolation drifts; say so
+    // rather than applying a correction we can no longer stand behind.
+    app.tracker.declination = 0;
+    ui.setDeclination(null, 'magnetic model out of date');
+    if (!app._declWarned) {
+      app._declWarned = true;
+      ui.toast('The magnetic model has expired, so the compass is uncorrected. Align by hand or with ⌖.',
+        { error: true, ttl: 7000 });
+    }
+    return;
+  }
+  const d = declination(app.pos.lat, app.pos.lon, app.horizon?.obsGround ?? 0, new Date());
+  app.tracker.declination = d;
+  ui.setDeclination(d);
 }
 
 // ===========================================================================
@@ -454,8 +789,15 @@ async function recomputeView({ lat, lon, eye, why } = {}) {
 
     app.horizon = horizon;
     app.pos = target;
+    traffic.setArea(target.lat, target.lon, settings.maxDist / 1000);
+    // Every card was measured from the old viewpoint.
+    ui.closeDetail();
+    clearPeek();
     renderer.setHorizon(horizon);
     minimap.pin = null;
+    applyDeclination();
+    updateSun({ full: true });
+    refreshPois(myEpoch).catch(() => {});
     invalidate();
 
     // Peaks are positioned relative to the observer, so they must be
@@ -523,67 +865,589 @@ function startLoop() {
       (basis.u.x * sig.u.x + basis.u.y * sig.u.y + basis.u.z * sig.u.z) > COS_STILL &&
       focal === sig.focal && w === sig.w && h === sig.h && mode === sig.mode;
     if (!still) needsRedraw = true;
+    // Aircraft and ships keep moving when the view does not.
+    const live = traffic.data.aircraft.length + traffic.data.vessels.length > 0;
+    if (!needsRedraw && (live || renderer.traffic.length) && t - app.trafficAt > TRAFFIC_FRAME_MS) needsRedraw = true;
 
     if (needsRedraw) {
       needsRedraw = false;
       sig = { f: basis.f, u: basis.u, focal, w, h, mode };
+      renderer.insets.bottom = bottomInset();
+      app.trafficAt = t;
+      renderer.traffic = live
+        ? placeTraffic(traffic.items(), app.horizon, Date.now(), groundAt, settings.showTrails ? trailOf : null)
+        : [];
       app.lastResult = renderer.render({ basis, focal, mode, settings });
-      updateCenterCard();
+      updateAim();
       drawMap();
     }
 
     if (t - lastPill > 250) {
       lastPill = t;
       const r = app.lastResult;
-      const bits = [];
-      if (app.busy) bits.push('⟳');
-      if (settings.eyeOffset > 5) bits.push(`▲${Math.round(settings.eyeOffset)} m`);
-      if (app.horizon) bits.push(`⛰ ${fmtElev(app.horizon.obsGround)}`);
-      if (r) bits.push(`${Math.round(r.heading)}° ${r.pitch >= 0 ? '+' : ''}${r.pitch.toFixed(0)}°`);
-      if (app.gpsAccuracy != null && app.mode === 'ar') bits.push(`gps ±${Math.round(app.gpsAccuracy)} m`);
-      ui.pill(bits.join(' · '));
+      ui.readout({
+        heading: r?.heading,
+        pitch: r?.pitch,
+        ground: app.horizon?.obsGround,
+        altitude: app.mode === 'virtual' ? settings.eyeOffset : 0,
+        gps: app.mode === 'ar' ? app.gpsAccuracy : null,
+        busy: app.busy,
+      });
     }
     app.raf = requestAnimationFrame(frame);
   };
   app.raf = requestAnimationFrame(frame);
 }
 
-function updateCenterCard() {
-  if (!app.lastResult || performance.now() < app.cardArmedAt) return;
-  const { center, peakHits } = app.lastResult;
-  const cx = canvas.clientWidth / 2, cy = canvas.clientHeight / 2;
-
-  let nearest = null, nd = 46;
-  for (const hit of peakHits) {
-    const d = Math.hypot(hit.x - cx, hit.y - cy);
-    if (d < nd) { nd = d; nearest = hit.peak; }
+/** How much of the screen bottom the map and sun bar currently cover. */
+function bottomInset() {
+  const h = canvas.clientHeight;
+  let top = h;
+  for (const id of ['sunBar', 'mapWrap']) {
+    const el = $(id);
+    if (!el || el.classList.contains('hidden')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.height > 0) top = Math.min(top, r.top);
   }
+  const inset = Math.max(0, Math.round(h - top));
+  if (inset !== app._dockH) {
+    app._dockH = inset;
+    document.body.style.setProperty('--dock-h', `${inset}px`);
+  }
+  return inset;
+}
 
-  if (nearest) {
-    const key = `p${nearest.id}`;
-    if (key !== app.lastCardKey) {
-      app.lastCardKey = key;
-      renderer.selectedId = nearest.id;
-      invalidate();
-      ui.showPeakCard(nearest);
+// ===========================================================================
+// Information cards
+//
+// The peek follows the crosshair: whatever it rests on — one of your points,
+// a named summit, or bare skyline — gets a one-line card. Tapping the peek,
+// or a label anywhere in the view, opens the full card: the line of sight as
+// a cross-section, the figures for a map and compass, when the sun is on it,
+// and what you can do with it. The words come from details.js.
+// ===========================================================================
+
+const AIM = {
+  poi: 42, peak: 46,       // px from the crosshair that count as "on it"
+  hold: 66,                // ...and how far the current subject may drift
+  ridgeDeg: 1.6, ridgeHoldDeg: 2.4,
+  grace: 1200,             // ms a peek outlives losing its subject (hand shake)
+};
+
+/** One of your points within a summit's footprint: its notes join the card. */
+function pointAt(s) {
+  if (s.kind !== 'peak') return null;
+  return pois.list().find(p => haversine(p.lat, p.lon, s.lat, s.lon) < 80) ?? null;
+}
+
+const firstLine = (t) => String(t ?? '').split('\n').find(l => l.trim())?.trim() ?? '';
+
+/**
+ * A point you marked on a named summit belongs to that summit's card (its
+ * notes are shown there, with a button to edit them), so aiming at or
+ * tapping it opens the summit rather than hiding it behind your own mark.
+ */
+function summitFor(poi, peakHits) {
+  const hit = (peakHits ?? []).find(h => haversine(h.peak.lat, h.peak.lon, poi.lat, poi.lon) < 80);
+  return hit ? peakSubject(hit.peak) : null;
+}
+
+/**
+ * What the crosshair is on. The subject already shown keeps a wider catch
+ * and a head start, so a hand-held phone hovering between two summits does
+ * not flick the card back and forth.
+ */
+function aimedSubject() {
+  const r = app.lastResult;
+  if (!r || !app.horizon) return null;
+  const cx = canvas.clientWidth / 2, cy = canvas.clientHeight / 2;
+  const cur = app.peek?.key;
+  const nearest = (hits, keyOf, radius) => {
+    let best = null, bd = Infinity;
+    for (const hit of hits) {
+      const mine = keyOf(hit) === cur;
+      const d = Math.hypot(hit.x - cx, hit.y - cy) - (mine ? 12 : 0);
+      if (d < (mine ? AIM.hold : radius) && d < bd) { bd = d; best = hit; }
+    }
+    return best;
+  };
+  const poi = nearest(r.poiHits ?? [], h => `o${h.poi.id}`, AIM.poi);
+  if (poi) return summitFor(poi.poi, r.peakHits) ?? poiSubject(poi.poi);
+  // An aircraft passing a summit: whichever is nearer the crosshair.
+  const craft = nearest(r.trafficHits ?? [], h => `t:${h.item.id}`, AIM.peak);
+  const peak = nearest(r.peakHits ?? [], h => `p${h.peak.id}`, AIM.peak);
+  const off = (hit) => (hit ? Math.hypot(hit.x - cx, hit.y - cy) : Infinity);
+  if (craft && off(craft) <= off(peak)) return trafficSubject(craft.item);
+  if (peak) return peakSubject(peak.peak);
+  const c = r.center;
+  if (c && c.dist > 0) {
+    const tol = cur?.startsWith('r') ? AIM.ridgeHoldDeg : AIM.ridgeDeg;
+    if (Math.abs(r.pitch - c.angle) < tol) return ridgeSubject(c, app.horizon, renderer.peaks);
+  }
+  return null;
+}
+
+function updateAim() {
+  if (!app.lastResult || performance.now() < app.cardArmedAt) return;
+  if (ui.detailOpen || app.placing || ui.poiEditorOpen) return;
+  const s = aimedSubject();
+  if (s) {
+    clearTimeout(app.peekTimer);
+    app.peekTimer = 0;
+    if (s.key !== app.peek?.key) {
+      app.peek = s;
+      app.peekAt = performance.now();
+      select(s);
+      ui.showPeek(peekView(s));
+    } else if (s.traffic && performance.now() - app.peekAt > 1000) {
+      // Same aircraft or ship, new numbers: it has moved.
+      app.peek = s;
+      app.peekAt = performance.now();
+      ui.showPeek(peekView(s), { refresh: true });
     }
     return;
   }
+  // Lost it: wait a moment before letting go, in case the hand comes back.
+  // A timer rather than the next frame, because a still view draws no frames.
+  if (app.peek && !app.peekTimer) {
+    app.peekTimer = setTimeout(() => {
+      app.peekTimer = 0;
+      if (!ui.detailOpen) clearPeek();
+    }, AIM.grace);
+  }
+}
 
-  if (renderer.selectedId !== null) { renderer.selectedId = null; invalidate(); }
-  if (center) {
-    if (Math.abs(app.lastResult.pitch - center.angle) < 1.6 && center.dist > 0) {
-      const key = `r${Math.round(center.az / 4)}`;
-      if (key !== app.lastCardKey) {
-        app.lastCardKey = key;
-        ui.showRidgeCard(center);
-      }
-      return;
+function clearPeek() {
+  clearTimeout(app.peekTimer);
+  app.peekTimer = 0;
+  if (!app.peek) { ui.hidePeek(); return; }
+  app.peek = null;
+  ui.hidePeek();
+  if (!app.detail) select(null);
+}
+
+/** Light up the subject in the view: its label, its point, or a ring. */
+function select(s) {
+  renderer.selectedId = s?.kind === 'peak' ? s.id : null;
+  renderer.selectedPoiId = s?.kind === 'poi' ? s.id : null;
+  renderer.selectedTrafficId = s?.traffic ? s.id : null;
+  renderer.focus = s?.kind === 'ridge' && (app.detail?.key === s.key) ? { az: s.az, angle: s.angle, kind: 'ridge' } : null;
+  invalidate();
+}
+
+/** Heights read off the terrain model wear a ≈; mapped ones and the sea do not. */
+const isApprox = (s) => (s.kind === 'peak' ? !s.eleFromMap : s.kind === 'ridge' ? !s.sea : false);
+
+const KIND_ICON = (s) => (s.kind === 'peak' ? 'k-summit' : s.kind === 'poi' ? `k-${s.poiKind}` : s.sea ? 'k-water' : 'i-ridge');
+
+/** The main figure for an aircraft (its height) or a ship (its speed). */
+function trafficHero(s) {
+  if (s.kind === 'aircraft') return { ele: s.ele, unit: 'm', approx: false };
+  const kn = (s.speed ?? 0) / 0.514444;
+  return { ele: kn < 10 ? kn.toFixed(1) : String(Math.round(kn)), unit: 'kn', approx: false };
+}
+
+const TRAFFIC_ICON = (s) => (s.kind === 'vessel' ? 'i-ship' : 'i-plane');
+
+function peekView(s) {
+  if (s.traffic) {
+    return { kind: s.kind, icon: TRAFFIC_ICON(s), title: s.title, line: peekLine(s), note: '', ...trafficHero(s) };
+  }
+  const mine = pointAt(s);
+  return {
+    kind: s.kind,
+    water: (s.kind === 'poi' && s.poiKind === 'water') || !!s.sea,
+    icon: KIND_ICON(s),
+    title: s.title,
+    line: peekLine(s),
+    note: s.kind === 'poi' ? firstLine(s.note) : mine ? firstLine(mine.note) || mine.title : '',
+    ele: s.ele,
+    approx: isApprox(s),
+  };
+}
+
+/** Declination here and now, when the magnetic model can be trusted. */
+function localDeclination() {
+  if (!app.pos || !modelValidity(new Date()).valid) return null;
+  return declination(app.pos.lat, app.pos.lon, app.horizon?.obsGround ?? 0, new Date());
+}
+
+const fmtDay = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null
+    : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+};
+
+function sourceLine(s) {
+  if (s.kind === 'peak') {
+    return s.eleFromMap
+      ? 'Name and height from OpenStreetMap; the ground from the AWS terrain tiles.'
+      : 'Name from OpenStreetMap. No surveyed height is mapped, so the height is read from the terrain model.';
+  }
+  if (s.kind === 'poi') {
+    const made = fmtDay(s.created), edited = fmtDay(s.updated);
+    const when = made ? `Marked ${made}${edited && edited !== made ? `, edited ${edited}` : ''}. ` : '';
+    return `${when}Kept in this browser — export your points to keep them safe.`;
+  }
+  if (s.sea) return 'The sea’s surface, where your line of sight meets it; the horizon’s distance depends on how high you stand.';
+  return 'Height read from the terrain model where your line of sight meets the skyline.';
+}
+
+function trafficView(s) {
+  const links = trafficLinks(s);
+  const air = s.kind === 'aircraft';
+  return {
+    kind: s.kind,
+    traffic: true,
+    icon: TRAFFIC_ICON(s),
+    title: s.title,
+    situation: situation(s),
+    aka: [],
+    note: null,
+    ...trafficHero(s),
+    rel: air ? (s.ground ? 'On the ground' : relativeHeight(s.ele, app.horizon?.obsElev)) : trafficDetail(s),
+    prominence: air ? trafficDetail(s) : '',
+    facts: facts(s),
+    coords: fmtCoords(s.lat, s.lon),
+    links,
+    source: trafficSource(s),
+    actions: {
+      primary: links.length
+        ? { id: 'tracker', label: 'Live map', icon: 'i-external' }
+        : { id: 'share', label: 'Share', icon: 'i-export' },
+      go: null,
+    },
+    lightTitle: '',
+  };
+}
+
+function detailView(s) {
+  if (s.traffic) return trafficView(s);
+  const mine = pointAt(s);
+  const wiki = s.kind === 'peak' ? wikipediaUrl(s.tags?.wikipedia) : null;
+  return {
+    kind: s.kind,
+    water: (s.kind === 'poi' && s.poiKind === 'water') || !!s.sea,
+    icon: KIND_ICON(s),
+    title: s.title,
+    situation: situation(s),
+    aka: s.kind === 'peak' ? otherNames(s) : [],
+    note: s.kind === 'poi'
+      ? (s.note ? { head: '', text: s.note } : null)
+      : mine ? { head: `Your point: ${mine.title}`, text: mine.note } : null,
+    ele: s.ele,
+    approx: isApprox(s),
+    rel: relativeHeight(s.ele, app.horizon?.obsElev),
+    prominence: prominenceLine(s),
+    facts: facts(s, { decl: localDeclination() }),
+    coords: fmtCoords(s.lat, s.lon),
+    links: [
+      { label: 'OpenStreetMap', href: osmUrl(s) },
+      wiki && { label: 'Wikipedia', href: wiki },
+    ].filter(Boolean),
+    source: sourceLine(s),
+    actions: {
+      primary: s.kind === 'poi' ? { id: 'edit', label: 'Edit', icon: 'i-edit' }
+        : mine ? { id: 'editMine', label: 'Your point', icon: 'i-edit' }
+        : { id: 'mark', label: s.kind === 'peak' ? 'Mark it' : 'Mark spot', icon: 'i-mark' },
+      go: { id: 'go', label: s.kind === 'peak' ? 'Stand on top' : 'Stand there', icon: 'i-stand' },
+    },
+    lightTitle: s.kind === 'peak' ? 'Sun on the summit' : 'Sun on that spot',
+  };
+}
+
+/** Open the full card for a subject (or switch the open card to it). */
+function openDetail(s) {
+  if (!s || !app.horizon) return;
+  clearTimeout(app.peekTimer);
+  app.peekTimer = 0;
+  app.peek = null;
+  app.detail = s;
+  select(s);
+  ui.openDetail(detailView(s));
+  if (!s.traffic) loadDetailExtras(s);
+  // Only the synthetic view may be turned for you; over the camera the
+  // drawing must stay locked to the picture it was aligned with.
+  if (app.mode === 'virtual' && app.tracker instanceof VirtualOrientation) keepInSight(s);
+}
+
+ui.onPeekOpen = () => { if (app.peek) openDetail(app.peek); };
+
+// A card about an aircraft or a ship follows it: fresh numbers every second,
+// taken from the position drawn this frame. If it vanishes from the feed
+// (landed, out of range) the card keeps the last numbers it had.
+setInterval(() => {
+  const s = app.detail;
+  if (!s?.traffic || !ui.detailOpen) return;
+  const it = renderer.traffic.find(t => t.id === s.id);
+  if (!it) return;
+  app.detail = trafficSubject(it);
+  ui.refreshDetail(detailView(app.detail));
+}, 1000);
+
+// ---- live traffic: settings and status ---------------------------------------
+
+function configureTraffic() {
+  traffic.configure({
+    relay: settings.trafficRelay,
+    aircraft: settings.showAircraft,
+    vessels: settings.showVessels,
+  });
+  showTrafficStatus();
+}
+
+/** One sentence on what the traffic layer is doing, for the Settings sheet. */
+function showTrafficStatus() {
+  const a = traffic.state.aircraft, v = traffic.state.vessels;
+  if (!settings.showAircraft && !settings.showVessels) { ui.setTrafficStatus('Both switched off.'); return; }
+  if (!traffic.relay) {
+    ui.setTrafficStatus(settings.trafficRelay
+      ? 'That does not look like a web address — it should start with https://.'
+      : 'Add your relay’s address to see aircraft and ships.', settings.trafficRelay ? 'warn' : '');
+    return;
+  }
+  const have = [], problems = [];
+  if (settings.showAircraft) {
+    if (a.status === 'ok') have.push(`${a.count} aircraft`);
+    else if (a.status === 'error') problems.push(`Aircraft: ${a.error}`);
+  }
+  if (settings.showVessels) {
+    if (v.status === 'ok') have.push(`${v.count} ${v.count === 1 ? 'ship' : 'ships'}`);
+    else if (v.status === 'unconfigured') problems.push('Ships need a BarentsWatch client on your relay — see the README.');
+    // The same relay answering for aircraft but not at all for ships is, on
+    // Cloudflare's free plan, almost always its CPU limit: the ship list is
+    // the heavy job. Say so rather than "check the address".
+    else if (v.status === 'error') {
+      problems.push(v.unreachable && settings.showAircraft && a.status === 'ok'
+        ? 'Ships: the relay works for aircraft but failed on the ship list — on Cloudflare’s free plan that is usually its CPU limit (see the README).'
+        : `Ships: ${v.error}`);
     }
   }
-  // Aim has left whatever the card described — take it away rather than
-  // letting a stale reading linger for its timeout.
-  if (app.lastCardKey !== null) { app.lastCardKey = null; ui.hideCard(); }
+  const from = [
+    settings.showAircraft && a.status === 'ok' && a.source ? `aircraft from ${a.source}` : null,
+    settings.showVessels && v.status === 'ok' ? 'ships from BarentsWatch' : null,
+  ].filter(Boolean);
+  let text;
+  if (have.length) {
+    text = `${have.join(' and ')} in range.${from.length ? ` ${from.join(', ').replace(/^./, c => c.toUpperCase())}.` : ''}`;
+  } else if (!problems.length) {
+    text = app.running ? 'Asking the relay…' : 'Ready. Traffic appears once a view is open.';
+  } else {
+    text = '';
+  }
+  text = [text, ...problems].filter(Boolean).join(' ');
+  const total = (a.status === 'ok' ? a.count : 0) + (v.status === 'ok' ? v.count : 0);
+  ui.setTrafficStatus(text, problems.length ? 'warn' : have.length ? 'ok' : '', have.length ? String(total) : '');
+}
+
+ui.onTrafficSettings = () => {
+  configureTraffic();
+  if (app.running && app.pos) traffic.setArea(app.pos.lat, app.pos.lon, settings.maxDist / 1000);
+  invalidate();
+};
+
+ui.onRelayTest = async (address) => {
+  ui.setTrafficStatus('Testing the relay…');
+  const r = await traffic.test(address);
+  if (!r.ok) { ui.setTrafficStatus(r.error, 'warn'); return; }
+  traffic.retry();
+  ui.setTrafficStatus(r.vessels
+    ? 'The relay works: aircraft and ships are ready.'
+    : 'The relay works for aircraft. Ships need a BarentsWatch client on it — see the README.', 'ok');
+};
+
+configureTraffic();
+
+ui.onDetailClosed = () => {
+  const s = app.detail;
+  app.detail = null;
+  app.detailAbort?.abort();
+  app.detailAbort = null;
+  select(null);
+  // In 3D, settle the view back so the subject sits under the crosshair —
+  // which brings its peek straight back, ready to reopen.
+  if (s && app.mode === 'virtual' && app.tracker instanceof VirtualOrientation &&
+      Math.abs(((app.tracker.heading - s.az + 540) % 360) - 180) < 3) {
+    swingTo(s.az, clamp(s.angle, -55, 75), 380);
+  }
+};
+
+/**
+ * In the 3D view, turn to the subject and tilt so it sits in the strip of
+ * view left above the card — the card should explain the place, not hide it.
+ */
+function keepInSight(s) {
+  requestAnimationFrame(() => {
+    if (app.detail?.key !== s.key) return;
+    const h = canvas.clientHeight;
+    const top = 84;                                       // below the readout
+    const free = Math.max(top + 40, ui.detailTop());
+    const y = clamp((top + free) / 2, 70, h / 2);
+    const pitch = s.angle - Math.atan((h / 2 - y) / focalPx()) * RAD;
+    swingTo(s.az, clamp(pitch, -55, 75), 460);
+  });
+}
+
+function swingTo(heading, pitch, ms) {
+  const t = app.tracker;
+  if (!(t instanceof VirtualOrientation)) return;
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) ms = 0;
+  const h0 = t.heading, p0 = t.pitch;
+  const dh = ((heading - h0 + 540) % 360) - 180;
+  const t0 = performance.now();
+  cancelAnimationFrame(app.swingRaf);
+  const step = (now) => {
+    const k = ms > 0 ? Math.min(1, (now - t0) / ms) : 1;
+    const e = 1 - Math.pow(1 - k, 3);
+    t.heading = wrap360(h0 + dh * e);
+    t.pitch = p0 + (pitch - p0) * e;
+    invalidate();
+    if (k < 1) app.swingRaf = requestAnimationFrame(step);
+  };
+  app.swingRaf = requestAnimationFrame(step);
+}
+
+/** The parts of a card that take a moment: the cross-section and the light. */
+async function loadDetailExtras(s) {
+  app.detailAbort?.abort();
+  const ac = new AbortController();
+  app.detailAbort = ac;
+  const horizon = app.horizon, pos = app.pos;
+  const live = () => !ac.signal.aborted && app.detail?.key === s.key && app.horizon === horizon;
+
+  try {
+    const prof = await sampleProfile(store, horizon,
+      { dist: s.dist, az: s.az, elev: s.sightElev, visible: s.visible }, { signal: ac.signal });
+    if (!live()) return;
+    const caption = sightCaption(prof, s);
+    ui.setDetailProfile(prof, {
+      kind: s.kind,
+      maxDist: settings.maxDist,
+      caption,
+      targetLabel: s.ele != null ? fmtHeight(s.ele) : null,
+      aria: `Cross-section of the ground from you to ${s.title}: ${caption}.`,
+    });
+  } catch (e) {
+    if (e?.name === 'AbortError' || !live()) return;
+    ui.setDetailProfile(null, { caption: 'Could not trace the line of sight' });
+  }
+
+  try {
+    const when = sunMoment();
+    const day = startOfLocalDay(when).getTime();
+    const key = `${s.kind}:${s.lat.toFixed(4)},${s.lon.toFixed(4)}|${day}`;
+    let there = app.lightCache.get(key);
+    if (!there) {
+      there = await lightAt(store, { lat: s.lat, lon: s.lon, elev: s.sightElev }, when, { signal: ac.signal });
+      app.lightCache.set(key, there);
+      if (app.lightCache.size > 24) app.lightCache.delete(app.lightCache.keys().next().value);
+    }
+    if (!live()) return;
+    const here = {
+      horizon,
+      events: (app.sun && sameDay(app.sun.day, when)) ? app.sun.events : terrainSunEvents(when, pos.lat, pos.lon, horizon),
+      intervals: sunlitIntervals(when, pos.lat, pos.lon, horizon),
+    };
+    const sum = lightSummary(s, there, here, when, s);
+    ui.setDetailLight({
+      title: sum.title,
+      lines: sum.lines,
+      nowMin: clockMinutes(when),
+      rows: [
+        { label: s.kind === 'peak' ? 'Summit' : 'There', intervals: there.intervals },
+        { label: 'You', intervals: here.intervals, you: true },
+      ],
+    });
+  } catch (e) {
+    if (e?.name === 'AbortError' || !live()) return;
+    ui.setDetailLight({ error: 'Could not work out the light there — the terrain did not load.' });
+  }
+}
+
+ui.onDetailAction = (id) => {
+  const s = app.detail;
+  if (!s) return;
+  if (id === 'mark') {
+    ui.closeDetail();
+    openPoiDraft({ lat: s.lat, lon: s.lon, elev: s.ele ?? s.sightElev, dist: s.dist, az: s.az },
+      { title: s.kind === 'peak' && s.named ? s.title : '', kind: s.kind === 'peak' ? 'summit' : 'note' });
+  } else if (id === 'edit' || id === 'editMine') {
+    const raw = id === 'edit' ? pois.get(s.id) : pointAt(s);
+    if (!raw) return;
+    const shown = renderer.pois.find(p => p.id === raw.id);
+    ui.closeDetail();
+    openPoiForEdit(shown ?? { ...raw, dist: haversine(app.pos.lat, app.pos.lon, raw.lat, raw.lon) });
+  } else if (id === 'go') {
+    standAt(s);
+  } else if (id === 'share') {
+    shareSubject(s);
+  } else if (id === 'tracker') {
+    const link = trafficLinks(s)[0];
+    if (link) window.open(link.href, '_blank', 'noopener');
+  } else if (id === 'copy') {
+    copyText(`${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}`, 'Coordinates copied');
+  }
+};
+
+/**
+ * See it from the other end. In 3D this walks you there (with a way back);
+ * from the camera view it opens the 3D view standing on the spot, since the
+ * camera can only ever show where you physically are.
+ */
+async function standAt(s) {
+  ui.closeDetail();
+  if (app.mode === 'ar') {
+    app.pendingLook = s.az;
+    stopSession();
+    $('inLat').value = s.lat.toFixed(5);
+    $('inLon').value = s.lon.toFixed(5);
+    ui.setLocStatus(`on ${s.title}`, true);
+    startSession('virtual');
+    return;
+  }
+  const back = { lat: app.pos.lat, lon: app.pos.lon, eye: settings.eyeOffset };
+  // A summit's mapped height can stand above the smoothed terrain model;
+  // stand on the summit itself rather than in the model's rounded top.
+  let lift = 0;
+  if (s.kind === 'peak') {
+    try { lift = Math.max(0, s.sightElev - await store.sample(s.lat, s.lon, 0)); } catch { /* stay at 0 */ }
+  }
+  settings.eyeOffset = 0;
+  ui.syncEye();
+  saveSettings();
+  await recomputeView({ lat: s.lat, lon: s.lon, eye: lift, why: 'walk' });
+  if (Math.abs(app.pos.lat - s.lat) > 1e-9 || Math.abs(app.pos.lon - s.lon) > 1e-9) return;
+  ui.toast(s.kind === 'peak' ? `You’re standing on ${s.title}.` : `You’re standing at ${s.title}.`, {
+    actionLabel: 'Go back',
+    ttl: 9000,
+    action: () => {
+      settings.eyeOffset = back.eye;
+      ui.syncEye();
+      saveSettings();
+      recomputeView({ lat: back.lat, lon: back.lon, why: 'walk' });
+    },
+  });
+}
+
+async function copyText(text, done) {
+  try {
+    await navigator.clipboard.writeText(text);
+    ui.toast(done, { ttl: 2200 });
+  } catch {
+    ui.toast('This browser would not copy — select the text instead.', { error: true, ttl: 3500 });
+  }
+}
+
+/** Share what you are looking at: a sentence, and a link that opens this view. */
+async function shareSubject(s) {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  const url = shareLink(base, app.pos, s);
+  const text = shareText(s);
+  if (navigator.share) {
+    try { await navigator.share({ title: s.title, text, url }); return; }
+    catch (e) { if (e?.name === 'AbortError') return; }
+  }
+  copyText(`${text}\n${url}`, 'Copied — paste it anywhere');
 }
 
 // ===========================================================================
@@ -601,24 +1465,346 @@ function drawMap() {
     store,
     horizon: app.horizon,
     peaks: renderer.peaks,
+    pois: renderer.pois,
     heading: r?.heading,
     hfov: r?.hfov,
     pos: app.pos,
     eyeHeight: settings.eyeOffset,
+    traffic: renderer.traffic,
   });
 }
 
 function syncMapChrome() {
   const show = mapOpen();
   $('mapWrap').classList.toggle('hidden', !show);
+  $('mapHint').textContent = settings.devMap ? 'tap for the big map' : 'drag to move';
   document.body.classList.toggle('map-open', show);
   $('moveCtl').classList.toggle('hidden', !app.running || app.mode !== 'virtual');
+  setTimeout(invalidate, 260);   // after the map's height transition
   invalidate();
 }
 
+// ===========================================================================
+// The developer map (Settings → Developer): put the viewpoint anywhere.
+// Its zoom is its own — the camera view's zoom and the viewing distance are
+// never touched by it.
+// ===========================================================================
+
+// Two renderers, one surface: the detailed MapLibre map when this browser
+// can draw it, the terrain-only canvas map otherwise. `devMap` is whichever
+// is in use; the first opening decides.
+let glMap = null, glTried = false;
+
+/** The viewshed as a ring of places, worked out once per viewpoint. */
+let viewshedCache = { h: null, ring: null };
+function viewshedRing() {
+  const h = app.horizon;
+  if (!h || !app.pos) return null;
+  if (viewshedCache.h !== h) {
+    const ring = [];
+    const every = Math.max(1, Math.round(1 / h.azStep));        // about one point a degree
+    for (let i = 0; i < h.n; i += every) {
+      const d = Math.min(h.skyDist[i] || 0, settings.maxDist);
+      ring.push(destPoint(app.pos.lat, app.pos.lon, Math.max(d, 1), i * h.azStep));
+    }
+    viewshedCache = { h, ring };
+  }
+  return viewshedCache.ring;
+}
+
+const devScene = () => ({
+  pos: app.pos,
+  heading: app.lastResult?.heading,
+  hfov: app.lastResult?.hfov,
+  maxDist: settings.maxDist,
+  peaks: renderer.peaks,
+  pois: renderer.pois,
+  traffic: renderer.traffic,
+  viewshed: viewshedRing(),
+});
+/** How much of the map's bottom the card covers, so the scale bar sits above it. */
+const cardCover = () => {
+  const card = document.querySelector('.dm-card');
+  return card ? Math.max(0, window.innerHeight - card.getBoundingClientRect().top) : 0;
+};
+for (const m of [terrainMap]) {
+  m.getScene = devScene;
+  m.onMarker = (mk) => describeDevMarker(mk);
+  m.coveredBelow = cardCover;
+}
+
+const devMapOpen = () => devMap.isOpen;
+
+/** First opening: try the detailed map; keep the terrain map if it cannot run. */
+async function chooseDevMap() {
+  if (glTried) return;
+  glTried = true;
+  if (!hasWebGL()) return;
+  $('dmPlace').textContent = 'Loading the map…';
+  try {
+    const maplibre = await loadMapLibre();
+    glMap = new GlDevMap($('devMapGl'), $('devMapCanvas'), {
+      demTiles: () => (store.host ?? FALLBACK_TILE_HOST)('{z}', '{x}', '{y}'),
+      maplibre,
+    });
+    glMap.getScene = devScene;
+    glMap.coveredBelow = cardCover;
+    glMap.onMarker = (mk) => describeDevMarker(mk);
+    glMap.onNotice = (text) => ui.toast(text, { ttl: 5000 });
+    glMap.marker = devMap.marker;
+    glMap.lastView = devMap.view;
+    devMap = glMap;
+  } catch (e) {
+    console.warn('[SkylineAR] detailed map unavailable, using the terrain map:', e);
+  }
+}
+
+let devOpening = false;
+
+async function openDevMap() {
+  if (!app.running || !app.pos || devMap.isOpen || devOpening) return;
+  ui.toggleSettings(false);
+  ui.closeDetail();
+  $('devMap').classList.remove('hidden');
+  document.body.classList.add('devmap-open');
+  devOpening = true;
+  try { await chooseDevMap(); } finally { devOpening = false; }
+  if (!app.running || $('devMap').classList.contains('hidden')) return;     // closed while loading
+  const gl = devMap === glMap;
+  $('devMap').classList.toggle('gl', gl);
+  $('btnDmBase').classList.toggle('hidden', !gl);
+  try {
+    devMap.open({ center: app.pos, fitRadius: settings.maxDist });
+  } catch (e) {
+    // WebGL can still refuse at the last moment (lost context, blocked GPU).
+    console.warn('[SkylineAR] detailed map failed, using the terrain map:', e);
+    devMap = terrainMap;
+    $('devMap').classList.remove('gl');
+    $('btnDmBase').classList.add('hidden');
+    devMap.open({ center: app.pos, fitRadius: settings.maxDist });
+  }
+  $('btnDmGps').classList.toggle('hidden', !(app.mode === 'ar' && app.devPos));
+  describeDevMarker(devMap.marker);
+}
+
+function closeDevMap() {
+  hideResults();
+  showBases(false);
+  document.body.classList.remove('devmap-open');
+  if (!devMap.isOpen) { $('devMap').classList.add('hidden'); return; }
+  devMap.close();
+  $('devMap').classList.add('hidden');
+  invalidate();
+}
+
+let markerAsk = 0;
+
+/** The card under the map: where the marker is, in words and figures. */
+function describeDevMarker(m) {
+  const go = $('btnDmGo');
+  const ask = ++markerAsk;
+  if (!m || !app.pos) {
+    $('dmPlace').textContent = 'Search, or tap the map to place a marker.';
+    $('dmCoords').textContent = '';
+    go.disabled = true;
+    return;
+  }
+  go.disabled = false;
+  const d = haversine(app.pos.lat, app.pos.lon, m.lat, m.lon);
+  const where = d < 60 ? 'right where you are viewing from'
+    : `${fmtKm(d)} ${compassWords(bearing(app.pos.lat, app.pos.lon, m.lat, m.lon))} of the viewpoint`;
+  $('dmPlace').textContent = m.name ? `${m.name}, ${where}.` : `${where[0].toUpperCase()}${where.slice(1)}.`;
+  const coords = fmtCoords(m.lat, m.lon);
+  $('dmCoords').textContent = coords;
+  // One fine tile tells how high the ground is there.
+  store.sample(m.lat, m.lon, 0).then((elev) => {
+    if (ask === markerAsk) $('dmCoords').textContent = `${coords}, ground ${fmtElev(elev)}`;
+  }).catch(() => {});
+}
+
+/** Stand at the marker. In camera view it stands in for GPS until Back to GPS. */
+function viewFromMarker() {
+  const m = devMap.marker;
+  if (!m || !app.running) return;
+  closeDevMap();
+  devMap.placeMarker(null);
+  $('dmQuery').value = '';
+  if (app.mode === 'ar') {
+    app.devPos = true;
+    ui.toast('Viewing from the marker. GPS is set aside until you choose Back to GPS on the developer map.', { ttl: 6000 });
+  }
+  recomputeView({ lat: m.lat, lon: m.lon, why: 'map' });
+}
+
+async function backToGps() {
+  app.devPos = false;
+  closeDevMap();
+  let fix = app.gpsFix;
+  if (!fix) {
+    try {
+      const p = await location.getOnce();
+      fix = { lat: p.coords.latitude, lon: p.coords.longitude };
+    } catch (e) {
+      ui.toast(e.message, { error: true });
+      return;
+    }
+  }
+  recomputeView({ lat: fix.lat, lon: fix.lon, why: 'gps' });
+}
+
+// ---- search: places, summits, your points, coordinates ----------------------------
+
+const placeSearch = new PlaceSearch();
+const search = { results: [], active: -1, timer: 0, seq: 0 };
+
+function hideResults() {
+  clearTimeout(search.timer);
+  search.results = [];
+  search.active = -1;
+  $('dmResults').classList.add('hidden');
+  $('dmResults').replaceChildren();
+  $('dmQuery').setAttribute('aria-expanded', 'false');
+  $('dmQuery').removeAttribute('aria-activedescendant');
+}
+
+function showMessage(text) {
+  const li = document.createElement('li');
+  li.className = 'dm-msg';
+  li.setAttribute('role', 'presentation');
+  li.textContent = text;
+  $('dmResults').replaceChildren(li);
+  $('dmResults').classList.remove('hidden');
+  $('dmQuery').setAttribute('aria-expanded', 'true');
+}
+
+function showResults(results) {
+  search.results = results;
+  search.active = -1;
+  const list = $('dmResults');
+  list.replaceChildren(...results.map((r, i) => {
+    const li = document.createElement('li');
+    li.id = `dmRes${i}`;
+    li.setAttribute('role', 'option');
+    li.setAttribute('aria-selected', 'false');
+    const name = document.createElement('span');
+    name.className = 'r-name';
+    name.textContent = r.name;
+    const dist = document.createElement('span');
+    dist.className = 'r-dist';
+    if (app.pos) dist.textContent = fmtKm(haversine(app.pos.lat, app.pos.lon, r.lat, r.lon));
+    const what = document.createElement('span');
+    what.className = 'r-what';
+    const kind = document.createElement('b');
+    kind.textContent = r.kind;
+    what.append(kind, r.detail ? `  ${r.detail}` : '');
+    li.append(name, dist, what);
+    li.addEventListener('pointerdown', (e) => e.preventDefault());   // keep the field's focus
+    li.addEventListener('click', () => chooseResult(i));
+    return li;
+  }));
+  list.classList.toggle('hidden', !results.length);
+  $('dmQuery').setAttribute('aria-expanded', String(!!results.length));
+}
+
+function setActive(i) {
+  const n = search.results.length;
+  if (!n) return;
+  search.active = (i + n) % n;
+  [...$('dmResults').children].forEach((li, k) => li.setAttribute('aria-selected', String(k === search.active)));
+  $('dmQuery').setAttribute('aria-activedescendant', `dmRes${search.active}`);
+  $(`dmRes${search.active}`)?.scrollIntoView({ block: 'nearest' });
+}
+
+async function runSearch({ submit = false } = {}) {
+  const q = $('dmQuery').value.trim();
+  const seq = ++search.seq;
+  if (!q) { hideResults(); return; }
+  if (submit && search.results.length && !search.stale) { chooseResult(Math.max(0, search.active)); return; }
+  if (q.length >= 3 || submit) showMessage('Searching…');
+  try {
+    const { results, error } = await placeSearch.search(q, {
+      near: devMap.view?.center ?? app.pos,
+      local: { peaks: renderer.peaks, pois: renderer.pois },
+      submit,
+    });
+    if (seq !== search.seq) return;
+    search.stale = false;
+    if (results.length) {
+      showResults(results);
+      if (submit) chooseResult(0);
+    } else if (error) showMessage(searchTrouble(error));
+    else if (q.length >= 3 || submit) showMessage(`Nothing found for “${q}”.`);
+    else hideResults();
+  } catch {
+    /* a newer search took over */
+  }
+}
+
+function chooseResult(i) {
+  const r = search.results[i];
+  if (!r) return;
+  hideResults();
+  $('dmQuery').value = r.name;
+  $('dmQuery').blur();
+  devMap.flyTo(r);
+  devMap.placeMarker({ lat: r.lat, lon: r.lon, name: r.source === 'coords' ? null : r.name });
+}
+
+$('dmQuery').addEventListener('input', () => {
+  search.stale = true;
+  clearTimeout(search.timer);
+  search.timer = setTimeout(() => runSearch(), 320);
+});
+$('dmQuery').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); setActive(search.active + 1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(search.active - 1); }
+  else if (e.key === 'Escape') {
+    e.preventDefault();
+    if (!$('dmResults').classList.contains('hidden')) hideResults();
+    else if ($('dmQuery').value) $('dmQuery').value = '';
+    else $('dmQuery').blur();
+  }
+});
+$('dmSearch').addEventListener('submit', (e) => {
+  e.preventDefault();
+  clearTimeout(search.timer);
+  if (search.active >= 0 && !search.stale) chooseResult(search.active);
+  else runSearch({ submit: true });
+});
+$('dmQuery').addEventListener('focus', () => showBases(false));
+
+// ---- base map ---------------------------------------------------------------------
+
+function showBases(show) {
+  $('dmBases').classList.toggle('hidden', !show);
+  $('btnDmBase').setAttribute('aria-expanded', String(show));
+  if (show) {
+    const current = glMap?.base ?? 'map';
+    for (const b of $('dmBases').querySelectorAll('[data-base]')) b.setAttribute('aria-checked', String(b.dataset.base === current));
+  }
+}
+$('btnDmBase').onclick = () => showBases($('dmBases').classList.contains('hidden'));
+for (const b of $('dmBases').querySelectorAll('[data-base]')) {
+  b.onclick = () => { glMap?.setBase(b.dataset.base); showBases(false); };
+}
+
+$('btnDmClose').onclick = () => closeDevMap();
+$('btnDmIn').onclick = () => devMap.zoomBy(1);
+$('btnDmOut').onclick = () => devMap.zoomBy(-1);
+$('btnDmHome').onclick = () => { if (app.pos) devMap.centreOn(app.pos.lat, app.pos.lon); };
+$('btnDmGo').onclick = () => viewFromMarker();
+$('btnDmGps').onclick = () => backToGps();
+ui.onDevMapToggled = () => {
+  if (!settings.devMap) {
+    closeDevMap();
+    if (app.devPos) backToGps();
+  }
+  syncMapChrome();
+};
+
 function startMapGestures() {
   const map = $('map');
-  let dragging = false, moved = 0;
+  let dragging = false, moved = 0, downAt = null;
 
   const toPin = (e) => {
     const rect = map.getBoundingClientRect();
@@ -627,13 +1813,24 @@ function startMapGestures() {
 
   map.addEventListener('pointerdown', (e) => {
     if (!app.horizon) return;
-    if (app.mode === 'ar') {
+    if (app.placing) {
+      // While armed, the map is a place-picker rather than a way to walk.
+      const rect = map.getBoundingClientRect();
+      const at = minimap.unproject(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+      const dist = minimap.planDist(app.pos, at, rect.width);
+      store.sample(at.lat, at.lon, dist).then((elev) => {
+        openPoiDraft({ lat: at.lat, lon: at.lon, elev, dist, az: bearing(app.pos.lat, app.pos.lon, at.lat, at.lon) });
+      });
+      return;
+    }
+    if (app.mode === 'ar' && !settings.devMap) {
       ui.toast('In camera view your position comes from GPS — switch to the virtual panorama to move around.', { ttl: 4000 });
       return;
     }
-    map.setPointerCapture(e.pointerId);
+    try { map.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
     dragging = true; moved = 0;
-    minimap.pin = toPin(e);
+    downAt = { x: e.clientX, y: e.clientY };
+    if (app.mode === 'virtual') minimap.pin = toPin(e);
     $('mapHint').classList.add('gone');
     invalidate();
   });
@@ -641,7 +1838,7 @@ function startMapGestures() {
   map.addEventListener('pointermove', (e) => {
     if (!dragging) return;
     moved++;
-    minimap.pin = toPin(e);
+    if (app.mode === 'virtual') minimap.pin = toPin(e);
     invalidate();
   });
 
@@ -651,6 +1848,9 @@ function startMapGestures() {
     const pin = minimap.pin;
     minimap.pin = null;
     invalidate();
+    // With the developer map on, a tap opens it; a drag still walks.
+    const travel = downAt ? Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) : Infinity;
+    if (settings.devMap && travel < 8) { openDevMap(); return; }
     if (!pin) return;
     const rect = map.getBoundingClientRect();
     const d = minimap.planDist(app.pos, pin, rect.width);
@@ -694,11 +1894,28 @@ function startMapGestures() {
   // Keyboard: walk with WASD / arrows, fly with Q and E.
   window.addEventListener('keydown', (e) => {
     if (!app.running || e.metaKey || e.ctrlKey) return;
+    // The developer map takes the keys while it is open: arrows pan it,
+    // + and − zoom it, Escape closes it. Nothing reaches the view behind.
+    if (devMapOpen()) {
+      if (e.target.closest?.('input, textarea, select')) return;           // typing a search
+      if (e.key === 'Escape') closeDevMap();
+      else devMap.handleKey(e);
+      return;
+    }
     if (app.mode !== 'virtual' && 'wasdqe'.includes(e.key.toLowerCase())) return;
     const k = e.key.toLowerCase();
     const far = e.shiftKey ? 4 : 1;
     const stride = Math.max(250, settings.maxDist * 0.02) * far;
     const head = app.lastResult?.heading ?? 0;
+    if (e.key === 'Escape') {
+      if (ui.poiEditorOpen) ui.closePoiEditor();
+      else if (ui.detailOpen) ui.closeDetail();
+      else if (app.placing) setPlacing(false);
+      else ui.toggleSettings(false);
+      return;
+    }
+    // Typing in a field, or reading a card, must not walk the viewpoint.
+    if (e.target?.closest?.('input, textarea, select, [contenteditable]') || ui.detailOpen) return;
     if (k === 'w' || k === 'arrowup') { e.preventDefault(); stepTo(head, stride); }
     else if (k === 's' || k === 'arrowdown') { e.preventDefault(); stepTo(head + 180, stride); }
     else if (k === 'a' || k === 'arrowleft') { e.preventDefault(); stepTo(head - 90, stride); }
@@ -725,7 +1942,8 @@ function startGestures() {
   let lastTap = 0, lastTapX = 0, lastTapY = 0;
 
   canvas.addEventListener('pointerdown', (e) => {
-    canvas.setPointerCapture(e.pointerId);
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+    cancelAnimationFrame(app.swingRaf);      // a hand on the view beats an animation
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     dragMoved = 0;
     if (pointers.size === 2) {
@@ -792,7 +2010,24 @@ function startGestures() {
         Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 40;
       lastTap = now; lastTapX = e.clientX; lastTapY = e.clientY;
 
-      if (isDouble) { resetAlignment(); return; }
+      if (isDouble) {
+        if (ui.poiEditorOpen) return;
+        // The first tap of the pair has usually opened a card already (and in
+        // 3D turned the view to it); the second must not undo that. On one of
+        // your points it still means "edit", as it always has.
+        if (ui.detailOpen) {
+          if (app.detail?.kind === 'poi') ui.onDetailAction('edit');
+          return;
+        }
+        let poi = null, pd = 44;
+        for (const hit of app.lastResult?.poiHits ?? []) {
+          const d = Math.hypot(hit.x - e.clientX, hit.y - e.clientY);
+          if (d < pd) { pd = d; poi = hit.poi; }
+        }
+        if (poi) { openPoiForEdit(poi); return; }
+        resetAlignment();
+        return;
+      }
       handleTap(e.clientX, e.clientY);
     }
   };
@@ -802,19 +2037,36 @@ function startGestures() {
 
 function handleTap(x, y) {
   if (!app.lastResult) return;
+  // The point editor is open: a stray tap on the view must not throw away
+  // what is being typed.
+  if (ui.poiEditorOpen) return;
+
+  // Placing a new point takes priority over everything else.
+  if (app.placing) { placeFromScreen(x, y); return; }
+
+  // Your own marks are checked first: they are what you put there.
+  let poi = null, pd = 40;
+  for (const hit of app.lastResult.poiHits ?? []) {
+    const d = Math.hypot(hit.x - x, hit.y - y);
+    if (d < pd) { pd = d; poi = hit.poi; }
+  }
+  if (poi) { openDetail(summitFor(poi, app.lastResult.peakHits) ?? poiSubject(poi)); return; }
+
+  // Aircraft, ships and summits: whichever is nearest the finger.
   let nearest = null, nd = 44;
+  for (const hit of app.lastResult.trafficHits ?? []) {
+    const d = Math.hypot(hit.x - x, hit.y - y);
+    if (d < nd) { nd = d; nearest = trafficSubject(hit.item); }
+  }
   for (const hit of app.lastResult.peakHits) {
     const d = Math.hypot(hit.x - x, hit.y - y);
-    if (d < nd) { nd = d; nearest = hit.peak; }
+    if (d < nd) { nd = d; nearest = peakSubject(hit.peak); }
   }
-  if (nearest) {
-    renderer.selectedId = nearest.id;
-    app.lastCardKey = `p${nearest.id}`;
-    invalidate();
-    ui.showPeakCard(nearest);
-  } else {
-    ui.toggleSettings(false);
-  }
+  if (nearest) { openDetail(nearest); return; }
+
+  // A tap on open landscape puts away whatever is open.
+  if (ui.detailOpen) ui.closeDetail();
+  ui.toggleSettings(false);
 }
 
 function resetAlignment() {
@@ -915,7 +2167,9 @@ document.addEventListener('visibilitychange', () => {
     cancelAnimationFrame(app.raf);
     app.raf = 0;
     releaseWake();
+    traffic.pause();
   } else if (app.running) {
+    traffic.resume();
     invalidate();
     cancelAnimationFrame(app.raf);
     startLoop();

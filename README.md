@@ -7,6 +7,26 @@ exactly where you stand — with **peak names, heights and distances** from
 OpenStreetMap.
 
 No installs, no API keys, no backend, no build step. Plain HTML + ES modules.
+The one optional extra is **live aircraft and ships** drawn where they are,
+which needs a tiny relay you deploy yourself for free — see
+[Live aircraft and ships](#live-aircraft-and-ships).
+
+### The idea behind the look
+
+A **toposcope** is the engraved plate you find on a summit cairn that names
+every peak around you. This app is a live one, and its design borrows from
+it: granite and basalt surfaces, engraved bearing scales, a round plan view
+with a bearing ring. Colour is kept for meaning:
+
+| colour | means |
+|---|---|
+| **alpenglow** rose → **glacier** blue | the terrain, near to far — the colour mountains turn at dusk, fading into distance haze |
+| **map lichen** yellow-green | your own points — named for *Rhizocarpon geographicum*, the alpine lichen that looks like a map |
+| **sun** gold | the sun, and nothing else |
+
+Peak names are lettered the way maps letter them — tracked capitals for
+summits, italics for water — in Archivo, with readouts in Martian Mono. Both
+fonts are bundled, so the app looks the same with no signal.
 
 ```
 skyline-ar/
@@ -15,7 +35,8 @@ skyline-ar/
 ├── sw.js                   service worker: offline terrain tile cache
 ├── package.json            npm test / npm start
 ├── css/
-│   └── style.css           alpine-instrument HUD styling
+│   └── style.css           the toposcope look: tokens, chrome, sheets
+├── fonts/                  Archivo + Martian Mono (SIL OFL 1.1, licences inside)
 ├── js/
 │   ├── main.js             app state machine, gestures, render loop
 │   ├── config.js           data sources, constants, persisted settings
@@ -26,14 +47,38 @@ skyline-ar/
 │   ├── sensors.js          device orientation → camera basis, GPS
 │   ├── camera.js           rear camera stream
 │   ├── align.js            auto-align: skyline detection + matching
-│   ├── renderer.js         canvas: contour, 3D terrain, labels, instruments
-│   ├── minimap.js          plan view: hillshade, viewshed, drag-to-move
+│   ├── renderer.js         canvas: contour, 3D terrain, sky, labels, instruments
+│   ├── palette.js          the distance colours, shared by everything that draws
+│   ├── minimap.js          the toposcope: relief, range rings, viewshed, drag-to-move
+│   ├── geomagnetic.js      World Magnetic Model: magnetic → true north
+│   ├── wmm2025.js          WMM2025 coefficients (public domain, NOAA/NGA)
+│   ├── sun.js              solar position, sun track, real sunset behind terrain
+│   ├── poi.js              your own points: storage, import/export, visibility
+│   ├── details.js          what the information cards say, in words
+│   ├── profile.js          line-of-sight cross-section + light on a summit
+│   ├── traffic.js          live aircraft and ships: feed, trails, motion, visibility
+│   ├── mapmarks.js         trail lines and traffic glyphs, shared by view and maps
+│   ├── devmap.js           developer map: shared overlay, maths, terrain-only fallback
+│   ├── devmap-gl.js        developer map, detailed: MapLibre + OpenFreeMap / Kartverket
+│   ├── places.js           place search: coordinates, your things, Photon, Nominatim
 │   └── ui.js               DOM panels, toasts, settings bindings
+├── relay/
+│   └── worker.js           the optional traffic relay (one Cloudflare Worker)
+├── vendor/
+│   └── maplibre/           MapLibre GL JS 6.21 (BSD-3), loaded with the developer map
 └── test/
-    ├── engine.test.mjs      76 checks on the pure math
-    ├── render.test.mjs      headless draw test, 13 scenarios
-    ├── minimap.test.mjs     map projection + relief, 16 checks
-    └── integration.test.mjs mocked-network data flow (npm test)
+    ├── geomagnetic.test.mjs  official NOAA WMM test values, 21 checks
+    ├── sun.test.mjs          solar geometry from first principles, 31 checks
+    ├── poi.test.mjs          points of interest, 40 checks
+    ├── engine.test.mjs       89 checks on the horizon engine
+    ├── cards.test.mjs        every word and figure on the cards, 141 checks
+    ├── traffic.test.mjs      traffic feed, trails, motion and visibility, 107 checks
+    ├── relay.test.mjs        the relay against fake upstreams, 45 checks
+    ├── render.test.mjs       headless draw test, 33 scenarios
+    ├── minimap.test.mjs      map projection + relief, 17 checks
+    ├── devmap.test.mjs       developer map maths, shading, gestures, detailed map, 92 checks
+    ├── places.test.mjs       place search and coordinate parsing, 51 checks
+    └── integration.test.mjs  mocked-network data flow (npm test)
 ```
 
 ## Run it (2 minutes)
@@ -43,8 +88,9 @@ the app must be hosted — any static host works:
 
 **Option A — GitHub Pages (recommended, free, permanent)**
 1. Create a repository and upload this folder's contents (drag & drop works
-   on github.com — upload `index.html`, `manifest.webmanifest`, and the
-   `css/` and `js/` folders).
+   on github.com — `index.html`, `manifest.webmanifest`, `sw.js` and the
+   `css/`, `fonts/`, `js/` and `vendor/` folders are the app; `relay/` and
+   `test/` are optional).
 2. Repo → Settings → Pages → Source: *Deploy from a branch* → `main` / root.
 3. Open `https://<you>.github.io/<repo>/` on your phone. Done.
 
@@ -64,18 +110,18 @@ Easier: use one of the hosted options above.
 
 ## Using it
 
-**Try it indoors first.** On the start screen tap **Try an example** (a
-viewpoint in Romsdalen) then **Virtual panorama** — you'll see the whole
+**Try it indoors first.** On the start screen tap **Try Romsdalen** (a
+viewpoint at Åndalsnes) then **Explore in 3D** — you'll see the whole
 pipeline work on any device, no GPS or camera needed. Drag to look around,
 scroll or pinch to zoom.
 
 Then, for real:
 
 1. Open the URL on your phone, **outdoors with a view**.
-2. Tap **Start camera view**, grant motion, camera and location permissions.
+2. Tap **Open the camera**, grant motion, camera and location permissions.
 3. Wait a few seconds: tiles download in parallel with a `23 / 99 tiles`
    counter, then the skyline is traced. **Cancel** backs out if anything stalls.
-4. Point at the mountains. The orange-to-blue contour is the computed
+4. Point at the mountains. The pink-to-blue contour is the computed
    terrain silhouette; labels mark visible summits.
 
 The screen is kept awake while the camera view is running, and the app stops
@@ -88,24 +134,81 @@ the taller one leaves no trace at all — no contour, no label, nothing. The
 faint inner lines are the top edges of the landforms in front of the
 skyline: the near ridge, then whatever shows above it, and so on.
 
-**Color = distance.** Amber parts of the contour are nearby ridges; glacial
-blue parts are far away — the legend at the bottom left gives the scale.
+**Color = distance.** Alpenglow-pink parts of the contour are nearby ridges; glacial
+blue parts are far away — the range rings on the toposcope map use the same
+colours, so they double as the scale.
 
 **The instruments are world-anchored.** The compass ribbon rides the true
 horizon and tilts with the phone, so a tick sits exactly above the terrain
 bearing that direction. Aim steeply up and the ribbon slides to the edge of
 the view and goes dashed — still exact in azimuth, just no longer on the
 horizon. The pitch ladder down the left side reads your aim in degrees above
-or below horizontal, with 0° marked in amber. Both can be turned off in
+or below horizontal, with 0° marked in pink. Both can be turned off in
 Settings.
 
-**Aim the crosshair** at a summit for its info card, or tap a label.
-Aiming at an unlabeled part of the ridge shows its distance and height.
+**Aim the crosshair** at anything — a summit, one of your points, or bare
+skyline — and a one-line card follows it: what it is, how high, how far.
+Tap that line, or any label in the view, for the full card (next section).
+
+### Information cards
+
+The full card answers the question this whole app is built on — *can I see
+it from here, and if not, why not?* — and then gives you what you would
+want to do about it.
+
+- **Where it is, in words.** "On your skyline, 21.3 km to the
+  west-south-west." "In front of the skyline…", "Out of sight from here…".
+  Unnamed skyline borrows the nearest named summit ("near Vesletind"); open
+  sea reads as the sea horizon.
+- **How high**, and how much **above or below you** (measured from your eye,
+  so it stays right when you fly up). Heights that come from the terrain
+  model rather than a surveyed map value carry a ≈. Prominence is shown where
+  OpenStreetMap has it.
+- **The line of sight, as a cross-section** from your boots to the target.
+  Ground you can see is drawn lit, in the same near-to-far colours as the
+  contour in the view; *dead ground* hidden behind crests is drawn dark; the
+  sight line bows with the Earth's curve. When something is in the way the
+  card says what and where — "Hidden behind a 2 078 m rise 13.7 km out" —
+  and the blocked stretch of the line is dashed red; "Just clears a rise…"
+  when it is close. Heights are stretched to make the shape readable, and the
+  card says by how much. **Run a finger along it** (or use the arrow keys) to
+  read the height and visibility of any point on the way.
+- **The figures for a map and compass:** distance, true bearing, the bearing
+  to set **on a magnetic compass** (declination applied for where you are),
+  and how far to look up or down.
+- **Sun on the summit.** The app works the horizon out again *from the
+  target itself* and shows, on a 24-hour strip next to your own, when the sun
+  reaches and leaves it — "The summit keeps the sun 1 h 43 min after it leaves
+  you" is alpenglow, and worth staying out for. Valleys in shade all day are
+  told what they are missing.
+- **Your notes.** A point you marked on a named summit becomes part of that
+  summit's card.
+- **Actions.** *Mark it* (a new point, pre-filled), *Stand on top* / *Stand
+  there* (walks you to it in 3D — with a **Go back** — or, from the camera
+  view, opens the 3D view standing on it), *Share* (a sentence plus a link
+  that opens this app where you stand, facing the subject), copy coordinates,
+  and links to OpenStreetMap and Wikipedia where mapped.
+
+In the 3D view the panorama turns so the subject sits in the strip of view
+above the card. Over the camera nothing moves — the drawing stays locked to
+the picture. Close the card with ✕, **Esc**, the back gesture, a pull on its
+header, or a tap on the landscape.
+
+### True north
+
+Your phone's compass points at **magnetic** north, which is not where north
+is. In Norway the difference runs from about 4° in Åndalsnes to over 11° in
+Tromsø — enough to rotate the whole contour off the ridges. The app corrects
+for it using the World Magnetic Model, computed on the spot from your
+position and today's date, and shows the correction it applied in Settings.
+
+That removes the systematic part of the error. What's left is your phone's
+own compass hardware, which is what the calibration below is for.
 
 ### Calibration (important!)
 
-Phone compasses are routinely 5–15° off (metal, magnets, calibration state).
-That's why every app like this needs a nudge:
+Phone compasses are still a few degrees off even after that (metal, magnets,
+calibration state). That's why every app like this needs a nudge:
 
 - **Tap ⌖ (auto-align)** while pointing at a clear, well-lit ridge: the app
   detects the real skyline in the camera frame, matches it against the
@@ -140,18 +243,73 @@ The app itself also works offline after the first visit (add it to your
 home screen for a fullscreen experience). The battery-friendly render loop
 only redraws when the view actually moves.
 
-### The map
+### The sun
 
-A plan view sits at the bottom of the screen, shaded straight from the same
-elevation data (so it needs no extra downloads):
+A printed sunset time assumes a flat sea horizon. Under a mountain wall the
+sun can go an hour and a half early; on a summit it hangs on long after the
+valley is dark. The app already knows the elevation angle of the terrain in
+every direction, so it gives you the real answer:
 
-- **you** are the amber dot at the centre, north is up
-- the **orange outline** is your viewshed — how far you can see in every
+- the sun's **track across the sky** for the day, drawn solid where the sun
+  clears the terrain and dashed where the ridges hide it
+- a ring with a time where the track crosses the skyline — **the moment the
+  sun actually appears and disappears from where you are standing**
+- the sun's position right now, dimmed to an outline when terrain is in the
+  way, and hour marks along the arc
+- in the virtual panorama the terrain is lit from the sun's real direction,
+  so the slopes that are bright on screen are the slopes that are bright
+  outside
+
+Drag the **time slider** to move through the day and watch the light move
+with it; **now** snaps back to the present. Midnight sun and polar night are
+handled, and so is their local equivalent — in a deep enough valley the bar
+simply reads "never clears the ridges", which in a Norwegian winter is the
+honest answer.
+
+### Your own points
+
+Tap **✚**, aim at a spot on the mountain, and tap it. The app works out
+exactly which piece of ground you pointed at — position, height and distance
+— and opens an editor where you can name it, write whatever you want to
+remember, and pick a kind (summit, hut, water, route, camp, hazard,
+viewpoint, or a plain note).
+
+After that the point lives on the landscape:
+
+- it appears as a lichen chip wherever that ground is on screen, with a dot
+  on the chip when there is a note to read
+- aim at it to see its note in the peek; tap it for its full card (note,
+  line of sight, light) with an **Edit** button — double-tap still edits
+- it shows on the plan view as a small lichen diamond
+- **it is only drawn when the ground it marks can actually be seen from where
+  you stand.** Walk behind a ridge and the note goes away with the place it
+  describes. Settings has a switch to show hidden ones anyway.
+
+You can also tap the map while ✚ is armed, to mark somewhere you are not
+looking at. **Esc** cancels.
+
+Points are kept in this browser, on this device — which is convenient and
+also fragile, since clearing site data takes them with it. **Export** writes
+them to a JSON file; **Import** reads one back, skipping anything already
+there, so sending your points to a friend or moving them to a new phone is a
+file and two taps.
+
+### The toposcope
+
+The round plan view in the bottom corner is shaded straight from the same
+elevation data, so it needs no extra downloads:
+
+- **you** are the dot at the centre, north is up, and the rose pointer on the
+  bearing ring is the way you are facing
+- the **dashed range rings** are tinted in the same distance colours as the
+  skyline — so the map is also the legend: a ridge drawn in the colour of the
+  20 km ring is 20 km away
+- the **pale outline** is your viewshed — how far you can see in every
   direction. Its lobes run down the valleys; the notches are where a
   mountain cuts the view short. Rise into the air and watch it balloon.
-- the pale wedge is the slice you are looking at right now
-- white triangles are the visible summits
-- **⌄** collapses it; the toggle is in Settings, or press **M**
+- the rose wedge is the slice you are looking at right now
+- white triangles are visible summits, lichen diamonds are your points
+- **⌄** folds it away to a small button; the toggle is in Settings, or press **M**
 
 ### Moving around (virtual panorama)
 
@@ -175,11 +333,185 @@ mountains in front of you. Flying is reset when you start the camera.
 ### Virtual panorama mode
 
 Works on any device, no sensors needed: enter coordinates (or use GPS) and
-the terrain is drawn as a shaded 3D landscape from that point — lit from the
-north-west, hazed by distance, with the near ridges overlapping the far ones
-exactly as they would in life. Drag to look around, scroll or pinch to zoom,
+the terrain is drawn as a shaded 3D landscape from that point — lit by the
+real sun, hazed by distance, with the near ridges overlapping the far ones
+exactly as they would in life.
+
+**The sky keeps time.** Its colour follows the sun's actual elevation for
+your position and the time on the slider: blue at midday, warm toward the
+horizon in the evening, rose and violet through twilight, and stars once it
+is properly dark — fixed on the sky, so they turn as you look around, and
+hidden behind the ridges like everything else. The far ridges fade into the
+same haze colour as the horizon above them. In a Norwegian June the sun only
+dips a few degrees below the horizon, so you get the white night instead of
+stars; in January the dusk comes at lunchtime. Drag to look around, scroll or pinch to zoom,
 and move around as above. Great for previewing a summit view before a hike.
 Shareable: `index.html?lat=62.5675&lon=7.687&virtual=1`.
+
+### Developer map
+
+A tool for trying the app anywhere without going there. Switch it on in
+**Settings → Developer → Developer map**; then a tap on the compass map
+opens a full-screen map (a drag on the compass still walks, as before).
+
+**The map** is a real one: towns, roads, paths, lakes, rivers and peak
+names from OpenStreetMap, served as an open vector map by
+[OpenFreeMap](https://openfreemap.org) — free, open source, no account or
+key — and drawn by [MapLibre GL](https://maplibre.org), with the
+skyline's own elevation tiles laid in as hill shading. The layers button
+switches to **Norway topo**, Kartverket's topographic map with marked
+paths, contour lines and every farm, lake and summit name (Norway only).
+
+- **search** at the top: a town ("Åndalsnes"), a peak, a lake, a hut — or
+  coordinates, typed any common way: `62.5675, 7.687`, `62,5675 7,687`,
+  `62.5675N 7.687E`, `62°34'03"N 7°41'13"E`. Summits in view and your own
+  points come first. Choosing a result flies there and drops the marker.
+- **drag** to move around, **pinch**, **scroll** or **+ / −** to zoom.
+  Zooming here only changes this map: the camera view's zoom and the
+  viewing distance stay as they were.
+- around the viewpoint: the dashed circle is how far the view reaches, the
+  outline is the **viewshed** — the ground you can actually see from there
+  (hidden ground is shaded) — the rose wedge is where you face, and aircraft
+  and ships are drawn with their trails
+- **tap** to place a marker; the card tells you what it is, how far and
+  which way, and how high the ground is there. **View from here** moves the
+  viewpoint to it; **⌖** brings the map back to the viewpoint.
+- in **camera view** the marker stands in for your GPS position — handy for
+  checking the overlay against somewhere far away — until you open the map
+  again and choose **Back to GPS**
+- on a keyboard: arrows pan, **+ / −** zoom, **Esc** closes
+
+The map library (about 1.6 MB) is part of the app and only loads the first
+time the map opens. The map itself needs a connection; without one you get
+terrain shading from the elevation tiles you have already loaded, and
+without WebGL the simpler terrain map. Place search needs a connection
+too, but coordinates and your own points work offline.
+
+## Live aircraft and ships
+
+Turn this on and the aircraft and ships around you are drawn where they
+actually are — over the camera, in the 3D view and on the map:
+
+- **aircraft** as a small plane seen from below, pointing the way it is
+  flying (helicopters have a shape of their own), labelled with the callsign
+  or registration and the height
+- **ships** side-on and bow first, labelled with the name and speed
+- anything **behind a mountain** as a dashed outline: it is there, but you
+  will not see it from where you stand. It is the same test the contour uses.
+
+Aim at one, or tap it, for its card: what it is ("Airbus Helicopters H135"),
+where it is in words ("In the air 26.4 km to the north-east, heading
+south-west"), height, speed and climb, or for a ship its speed, course,
+status and destination, plus a link to follow it on a live map. The card
+keeps itself up to date while it is open. Between updates — every 10 s for
+aircraft, every 30 s for ships — each one is carried along its course, so
+the icons glide instead of jumping. Two switches in **Settings → Live
+traffic** turn each kind on and off.
+
+Behind each one runs a thin **trail**: where it has been since you opened
+the view, fading towards its tail — about two minutes behind an aircraft, a
+quarter of an hour behind a ship — on the map as well as in the view. The
+feeds carry no history, so a trail starts short and grows. Where a trail
+passes behind a mountain it is dashed, like a hidden icon. **Trails behind
+them** in the same settings turns them off.
+
+### Why it needs a relay
+
+The data is free, but a web page is not allowed to read it directly:
+
+- the open aircraft feeds (airplanes.live, adsb.fi, adsb.lol, OpenSky) don't
+  send the CORS header that lets a page read another site's data
+- Norway's open ship data (AIS from the Norwegian Coastal Administration,
+  served by BarentsWatch) needs a client secret — and anything inside a web
+  page can be read by anyone who opens it
+
+So the app asks through a relay: [`relay/worker.js`](relay/worker.js), one
+small Cloudflare Worker you deploy once on the free plan. It asks only for
+the area around you, keeps only the fields the app draws, adds the CORS
+header, and holds your BarentsWatch secret where no page can see it. It has
+no database and keeps no logs of its own. The feeds see the relay, not your
+phone, and the relay rounds your position to about 100 m before asking for
+aircraft (the ship list is fetched whole, so your position is not sent at all).
+
+### Set it up (about five minutes)
+
+**Aircraft** need nothing but the relay:
+
+1. Make a free account at [dash.cloudflare.com](https://dash.cloudflare.com).
+2. Open **Workers & Pages** → **Create application** → start with **Hello
+   World**. Name it — say `skyline-traffic` — and **Deploy**.
+3. On the Worker's page choose **Edit code**, replace everything in the
+   editor with the contents of [`relay/worker.js`](relay/worker.js), and
+   **Deploy** again.
+4. Copy the Worker's address from its page. It looks like
+   `https://skyline-traffic.<your-name>.workers.dev`.
+5. In the app open **Settings → Live traffic**, paste the address and tap
+   **Test**. "The relay works for aircraft" means you are done: aircraft
+   appear within ten seconds of opening a view.
+
+**Ships** (Norwegian waters) also need a free BarentsWatch AIS client:
+
+6. Register at [barentswatch.no](https://www.barentswatch.no) and open
+   **My page** ([barentswatch.no/minside](https://www.barentswatch.no/minside)).
+   Under **API access (for developers)** choose **New client**, make it an
+   **AIS client** (not an API client), and choose a password for it — that
+   password is the client secret.
+7. Copy the **Client ID** shown on My page. It is your e-mail address, a
+   colon and the client's name: `kari@example.com:skyline`.
+8. In Cloudflare: your Worker → **Settings** → **Variables and Secrets** →
+   **Add**. Type **Secret**, name `BW_CLIENT_ID`, value the client ID. Add a
+   second secret, `BW_CLIENT_SECRET`, with the password. **Deploy**.
+9. Back in the app, tap **Test** again: "The relay works: aircraft and ships
+   are ready."
+
+**Optional: keep the relay to yourself.** Anyone who learns its address can
+use it. The data is public anyway, but they would be spending your free
+quota. Under **Variables and Secrets** add one of type **Text** named
+`ALLOW_ORIGIN`, holding the address you open the app from — just the scheme
+and host, `https://kari.github.io`, not the full page address (separate
+several with commas) — and **Deploy**. Other sites are then refused, and
+told why.
+
+From a terminal instead of the dashboard:
+
+```bash
+npx wrangler deploy relay/worker.js --name skyline-traffic --compatibility-date 2026-12-01
+npx wrangler secret put BW_CLIENT_ID --name skyline-traffic       # ships only
+npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
+```
+
+### What to expect
+
+- **Aircraft** come from volunteers' ADS-B receivers: airplanes.live first,
+  then adsb.fi and adsb.lol if it doesn't answer. High-flying airliners are
+  usually covered. Low flyers — a helicopter deep in a valley, a small plane
+  among the peaks — only show where some receiver has a line of sight to
+  them, so some will be missing, and aircraft that don't broadcast ADS-B
+  never appear.
+- **Heights** are the aircraft's own GPS height where it sends one, otherwise
+  its pressure altitude, which can be out by a hundred metres or more in a
+  deep low.
+- **Ships** come from the Norwegian Coastal Administration's open AIS data —
+  coastal stations in Norway and on Svalbard, offshore stations and Norwegian
+  satellites — for the Norwegian economic zone. Elsewhere there are no ships.
+  The open data leaves out fishing vessels under 15 m and leisure and sailing
+  craft under 45 m.
+- **Positions are a few seconds to a few minutes old.** The app carries each
+  one forward along its course for a while (aircraft up to 45 s, ships up to
+  5 min) and stops drawing anything it has not heard from in a minute
+  (aircraft) or half an hour (ships).
+- **Free-plan limits.** Cloudflare's free plan allows 100,000 requests a day
+  and 10 ms of CPU time per request. One phone with both kinds switched on
+  makes about 480 requests an hour, so even a full day stays far inside it.
+  The heaviest job is reading the ship list: BarentsWatch's latest-position
+  list is the whole fleet at once, a few thousand vessels, which took 3–6 ms
+  in a test with synthetic data.
+  The relay does it at most every 20 seconds and shares the result. If ships
+  keep failing while aircraft work (the app tells you so), the Worker's logs
+  will show requests ending in a CPU-limit error; the $5-a-month Workers
+  Paid plan lifts the limit.
+- **It is not for navigation.** Positions can be late, missing or wrong.
+  Never use this to keep clear of anything.
 
 ## How it works
 
@@ -189,7 +521,10 @@ Shareable: `index.html?lat=62.5675&lon=7.687&virtual=1`.
    will touch is worked out up front and downloaded 10 at a time, so the
    march itself never waits on the network — about 100 tiles for a 50 km
    view, roughly 8× faster than fetching them as needed. Zoom 12 near you,
-   coarser far away.
+   coarser far away. The tiles include the depth of the sea floor; depths are
+   lifted to sea level on load, because from a shore (or a ferry) what you
+   see is the water's surface — a fjord is flat water, not a canyon. The cost
+   is that dry land below sea level, such as the Dead Sea shore, reads as 0 m.
 2. **Visibility** — from your position (your elevation is read from the DEM,
    plus eye height) one ray is cast per 0.3° of azimuth, 1200 in all.
    Marching outward, a sample counts as visible only when its *apparent
@@ -221,13 +556,73 @@ Shareable: `index.html?lat=62.5675&lon=7.687&virtual=1`.
    screen-up axis as the aim approaches vertical, which keeps the readout
    steady when you point at a summit overhead (plain `atan2(f.x, f.y)` spins
    on sensor noise there).
-7. **Auto-align** — one camera frame is scanned per pixel column for the
+7. **True north** — the World Magnetic Model (WMM2025) evaluated directly: a
+   spherical-harmonic expansion of the Earth's field to degree 12, carried
+   from the 2025 epoch to today by the published secular-variation terms.
+   About 3 KB of coefficients, no network. Checked against the official
+   NOAA/NGA test values — all 100 points, field components exact to 0.00 nT.
+   The model expires in November 2029; past that the app says so and stops
+   correcting rather than applying a stale figure.
+8. **The sun** — the NOAA solar position algorithm, cross-checked against an
+   independent implementation (agreement within 0.02° wherever the sun is
+   more than 2° up; nearer the horizon the two differ by up to half a degree
+   purely in how they model refraction, which real air varies by more than
+   that anyway). Rise and set times come from scanning the sun's track for
+   where it crosses the horizon engine's own terrain angles, refined by
+   bisection.
+9. **Picking a point** — a tap is turned into a world direction through the
+   same pinhole camera the terrain is drawn with, and that direction is
+   looked up in the ray's visible profile to get the distance to the ground.
+   The height comes back out of the viewing geometry rather than a fresh
+   elevation lookup, so a marked point sits exactly on the surface that was
+   drawn. Against a synthetic landscape the picked height is within a few
+   metres of the real terrain half the time and within 40 m at worst.
+10. **Information cards** — the cross-section samples the terrain at 161
+   points along the sight line and replays the horizon engine's visibility
+   rule along it; the tightest point is then re-examined at 16× the density
+   so a sharp ridge's real top is found. Where the app has already judged a
+   summit visible or a point hidden, the card agrees with it rather than
+   contradicting the label by a hair. A "rise in the way" must be a landform
+   of its own — the line has to dip away behind it — so a summit's own
+   shoulder never counts. Summit light uses a second, cheap horizon computed
+   from the target (one ray per degree, coarse tiles, ~30 downloads at most,
+   never lower than the sea's own horizon from that height).
+11. **Auto-align** — one camera frame is scanned per pixel column for the
    sky/terrain boundary (luminance + blue-channel step). The computed
    skyline is slid across the detected one; the shift minimizing a trimmed
    mean of vertical residuals is the yaw error, the median residual the
    pitch error. A confidence gate (distinct cost minimum, sub-degree
    residual) rejects clouds, fog and featureless ridges instead of
    guessing.
+12. **Live traffic** — the relay answers `/aircraft` and `/vessels` for a
+   point and a radius. Aircraft come from the ADSBExchange-v2-style `point`
+   queries of the community feeds, tried in turn and trimmed to the 20
+   fields the app uses; ships from BarentsWatch's latest-position list,
+   signed in with OAuth client credentials, cached for 20 s, cut to the
+   circle and sorted by distance. The app converts feet, knots and ft/min to
+   SI and corrects for a phone whose clock is off using the relay's own
+   timestamp, then carries each target forward along a great circle. Every
+   frame it is projected through the same pinhole camera as the terrain, and
+   judged hidden when its line of sight passes below the skyline in its
+   direction *and* the ray-march's visible ground along that line ends
+   nearer than the target. Ships are judged from 6 m above the water, so a
+   hull on the sea horizon behaves like one. **Trails** are the reported
+   positions kept per target (deduplicated, aged out, capped at 40–60
+   points); each point is placed by the same rule as its target, once per
+   viewpoint, and drawn as gradient-faded runs.
+13. **Developer map** — Web Mercator over the same Terrarium tiles, fetched
+   at the whole zoom nearest the view and scaled for the fraction, with
+   coarser tiles stretched in while finer ones load. Each tile is decoded
+   and hillshaded once (one-sided differences at its edges, so tiles meet
+   without seams; relief exaggerated more the further out you zoom) and
+   kept in a small cache. Pinch and scroll zoom about the point under the
+   fingers; the map's zoom is separate state that never reaches the view.
+   That canvas map is now the fallback: where WebGL works, MapLibre draws
+   OpenFreeMap's vector style with the same elevation tiles slid in as a
+   hillshade layer under roads and labels, and the viewpoint, viewshed,
+   traffic and marker are drawn on a canvas laid over it with
+   `map.project`. A topo base that loads no tile at all (no network, or no
+   CORS from the server) hands back to the open map.
 
 ## Development
 
@@ -235,7 +630,7 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # 63 math checks, 13 render scenarios, 8 integration checks
+npm test        # ~640 checks: maths, cards, traffic + trails + relay, developer map + search, sun, magnetic model, render and map smoke, integration
 ```
 
 ## Troubleshooting
@@ -255,8 +650,25 @@ npm test        # 63 math checks, 13 render scenarios, 8 integration checks
 | Works at home, blank in the mountains | No signal and the area wasn't cached yet — open the area once while online (virtual mode counts). |
 | Blocky far ridges | Expected: far terrain uses ~70 m/pixel data. |
 | Stair-stepping on a slope edge in the 3D view | The view is computed on a 0.3° grid of rays; the step is that grid. The contour line itself is smoothed. |
+| Sunset time differs from an almanac | That's the point — the almanac assumes a flat horizon, this uses the ridge in front of you. Compare against the flat figure by flying up. |
+| "never clears the ridges" | In winter at these latitudes the sun may genuinely never clear the valley walls. Fly up a few hundred metres and watch it reappear. |
+| A point I saved has disappeared | You have moved, and the ground it marks is now behind something. Settings → "Include points hidden behind terrain". |
+| "No room left in this browser's storage" | Export your points, then delete a few. Long notes and many points add up. |
+| My points vanished after clearing site data | They live in the browser only. Export regularly — that file is the backup. |
 | Map corners look flat/grey | Terrain is downloaded in a circle around you, so the square corners of the map may have no data. |
 | iOS: nothing moves | The motion permission prompt was dismissed. Settings → Safari → Motion & Orientation Access, or reload and tap Allow. |
+| A card says "Working out the light there…" for a while | It is fetching a few coarse tiles around the target to compute its own horizon. Offline, it says so instead. |
+| Share copies text instead of opening a share sheet | That browser has no share sheet (most desktops); paste the copied text anywhere. |
+| Live traffic: "Could not reach the relay" | Check the address — copy it from the Worker's page; it starts with `https://` and ends in `.workers.dev`. A typo and a Worker that was never deployed look the same from the app. |
+| Live traffic: "…only serves the sites named in its ALLOW_ORIGIN setting" | `ALLOW_ORIGIN` must match the address you open the app from: scheme and host only, e.g. `https://kari.github.io`. |
+| Live traffic: "Ships need a BarentsWatch client on your relay" | Add `BW_CLIENT_ID` and `BW_CLIENT_SECRET` to the Worker and deploy — see [Live aircraft and ships](#live-aircraft-and-ships). |
+| Live traffic: "BarentsWatch refused the client id or secret" | The client must be an **AIS** client, not an API client, and the id is the whole `email:name` string. |
+| "Ships: the relay works for aircraft but failed on the ship list" | It most likely ran out of CPU time reading the ship list — see "Free-plan limits" under [Live aircraft and ships](#live-aircraft-and-ships). If so, the Worker's logs in the Cloudflare dashboard show requests ending in a CPU-limit error. |
+| An aircraft I can hear isn't drawn | No receiver hears it, or it doesn't broadcast ADS-B; it won't be on globe.airplanes.live either. Low flyers in valleys are often missed. |
+| Developer map shows terrain only, and says so | It could not fetch the map style: no connection, or OpenFreeMap is down. The shading still works from cached elevation tiles. |
+| "Kartverket's topo map would not load here" | Kartverket's tiles did not reach this browser (offline, or their server refused this site). The open map is back; try topo again later. |
+| Place search says it "did not answer" | Photon is busy or down; press **Enter** to ask Nominatim instead, or type coordinates. |
+| A plane is drawn a little off the real one | Its position is seconds old and carried forward, and its height may be pressure altitude. A degree or two is normal; if the ridges are off too, re-align. |
 
 ## Data credits & licenses
 
@@ -265,4 +677,26 @@ npm test        # 63 math checks, 13 render scenarios, 8 integration checks
   Attribution appreciated: "Terrain Tiles by Mapzen / AWS Open Data".
 - Peaks: **© OpenStreetMap contributors**, ODbL — via the Overpass API
   (please be gentle; it's a community service).
+- Magnetic declination: **World Magnetic Model 2025**, NOAA NCEI / NGA /
+  British Geological Survey. A work of the US Government, in the public
+  domain; the coefficients are used unmodified.
+- Aircraft (optional, through your relay): **airplanes.live**, **adsb.fi**
+  and **adsb.lol** — community networks of volunteer ADS-B receivers. Their
+  APIs are free for personal, non-commercial use; every card names the
+  network its data came from and links to that network's live map. If you
+  use this a lot, think about feeding one with a receiver of your own.
+- Ships (optional, through your relay): open AIS data from the **Norwegian
+  Coastal Administration (Kystverket)**, via **BarentsWatch**, under the
+  Norwegian Licence for Open Government Data (NLOD).
+- Developer map: **OpenFreeMap** (openfreemap.org) vector tiles and Liberty
+  style, © **OpenMapTiles**, data © **OpenStreetMap** contributors (ODbL) —
+  provided as is, free and without keys; drawn by **MapLibre GL JS** (BSD
+  3-Clause, in `vendor/maplibre`). Norway topo: © **Kartverket**, CC BY 4.0.
+  Place search: **Photon** by komoot (photon.komoot.io), falling back to
+  **Nominatim** (nominatim.openstreetmap.org), both OpenStreetMap data —
+  used lightly: search waits until you pause typing, and Nominatim is only
+  asked when you press Enter.
+- Fonts: **Archivo** © The Archivo Project Authors and **Martian Mono** ©
+  The Martian Mono Project Authors, both under the SIL Open Font License 1.1
+  (full licences in `fonts/`).
 - App code: MIT — do what you like, a link back is appreciated.

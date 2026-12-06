@@ -43,11 +43,26 @@ export const AZ_STEP_DEG = 0.3;         // horizon angular resolution (1200 rays
 export const MAX_TILES = 700;           // hard safety cap on downloads
 export const BAND_FRACTIONS = [0.1, 0.3, 0.6, 1.0]; // distance bands of maxDist
 
-// Zoom by distance: fine mesh close by, coarser far away (keeps tile count sane)
-export function zoomForDistance(d) {
-  if (d < 8000) return 12;   // ~30 m/px at mid latitudes
-  if (d < 30000) return 11;
-  return 10;                 // ~70 m/px — plenty for a 40 km silhouette
+// Zoom by distance: fine mesh close by, coarser far away (keeps tile count
+// sane). Each band reaches out to `to` metres from wherever the march starts.
+export const ZOOM_BANDS = [
+  { to: 8000, z: 12 },       // ~30 m/px at mid latitudes
+  { to: 30000, z: 11 },
+  { to: Infinity, z: 10 },   // ~70 m/px — plenty for a 40 km silhouette
+];
+
+// A coarse set for side questions that only need the broad shape of the land
+// — "when does the sun reach that summit" — so asking one costs a handful of
+// tiles rather than a second full download.
+export const COARSE_BANDS = [
+  { to: 3000, z: 11 },
+  { to: 15000, z: 10 },
+  { to: Infinity, z: 9 },
+];
+
+export function zoomForDistance(d, bands = ZOOM_BANDS) {
+  for (const b of bands) if (d < b.to) return b.z;
+  return bands[bands.length - 1].z;
 }
 
 // ---------------------------------------------------------------------------
@@ -61,8 +76,17 @@ const DEFAULTS = {
   showRidges: true,
   showInstruments: true,   // compass ribbon + pitch ladder
   showMap: true,           // plan view at the bottom of the screen
+  trueNorth: true,         // correct the compass from magnetic to true north
+  showSun: true,           // sun track, disc and real sunset times
+  showPois: true,          // your own marks on the landscape
+  showHiddenPois: false,   // also show ones behind terrain
   eyeOffset: 0,            // metres above the ground: fly up for an overview
+  showAircraft: true,      // live traffic, once a relay is set (traffic.js)
+  showVessels: true,
+  showTrails: true,        // the line behind each aircraft and ship
+  trafficRelay: '',        // address of your own relay (relay/worker.js)
   includeUnnamed: false,
+  devMap: false,           // developer map: tap the compass for a big map of anywhere
   lastLat: null,
   lastLon: null,
 };

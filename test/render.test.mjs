@@ -6,12 +6,18 @@ import assert from 'node:assert';
 globalThis.window = globalThis;
 globalThis.screen = { orientation: { angle: 0 } };
 globalThis.devicePixelRatio = 2;
+// Node has no Path2D; record that the kind icons really are built and drawn.
+let pathsDrawn = 0;
+globalThis.Path2D = class Path2D {
+  constructor(d) { if (typeof d !== 'string' || !/^M/.test(d)) throw new Error(`bad path data: ${d}`); this.d = d; }
+};
 
 const { dirFromAzEl } = await import('../js/geo.js');
 const { Renderer } = await import('../js/renderer.js');
 
 let pass = 0;
 const ok = (cond, msg) => { assert(cond, msg); pass++; console.log('  ✓', msg); };
+const eq = (a, b, msg) => ok(a === b, `${msg} (got ${JSON.stringify(a)})`);
 
 // --- strict stub canvas ------------------------------------------------------
 let calls = 0;
@@ -32,20 +38,26 @@ function stubCtx() {
     clearRect: (...a) => num('clearRect', ...a),
     fillRect: (...a) => num('fillRect', ...a),
     setTransform: (...a) => num('setTransform', ...a),
-    beginPath: noop, closePath: noop, stroke: noop, fill: noop,
+    beginPath: noop, closePath: noop, stroke: (p) => { if (p instanceof Path2D) pathsDrawn++; }, fill: (p) => { if (p instanceof Path2D) pathsDrawn++; },
     save: noop, restore: noop, setLineDash: noop,
     moveTo: (...a) => num('moveTo', ...a),
     lineTo: (...a) => num('lineTo', ...a),
     quadraticCurveTo: (...a) => num('quadraticCurveTo', ...a),
-    arc: (...a) => num('arc', ...a),
+    arc: (...a) => num('arc', ...a.filter(v => typeof v !== 'boolean')),   // last arg: anticlockwise flag
     arcTo: (...a) => num('arcTo', ...a),
+    ellipse: (...a) => num('ellipse', ...a.filter(v => typeof v !== 'boolean')),
     rect: (...a) => num('rect', ...a),
     roundRect: (...a) => num('roundRect', ...a.filter(v => typeof v === 'number')),
     translate: (...a) => num('translate', ...a),
+    scale: (...a) => num('scale', ...a),
     rotate: (...a) => num('rotate', ...a),
     measureText: (t) => ({ width: String(t).length * 6 }),
     fillText: (t, x, y) => num('fillText', x, y),
     strokeText: (t, x, y) => num('strokeText', x, y),
+    createRadialGradient: (...a) => {
+      num('createRadialGradient', ...a);
+      return { addColorStop: (o, c) => { num('addColorStop', o); if (!/^(#|rgba?\()/.test(String(c))) throw new Error(`bad colour: ${c}`); } };
+    },
     createLinearGradient: (...a) => {
       num('createLinearGradient', ...a);
       return {
@@ -100,10 +112,40 @@ function basisFor(az, el, rollDeg) {
 }
 
 // --- run ------------------------------------------------------------------------
-const settings = { showLabels: true, showRidges: true, showInstruments: true, maxDist };
+const settings = { showLabels: true, showRidges: true, showInstruments: true, showSun: true, maxDist };
+
+// A real sun layer for the same day and place, so its drawing path is
+// exercised: track, hour ticks, horizon crossings and the disc.
+const { sunPath, terrainSunEvents, sunPosition } = await import('../js/sun.js');
+const SUN_DAY = new Date('2026-09-15T12:00:00Z');
+const sun = {
+  day: SUN_DAY,
+  path: sunPath(SUN_DAY, LAT, LON, horizon, 10),
+  events: terrainSunEvents(SUN_DAY, LAT, LON, horizon),
+  position: sunPosition(SUN_DAY, LAT, LON),
+};
 const renderer = new Renderer(canvas);
 renderer.setHorizon(horizon);
 renderer.setPeaks(peaks);
+renderer.setSun(sun);
+
+// A handful of the user's own points, at a mix of distances and kinds.
+const { POI_KINDS } = await import('../js/poi.js');
+const pois = [];
+for (let k = 0; k < 14; k++) {
+  const az = 150 + k * 7;
+  pois.push({
+    id: 'poi_' + k,
+    lat: LAT + 0.01 * Math.cos(k), lon: LON + 0.01 * Math.sin(k),
+    elev: 900 + k * 40,
+    title: k % 4 === 0 ? 'A rather long point name here' : `Point ${k}`,
+    note: k % 3 === 0 ? 'Something worth remembering' : '',
+    kind: POI_KINDS[k % POI_KINDS.length].id,
+    az, angle: horizon.skyline[Math.round(az / horizon.azStep) % horizon.n] * 0.8,
+    dist: 2000 + k * 1500, visible: true,
+  });
+}
+renderer.setPois(pois);
 
 const aims = [
   ['level, facing north', 0, 0, 0],
@@ -128,22 +170,170 @@ for (const [label, az, el, roll] of aims) {
       for (const hit of out.peakHits) {
         assert(Number.isFinite(hit.x) && Number.isFinite(hit.y), `${label}: bad peak hit position`);
       }
+      for (const hit of out.poiHits ?? []) {
+        assert(Number.isFinite(hit.x) && Number.isFinite(hit.y), `${label}: bad point hit position`);
+      }
     }
   }
   ok(true, `${label} — ar + virtual, three zoom levels`);
 }
 
+console.log('renderer.js — the sun layer at every hour of the day');
+{
+  for (let hour = 0; hour < 24; hour += 3) {
+    const t = new Date(SUN_DAY); t.setHours(hour, 0, 0, 0);
+    renderer.setSun({ ...sun, position: sunPosition(t, LAT, LON) });
+    for (const mode of ['ar', 'virtual']) {
+      const out = renderer.render({ basis: basisFor(190, 12, 0), focal: 680, mode, settings });
+      assert(Number.isFinite(out.heading), `sun hour ${hour}: bad readout`);
+    }
+  }
+  ok(true, 'sun track, crossings and disc drew cleanly at every hour, lit and unlit');
+  renderer.setSun(sun);
+
+// A handful of the user's own points, at a mix of distances and kinds.
+const { POI_KINDS } = await import('../js/poi.js');
+const pois = [];
+for (let k = 0; k < 14; k++) {
+  const az = 150 + k * 7;
+  pois.push({
+    id: 'poi_' + k,
+    lat: LAT + 0.01 * Math.cos(k), lon: LON + 0.01 * Math.sin(k),
+    elev: 900 + k * 40,
+    title: k % 4 === 0 ? 'A rather long point name here' : `Point ${k}`,
+    note: k % 3 === 0 ? 'Something worth remembering' : '',
+    kind: POI_KINDS[k % POI_KINDS.length].id,
+    az, angle: horizon.skyline[Math.round(az / horizon.azStep) % horizon.n] * 0.8,
+    dist: 2000 + k * 1500, visible: true,
+  });
+}
+renderer.setPois(pois);
+}
+
+console.log('renderer.js — the user\'s own points');
+{
+  const out = renderer.render({ basis: basisFor(180, 8, 0), focal: 680, mode: 'ar', settings });
+  ok(out.poiHits.length > 0, `points are hit-testable on screen (${out.poiHits.length} in view)`);
+
+  renderer.selectedPoiId = pois[3].id;
+  renderer.render({ basis: basisFor(180, 8, 0), focal: 680, mode: 'ar', settings });
+  ok(true, 'a selected point draws its filled chip');
+  renderer.selectedPoiId = null;
+
+  renderer.placing = true;
+  renderer.render({ basis: basisFor(180, 8, 0), focal: 680, mode: 'virtual', settings });
+  ok(true, 'the armed placing reticle draws');
+  renderer.placing = false;
+
+  // Live traffic: aircraft of every kind, ships moving both ways, one
+  // emergency, one hidden — all must draw, with hit targets for the visible.
+  {
+    const { placeTraffic } = await import('../js/traffic.js');
+    const mk = (kind, dist, az, alt, extra = {}) => {
+      const p = geo.destPoint(LAT, LON, dist, az);
+      return { kind, id: `${kind}:${dist}:${az}`, lat: p.lat, lon: p.lon, alt, speed: 120, track: (az + 90) % 360,
+        at: Date.now(), callsign: 'TEST1', name: 'MS TEST', mmsi: 1, hex: 'abc123', ...extra };
+    };
+    const items = [
+      mk('aircraft', 20000, 175, 9000),
+      mk('aircraft', 15000, 185, 4000, { category: 'A7', speed: 0 }),
+      mk('aircraft', 9000, 180, 2500, { emergency: 'general' }),
+      mk('aircraft', 9000, 182, null, { ground: true, speed: 4 }),
+      mk('vessel', 6000, 178, 0, { track: 270 }),
+      mk('vessel', 7000, 186, 0, { speed: 0 }),
+      mk('aircraft', 30000, 180, 50),                       // low and far: behind the hills
+    ];
+    renderer.traffic = placeTraffic(items, horizon, Date.now(), () => 0);
+    renderer.selectedTrafficId = renderer.traffic[0]?.id;
+    for (const mode of ['virtual', 'ar']) {
+      const r = renderer.render({ basis: basisFor(180, 12, 0), focal: 680, mode, settings });
+      ok(Array.isArray(r.trafficHits) && r.trafficHits.length >= 4, `${mode}: ${r.trafficHits.length} traffic targets drawn and hittable`);
+    }
+    ok(renderer.traffic.some(t => t.hidden), 'one of them is behind the terrain, and still draws (as an outline)');
+    renderer.traffic = [];
+    renderer.selectedTrafficId = null;
+  }
+
+  // Trails: a plane that swept round from behind the viewer, so part of its
+  // line is behind the camera, and a ship whose wake ran in behind a hill.
+  {
+    const { placeTraffic } = await import('../js/traffic.js');
+    const now = Date.now();
+    const p0 = geo.destPoint(LAT, LON, 20000, 175);
+    const plane = { kind: 'aircraft', id: 'a:trail', lat: p0.lat, lon: p0.lon, alt: 9000, speed: 230, track: 90, at: now, hex: 'abc' };
+    const sweep = [20, 90, 140, 160, 170].map(az => ({ ...geo.destPoint(LAT, LON, 20000, az), alt: 9000, at: now - 60000 }));
+    const s0 = geo.destPoint(LAT, LON, 30000, 180);
+    const ship = { kind: 'vessel', id: 'v:trail', lat: s0.lat, lon: s0.lon, alt: 0, speed: 6, track: 270, at: now, mmsi: 2 };
+    const wake = [190, 186, 183].map(az => ({ ...geo.destPoint(LAT, LON, 30000, az), alt: null, at: now - 300000 }));
+    renderer.traffic = placeTraffic([plane, ship], horizon, now, () => 0, (id) => (id === 'a:trail' ? sweep : wake));
+    renderer.selectedTrafficId = 'a:trail';
+    ok(renderer.traffic.every(t => t.trail?.length), 'both carry their trails into the renderer');
+    for (const mode of ['virtual', 'ar']) {
+      const before = calls;
+      renderer.render({ basis: basisFor(180, 10, 0), focal: 680, mode, settings });
+      ok(calls > before, `${mode}: trails draw, broken where they pass behind the camera`);
+    }
+    renderer.traffic = [];
+    renderer.selectedTrafficId = null;
+  }
+
+  // The line itself: breaks, dashes, halos under lines, fading to the tail.
+  {
+    const { strokeTrail } = await import('../js/mapmarks.js');
+    const log = [];
+    const colour = (st) => (typeof st === 'string' ? st : st.stops.at(-1));   // a gradient: its head end
+    const rec = {
+      beginPath() {}, moveTo() {}, lineTo() {}, save() {}, restore() {},
+      createLinearGradient() { const g = { stops: [], addColorStop(_, c) { g.stops.push(c); } }; return g; },
+      setLineDash(d) { log.push(['dash', d.length > 0]); },
+      stroke() { log.push(['stroke', colour(this.strokeStyle), this.lineWidth, this.strokeStyle]); },
+    };
+    const P = (x, y, hidden = false) => ({ x, y, hidden });
+    const runs = strokeTrail(rec, [P(0, 0), P(10, 0), null, P(30, 0), P(40, 0), P(50, 0, true), P(60, 0, true)],
+      { rgb: '1,2,3', top: 1, width: 1.5, maxJump: 100 });
+    eq(runs, 3, 'a gap behind the camera and a hidden stretch split the line into three runs');
+    const strokes = log.filter(l => l[0] === 'stroke');
+    const firstLine = strokes.findIndex(l => l[1].startsWith('rgba(1,2,3'));
+    ok(firstLine > 0 && strokes.slice(0, firstLine).every(l => l[1].startsWith('rgba(8,10,13')),
+      'every dark halo goes down before any line, so runs join without a seam');
+    ok(log.some(l => l[0] === 'dash' && l[1]), 'the hidden stretch is dashed');
+    const alpha = (c) => parseFloat(c.split(',')[3]);
+    const lines = strokes.filter(l => l[1].startsWith('rgba(1,2,3'));
+    const alphas = lines.map(l => alpha(l[1]));
+    ok(alphas[0] < alphas[1], `faint at the tail, firmer towards the head (${alphas.map(a => a.toFixed(2)).join(' → ')})`);
+    const g = lines[0][3];
+    ok(g.stops && alpha(g.stops[0]) < alpha(g.stops[1]), 'and smoothly along each stretch, not in steps');
+    eq(strokeTrail(rec, [P(0, 0), P(500, 0)], { rgb: '1,2,3', maxJump: 100 }), 0, 'a jump across the screen is not drawn');
+    eq(strokeTrail(rec, [P(0, 0)], { rgb: '1,2,3' }), 0, 'one point is not a line');
+  }
+
+  // A card open on bare skyline rings the spot it is about.
+  const at = out.center;
+  renderer.focus = { az: at.az, angle: at.angle, kind: 'ridge' };
+  renderer.render({ basis: basisFor(180, 8, 0), focal: 680, mode: 'virtual', settings });
+  renderer.focus = { az: 0, angle: -80, kind: 'ridge' };      // far out of view: nothing to draw
+  renderer.render({ basis: basisFor(180, 8, 0), focal: 680, mode: 'ar', settings });
+  ok(true, 'the focus ring for an open skyline card draws, in and out of view');
+  renderer.focus = null;
+
+  renderer.setPois([]);
+  const none = renderer.render({ basis: basisFor(180, 8, 0), focal: 680, mode: 'ar', settings });
+  ok(none.poiHits.length === 0, 'and with no points there is nothing to hit');
+  renderer.setPois(pois);
+}
+
 console.log('renderer.js — instruments can be switched off');
 {
   renderer.render({ basis: basisFor(0, 0, 0), focal: 680, mode: 'ar',
-    settings: { showLabels: false, showRidges: false, showInstruments: false, maxDist } });
-  ok(true, 'labels/ridges/instruments off still renders');
+    settings: { showLabels: false, showRidges: false, showInstruments: false, showSun: false, maxDist } });
+  ok(true, 'labels/ridges/instruments/sun off still renders');
 }
 
 console.log('renderer.js — survives an empty horizon');
 {
   const r2 = new Renderer(canvas);
   r2.setPeaks([]);
+  r2.setSun(sun);                 // a sun with no terrain under it
   const out = r2.render({ basis: basisFor(0, 0, 0), focal: 680, mode: 'ar', settings });
   ok(out.center === null, 'no horizon yet → no centre target, no crash');
 }
@@ -173,5 +363,7 @@ console.log('renderer.js — compass geometry (the bug that was fixed)');
   ok(Math.abs(p.x - linear) > 80,
     `linear approximation would have been ${Math.round(Math.abs(exact - linear))} px off at 40°`);
 }
+
+ok(pathsDrawn > 0, `kind icons were drawn from shared vector paths (${pathsDrawn} paths)`);
 
 console.log(`\nRENDER SMOKE: ${pass} scenarios OK, ${calls} draw calls checked`);

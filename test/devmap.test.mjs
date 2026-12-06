@@ -1,0 +1,337 @@
+// Developer map tests: the projection, zooming about a point, which tiles
+// cover the screen, the shading, and the gestures (with a fake canvas).
+import assert from 'node:assert';
+
+globalThis.window = globalThis;
+globalThis.devicePixelRatio = 1;
+
+const M = await import('../js/devmap.js');
+
+let pass = 0;
+const ok = (c, m) => { assert(c, m); pass++; console.log('  ✓', m); };
+const near = (a, b, tol, m) => ok(Math.abs(a - b) <= tol, `${m} (got ${typeof a === 'number' ? a.toFixed(4) : a}, want ${b}±${tol})`);
+const eq = (a, b, m) => ok(a === b, `${m} (got ${JSON.stringify(a)})`);
+
+const W = 390, H = 760;
+
+console.log('devmap.js — projection');
+{
+  for (const [lat, lon] of [[62.5675, 7.687], [-33.86, 151.21], [69.65, -179.9], [0, 0]]) {
+    for (const z of [3, 9.4, 13, 16]) {
+      const p = M.worldPx(lat, lon, z);
+      const q = M.fromWorldPx(p.x, p.y, z);
+      ok(Math.abs(q.lat - lat) < 1e-9 && Math.abs(q.lon - lon) < 1e-9, `round trip ${lat}, ${lon} at zoom ${z}`);
+    }
+  }
+  const view = { center: { lat: 62.5, lon: 7.7 }, zoom: 10.3 };
+  const c = M.toScreen(view, 62.5, 7.7, W, H);
+  ok(Math.abs(c.x - W / 2) < 1e-6 && Math.abs(c.y - H / 2) < 1e-6, 'the centre of the view is the middle of the screen');
+  const g = M.fromScreen(view, 40, 610, W, H);
+  const s = M.toScreen(view, g.lat, g.lon, W, H);
+  ok(Math.abs(s.x - 40) < 1e-6 && Math.abs(s.y - 610) < 1e-6, 'screen → ground → screen lands on the same pixel');
+  const north = M.toScreen(view, 62.6, 7.7, W, H), east = M.toScreen(view, 62.5, 7.8, W, H);
+  ok(north.y < H / 2 && Math.abs(north.x - W / 2) < 1e-6 && east.x > W / 2, 'north is up, east is right');
+  const wrap = M.toScreen({ center: { lat: 65, lon: 179.95 }, zoom: 8 }, 65, -179.95, W, H);
+  ok(wrap.x > W / 2 && wrap.x < W, 'across the date line the map wraps instead of jumping round the world');
+  near(M.metresPerPx(0, 0), 156543.03, 0.01, 'zoom 0 on the equator: 156.5 km a pixel');
+  near(M.metresPerPx(60, 10), 156543.03392 * 0.5 / 1024, 1e-6, 'and half that per pixel at 60° north, divided by 2^zoom');
+}
+
+console.log('devmap.js — moving and zooming');
+{
+  const view = { center: { lat: 62.5, lon: 7.7 }, zoom: 9 };
+  const under = M.fromScreen(view, 100, 200, W, H);
+  const panned = M.panBy(view, 60, -25);
+  const s = M.toScreen(panned, under.lat, under.lon, W, H);
+  ok(Math.abs(s.x - 160) < 1e-6 && Math.abs(s.y - 175) < 1e-6, 'a drag carries the ground with the finger');
+  eq(panned.zoom, 9, 'and leaves the zoom alone');
+
+  const anchor = M.fromScreen(view, 300, 120, W, H);
+  for (const z of [5.5, 12.25, 15]) {
+    const v = M.zoomAbout(view, z, 300, 120, W, H);
+    const a = M.toScreen(v, anchor.lat, anchor.lon, W, H);
+    ok(Math.abs(a.x - 300) < 1e-6 && Math.abs(a.y - 120) < 1e-6, `zooming to ${z} keeps the ground under the fingers in place`);
+  }
+  eq(M.zoomAbout(view, 40, 0, 0, W, H).zoom, M.MAX_ZOOM, `zoom stops at ${M.MAX_ZOOM}`);
+  eq(M.zoomAbout(view, -4, 0, 0, W, H).zoom, M.MIN_ZOOM, `and at ${M.MIN_ZOOM} going out`);
+
+  const z = M.zoomToFit(62.5, 50000, 390);
+  near((2 * 50000) / M.metresPerPx(62.5, z), 390, 1e-6, 'zoom-to-fit puts a 50 km radius across the screen');
+}
+
+console.log('devmap.js — tiles on screen');
+{
+  const view = { center: { lat: 62.5, lon: 7.7 }, zoom: 9.4 };
+  const { z, tiles, scale } = M.visibleTiles(view, W, H);
+  eq(z, 9, 'tiles come from the nearest whole zoom');
+  near(scale, 2 ** 0.4, 1e-9, 'drawn a little larger to make up the fraction');
+  const left = Math.min(...tiles.map(t => t.sx)), top = Math.min(...tiles.map(t => t.sy));
+  const right = Math.max(...tiles.map(t => t.sx + t.size)), bottom = Math.max(...tiles.map(t => t.sy + t.size));
+  ok(left <= 0 && top <= 0 && right >= W && bottom >= H, `${tiles.length} tiles cover the whole screen`);
+  ok(tiles.every(t => t.x >= 0 && t.x < 2 ** z && t.y >= 0 && t.y < 2 ** z), 'every tile exists at that zoom');
+  const deep = M.visibleTiles({ center: { lat: 62.5, lon: 7.7 }, zoom: 15.8 }, W, H);
+  eq(deep.z, 13, 'past zoom 13 the finest tiles are enlarged instead');
+  const wrap = M.visibleTiles({ center: { lat: 60, lon: 179.99 }, zoom: 4 }, W, H);
+  ok(wrap.tiles.some(t => t.x === 0) && wrap.tiles.some(t => t.x === 15), 'at the date line tiles come from both ends of the world');
+  const pole = M.visibleTiles({ center: { lat: 84.9, lon: 0 }, zoom: 3 }, W, H);
+  ok(pole.tiles.every(t => t.y >= 0), 'no rows above the top of the world are asked for');
+}
+
+console.log('devmap.js — shading');
+{
+  eq(M.tintFor(0).join(), M.tintFor(-20).join(), 'sea level and below is water');
+  const bright = (c) => c[0] + c[1] + c[2];
+  ok(bright(M.tintFor(2200)) > bright(M.tintFor(1200)) && bright(M.tintFor(1200)) > bright(M.tintFor(150)),
+    'higher ground is paler');
+  const a = M.tintFor(999.9), b = M.tintFor(1000.1);
+  ok(Math.abs(bright(a) - bright(b)) < 1, 'the tint has no steps between bands');
+
+  // Above 2 300 m the tint is constant, so these compare shading alone.
+  const N = M.TILE, mid = (128 * N + 128) * 4;
+  const rowAt = (z) => Math.floor(M.worldPx(62, 8, z).y / N);
+  const field = (fn) => { const e = new Float32Array(N * N); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) e[y * N + x] = fn(x, y); return e; };
+  const z12 = rowAt(12), rise = 0.25 * M.metresPerPx(62, 12);      // a 1-in-4 slope
+  const flat = M.shadeTile(field(() => 3000), 12, z12);
+  ok(flat[0] === flat[(N * N - 1) * 4] && flat[3] === 255, 'flat ground shades evenly, opaque');
+  // Rising to the south-east, a slope faces north-west, into the light.
+  const nw = M.shadeTile(field((x, y) => 3000 + (x + y) * rise), 12, z12);
+  const se = M.shadeTile(field((x, y) => 3000 + (510 - x - y) * rise), 12, z12);
+  ok(nw[mid] > flat[mid] + 10 && flat[mid] > se[mid] + 10, `slopes facing the north-west light are bright, the others dark (${se[mid]} < ${flat[mid]} < ${nw[mid]})`);
+  ok(nw[(10 * N) * 4] === nw[(10 * N + 1) * 4] && nw[(10 * N + 255) * 4] === nw[(10 * N + 254) * 4] &&
+     nw[10 * 4] === nw[(N + 10) * 4] && nw[((N - 1) * N + 10) * 4] === nw[((N - 2) * N + 10) * 4],
+    'a slope shades the same right up to every tile edge, so tiles meet without a seam');
+  const water = M.shadeTile(field(() => 0), 12, z12);
+  eq(`${water[0]},${water[1]},${water[2]}`, M.tintFor(0).join(), 'water is water, unshaded');
+  const nodata = M.shadeTile(field(() => NaN), 12, z12);
+  ok(nodata[0] !== water[0] || nodata[2] !== water[2], 'and missing data is told apart from the sea');
+  // A gentle 1-in-20 slope reads faintly close up. Zoomed far out, where a
+  // pixel spans a kilometre, the relief is exaggerated so it still reads.
+  const contrast = (z) => {
+    const row = rowAt(z), r = 0.05 * M.metresPerPx(62, z);
+    const lit = M.shadeTile(field((x, y) => 3000 + (x + y) * r), z, row);
+    const dark = M.shadeTile(field((x, y) => 3000 + (510 - x - y) * r), z, row);
+    return lit[mid] - dark[mid];
+  };
+  const near12 = contrast(12), far6 = contrast(6);
+  ok(far6 > near12 * 3, `zoomed out, relief is exaggerated so mountains still read (${near12} → ${far6} levels of light and shade)`);
+
+  const px = new Uint8ClampedArray([128, 0, 0, 255, 0, 0, 0, 255, 128, 100, 128, 255]);
+  const m = M.decodeTerrarium(px, new Float32Array(3));
+  near(m[0], 0, 1e-9, 'Terrarium 128,0,0 is sea level');
+  eq(m[1], 0, 'the sea floor is lifted to the surface');
+  near(m[2], 100.5, 1e-9, 'and 128,100,128 is 100.5 m');
+
+  eq([0.7, 3, 1400, 2600, 76000].map(M.niceDistance).join(), '1,2,1000,2000,50000', 'scale bars land on 1, 2 and 5');
+}
+
+console.log('devmap.js — gestures (fake canvas)');
+{
+  const listeners = {};
+  const classes = new Set();
+  const canvas = {
+    clientWidth: W, clientHeight: H, width: 0, height: 0,
+    getContext: () => new Proxy({}, { get: (t, k) => (k in t ? t[k] : () => ({ addColorStop() {} })), set: (t, k, v) => { t[k] = v; return true; } }),
+    addEventListener: (type, f) => { listeners[type] = f; },
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
+    setPointerCapture() {},
+    classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
+  };
+  let clock = 1000;
+  globalThis.performance = { now: () => clock };
+  const raf = [];
+  globalThis.requestAnimationFrame = (f) => { raf.push(f); return raf.length; };
+  globalThis.cancelAnimationFrame = () => {};
+  const flush = () => { const q = raf.splice(0); for (const f of q) f(clock); };
+  const asked = [];
+  const map = new M.DevMap(canvas, {
+    tileUrl: (z, x, y) => `tile/${z}/${x}/${y}`,
+    fetchImpl: async (url) => { asked.push(url); return { ok: false, status: 404 }; },
+  });
+  const markers = [];
+  map.onMarker = (m) => markers.push(m);
+  map.open({ center: { lat: 62.5, lon: 7.7 }, fitRadius: 50000 });
+  ok(map.isOpen && map.view.zoom > 7 && map.view.zoom < 9, `opens on the viewpoint at a zoom that shows the view distance (${map.view.zoom.toFixed(2)})`);
+  flush();                                       // the first frame asks for tiles
+  ok(asked.length > 0 && asked.length <= 6, `tiles are asked for a few at a time (${asked.length})`);
+  const mid = M.visibleTiles(map.view, W, H).tiles
+    .sort((a, b) => Math.hypot(a.sx + a.size / 2 - W / 2, a.sy + a.size / 2 - H / 2) - Math.hypot(b.sx + b.size / 2 - W / 2, b.sy + b.size / 2 - H / 2))[0];
+  eq(asked[0], `tile/${mid.z}/${mid.x}/${mid.y}`, 'the tile in the middle comes first');
+
+  const ev = (id, x, y, extra = {}) => ({ pointerId: id, clientX: x, clientY: y, type: extra.type, preventDefault() {}, stopPropagation() {}, ...extra });
+  const start = { ...map.view.center };
+  const before = M.fromScreen(map.view, 200, 300, W, H);
+  listeners.pointerdown(ev(1, 200, 300));
+  listeners.pointermove(ev(1, 260, 340));
+  listeners.pointerup(ev(1, 260, 340, { type: 'pointerup' }));
+  const after = M.toScreen(map.view, before.lat, before.lon, W, H);
+  ok(Math.abs(after.x - 260) < 1e-6 && Math.abs(after.y - 340) < 1e-6, 'one finger drags the map');
+  eq(markers.length, 0, 'a drag drops no marker');
+  ok(map.view.center.lat !== start.lat, 'the view moved');
+
+  const z0 = map.view.zoom;
+  const pinchAt = M.fromScreen(map.view, 195, 380, W, H);
+  listeners.pointerdown(ev(1, 145, 380));
+  listeners.pointerdown(ev(2, 245, 380));
+  listeners.pointermove(ev(2, 245, 380));        // settle the pinch
+  listeners.pointermove(ev(1, 95, 380));
+  listeners.pointermove(ev(2, 295, 380));        // fingers twice as far apart
+  near(map.view.zoom - z0, 1, 0.02, 'spreading two fingers to twice the distance zooms in one level');
+  const still = M.toScreen(map.view, pinchAt.lat, pinchAt.lon, W, H);
+  ok(Math.abs(still.x - 195) < 1 && Math.abs(still.y - 380) < 1, 'on the spot between the fingers');
+  listeners.pointerup(ev(2, 295, 380, { type: 'pointerup' }));
+  listeners.pointerup(ev(1, 95, 380, { type: 'pointerup' }));
+  eq(markers.length, 0, 'and a pinch drops no marker');
+
+  const z1 = map.view.zoom;
+  const wheelAt = M.fromScreen(map.view, 80, 500, W, H);
+  listeners.wheel(ev(0, 80, 500, { deltaY: 300, deltaMode: 0 }));
+  ok(map.view.zoom < z1, 'scrolling down zooms out');
+  const w2 = M.toScreen(map.view, wheelAt.lat, wheelAt.lon, W, H);
+  ok(Math.abs(w2.x - 80) < 1e-6 && Math.abs(w2.y - 500) < 1e-6, 'about the pointer');
+
+  clock += 1000;
+  listeners.pointerdown(ev(1, 120, 220));
+  clock += 80;
+  listeners.pointerup(ev(1, 121, 221, { type: 'pointerup' }));
+  eq(markers.length, 1, 'a tap drops the marker');
+  const tapped = M.fromScreen(map.view, 121, 221, W, H);
+  ok(Math.abs(markers[0].lat - tapped.lat) < 1e-9 && Math.abs(markers[0].lon - tapped.lon) < 1e-9, 'exactly where the finger lifted');
+
+  const z2 = map.view.zoom;
+  clock += 150;
+  listeners.pointerdown(ev(1, 122, 222));
+  clock += 60;
+  listeners.pointerup(ev(1, 122, 222, { type: 'pointerup' }));
+  clock += 400; flush(); clock += 400; flush();
+  near(map.view.zoom - z2, 1, 1e-6, 'a double tap zooms in a level');
+
+  const z3 = map.view.zoom;
+  map.zoomBy(-1);
+  clock += 300; flush(); flush();
+  near(z3 - map.view.zoom, 1, 1e-6, 'the − button zooms out a level');
+  const keyed = { key: '+', preventDefault() {} };
+  ok(map.handleKey(keyed), '+ on the keyboard belongs to the map while it is open');
+  ok(!map.handleKey({ key: 'w', preventDefault() {} }), 'other keys are left alone');
+
+  map.close();
+  ok(!map.isOpen, 'closes');
+  const zKept = map.view.zoom;
+  map.open({ center: { lat: 62.5, lon: 7.7 }, fitRadius: 50000 });
+  eq(map.view.zoom, zKept, 'and opens again at the zoom it was left at');
+  ok(Math.abs(map.view.center.lat - markers[0].lat) < 1e-9, 'centred on the marker');
+  map.placeMarker(null);
+  eq(markers.at(-1), null, 'clearing the marker is announced too');
+  map.close();
+}
+
+console.log('devmap-gl.js — the detailed map (fake MapLibre)');
+{
+  const G = await import('../js/devmap-gl.js');
+  const { zoomFor } = await import('../js/places.js');
+  const eq = (a, b, m) => ok(JSON.stringify(a) === JSON.stringify(b), `${m} (got ${JSON.stringify(a)})`);
+  class FakeMap {
+    constructor(opts) {
+      Object.assign(this, { opts, handlers: {}, styles: [opts.style], calls: [], rotationOff: false });
+      this.center = { lng: opts.center[0], lat: opts.center[1] };
+      this.zoom = opts.zoom;
+      this.touchZoomRotate = { disableRotation: () => { this.rotationOff = true; } };
+      FakeMap.last = this;
+    }
+    on(t, f) { (this.handlers[t] ??= []).push(f); }
+    fire(t, e) { for (const f of this.handlers[t] ?? []) f(e); }
+    setStyle(st) { this.styles.push(st); }
+    getCenter() { return this.center; }
+    getZoom() { return this.zoom; }
+    jumpTo({ center, zoom }) { this.center = { lng: center[0], lat: center[1] }; this.zoom = zoom; this.calls.push(['jumpTo']); }
+    easeTo(o) { this.calls.push(['easeTo', o]); if (o.zoom != null) this.zoom = o.zoom; }
+    flyTo(o) { this.calls.push(['flyTo', o]); }
+    fitBounds(b, o) { this.calls.push(['fitBounds', b, o]); }
+    panBy(d) { this.calls.push(['panBy', d]); }
+    unproject([x, y]) { return { lng: x, lat: y }; }
+    project([lon, lat]) { return { x: lon, y: lat }; }
+    resize() { this.calls.push(['resize']); }
+  }
+  const liberty = { version: 8, sources: { openmaptiles: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' } },
+    layers: [{ id: 'background', type: 'background' }, { id: 'water', type: 'fill' }, { id: 'landcover_ice', type: 'fill' },
+      { id: 'tunnel_motorway', type: 'line' }, { id: 'road_primary', type: 'line' }, { id: 'building', type: 'fill' },
+      { id: 'place_town', type: 'symbol' }] };
+  let styleMode = 'ok';
+  const fetched = [];
+  const fetchImpl = async (url) => {
+    fetched.push(url);
+    if (styleMode === 'down') throw new TypeError('Failed to fetch');
+    return { ok: true, json: async () => liberty };
+  };
+  const container = { clientWidth: 390, clientHeight: 760 };
+  const overlay = { clientWidth: 390, clientHeight: 760, width: 0, height: 0,
+    getContext: () => new Proxy({}, { get: (t, k) => (k in t ? t[k] : () => ({ addColorStop() {} })), set: (t, k, v) => { t[k] = v; return true; } }) };
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  const notices = [], marks = [];
+  const map = new G.GlDevMap(container, overlay, {
+    demTiles: () => 'https://dem.example/terrarium/{z}/{x}/{y}.png', maplibre: { Map: FakeMap }, fetchImpl,
+  });
+  map.onNotice = (t) => notices.push(t);
+  map.onMarker = (m) => marks.push(m);
+  map.open({ center: { lat: 62.5, lon: 7.9 }, fitRadius: 50000 });
+  const fm = FakeMap.last;
+  ok(fm.styles[0].layers.some(l => l.type === 'color-relief') && fm.styles[0].layers.some(l => l.type === 'hillshade'),
+    'it starts on terrain of its own, so something shows at once');
+  ok(fm.rotationOff && fm.opts.dragRotate === false && fm.opts.keyboard === false, 'north stays up; keys come from the app');
+  near(map.view.zoom, M.zoomToFit(62.5, 57500, 390), 1e-9, 'opens at the zoom that shows the view distance, in the app’s scale');
+  near(fm.zoom, map.view.zoom - 1, 1e-9, '…which is one more than MapLibre counts');
+  await new Promise(r => setTimeout(r, 0));
+  eq(fetched[0], G.BASEMAPS.map.style, 'then it fetches the open vector style');
+  const st = fm.styles.at(-1);
+  const ids = st.layers.map(l => l.id);
+  ok(ids.indexOf('skyline-hillshade') === ids.indexOf('tunnel_motorway') - 1 && ids.indexOf('skyline-hillshade') > ids.indexOf('water'),
+    'with hill shading slid in over land and water, under roads and names');
+  eq([st.sources['skyline-dem'].encoding, st.sources['skyline-dem'].tiles[0]], ['terrarium', 'https://dem.example/terrarium/{z}/{x}/{y}.png'],
+    'shaded from the same elevation tiles as the skyline');
+
+  fm.fire('click', { lngLat: { lat: 62.6, lng: 7.7 } });
+  eq(marks.at(-1), { lat: 62.6, lon: 7.7 }, 'a click drops the marker');
+  map.zoomBy(1);
+  eq(fm.calls.at(-1)[0], 'easeTo', 'the + button eases in');
+  map.flyTo({ name: 'Åndalsnes', kind: 'town', lat: 62.5675, lon: 7.6866, bbox: [7.65, 62.55, 7.72, 62.58], source: 'photon' });
+  eq(fm.calls.at(-1)[1], [[7.65, 62.55], [7.72, 62.58]], 'a place with an extent is fitted to the screen');
+  const peak = { name: 'Romsdalshorn', kind: 'peak', lat: 62.49, lon: 7.82, bbox: null, source: 'photon' };
+  map.flyTo(peak);
+  eq([fm.calls.at(-1)[0], fm.calls.at(-1)[1].zoom], ['flyTo', zoomFor(peak, 390) - 1], 'a summit is flown to at a summit’s zoom');
+  map.handleKey({ key: 'ArrowLeft', preventDefault() {} });
+  eq(fm.calls.at(-1), ['panBy', [-90, 0]], 'arrow keys pan');
+
+  map.setBase('topo');
+  const topo = fm.styles.at(-1);
+  eq([topo.sources.topo.type, topo.sources.topo.tiles[0]], ['raster', G.BASEMAPS.topo.tiles], 'Norway topo comes from Kartverket');
+  ok(/Kartverket/.test(topo.sources.topo.attribution), 'credited');
+  fm.fire('sourcedata', { sourceId: 'topo', tile: {} });
+  for (let i = 0; i < 6; i++) fm.fire('error', { sourceId: 'topo' });
+  eq(map.base, 'topo', 'a few failed tiles among good ones change nothing');
+  map.setBase('map');
+  await new Promise(r => setTimeout(r, 0));
+  map.setBase('topo');
+  for (let i = 0; i < 4; i++) fm.fire('error', { sourceId: 'topo' });
+  await new Promise(r => setTimeout(r, 0));
+  ok(map.base === 'map' && /Kartverket/.test(notices.at(-1)), 'but if no topo tile loads at all, the open map comes back, with a word why');
+  eq(fetched.length, 1, 'the vector style is fetched once and kept');
+
+  map.close();
+  const z = map.view.zoom;
+  map.open({ center: { lat: 62.5, lon: 7.9 }, fitRadius: 50000 });
+  near(fm.zoom + 1, z, 1e-9, 'it opens again at the zoom it was left at');
+  ok(fm.calls.some(c => c[0] === 'resize'), 'after fitting itself to the screen');
+
+  styleMode = 'down';
+  const map2 = new G.GlDevMap(container, overlay, { demTiles: () => 'x/{z}/{x}/{y}', maplibre: { Map: FakeMap }, fetchImpl });
+  map2.onNotice = (t) => notices.push(t);
+  map2.open({ center: { lat: 62.5, lon: 7.9 }, fitRadius: 50000 });
+  await new Promise(r => setTimeout(r, 0));
+  ok(FakeMap.last.styles.at(-1).layers.some(l => l.type === 'color-relief') && /terrain only/.test(notices.at(-1)),
+    'offline, it stays on its own terrain style and says so');
+
+  const shaded = G.withShading({ layers: [{ id: 'a', type: 'fill' }, { id: 'labels', type: 'symbol' }], sources: {} }, { type: 'raster-dem' });
+  eq(shaded.layers.map(l => l.id), ['a', 'skyline-hillshade', 'labels'], 'shading always goes under the names');
+}
+
+console.log(`\nDEVMAP: ${pass} checks passed`);

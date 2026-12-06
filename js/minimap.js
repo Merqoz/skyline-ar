@@ -1,5 +1,15 @@
 // ---------------------------------------------------------------------------
-// Minimap — a top-down plan of where you are standing.
+// The toposcope — a plan of where you are standing.
+//
+// Drawn like the engraved orientation plate on a summit cairn: a round face
+// with the relief on it, a bearing ring around the edge, north at the top,
+// and a pointer for the way you are facing. Its range rings are tinted with
+// the same distance colours as the skyline, so the map doubles as the
+// legend: a ridge drawn in the colour of the 20 km ring is 20 km away.
+//
+// (Originally a rectangular minimap; the geometry below — project, unproject,
+// planDist — is shape-agnostic and unchanged, so dragging still lands
+// exactly where it points.)
 //
 // The elevation tiles are already decoded in memory, so the map needs no
 // network of its own: it shades the DEM directly. Three layers, cheapest
@@ -17,7 +27,9 @@
 // ---------------------------------------------------------------------------
 
 import { DEG, clamp, fmtDist } from './geo.js';
+import { distColor } from './palette.js';
 import { zoomForDistance } from './config.js';
+import { drawTrafficGlyph, strokeTrail, trafficRGB } from './mapmarks.js';
 
 const SHADE_LIGHT = { az: 315 * DEG, el: 45 * DEG };
 
@@ -101,12 +113,12 @@ export class Minimap {
         // Hypsometric tint: water, green valleys, brown slopes, pale summits.
         const t = clamp((z0 - lo) / span, 0, 1);
         let r, g, b;
-        if (z0 <= 0.5) { r = 32; g = 52; b = 78; }
-        else if (t < 0.45) { const u = t / 0.45; r = 62 + 54 * u; g = 92 + 44 * u; b = 64 + 30 * u; }
-        else if (t < 0.8) { const u = (t - 0.45) / 0.35; r = 116 + 46 * u; g = 136 + 20 * u; b = 94 + 10 * u; }
-        else { const u = (t - 0.8) / 0.2; r = 162 + 68 * u; g = 156 + 76 * u; b = 104 + 96 * u; }
+        if (z0 <= 0.5) { r = 22; g = 38; b = 60; }
+        else if (t < 0.45) { const u = t / 0.45; r = 44 + 38 * u; g = 62 + 34 * u; b = 52 + 24 * u; }
+        else if (t < 0.8) { const u = (t - 0.45) / 0.35; r = 82 + 40 * u; g = 96 + 26 * u; b = 76 + 30 * u; }
+        else { const u = (t - 0.8) / 0.2; r = 122 + 74 * u; g = 122 + 76 * u; b = 106 + 84 * u; }
 
-        const s = 0.42 + 0.78 * lam;
+        const s = 0.34 + 0.74 * lam;
         const o = i * 4;
         px[o] = clamp(r * s, 0, 255);
         px[o + 1] = clamp(g * s, 0, 255);
@@ -162,7 +174,8 @@ export class Minimap {
   /**
    * Draw the map. `view` carries the live aim so the cone tracks the phone.
    */
-  render({ store, horizon, peaks, heading, hfov, pos, eyeHeight }) {
+  render({ store, horizon, peaks, pois, heading, hfov, pos, traffic }) {
+    this.pois = pois;
     const cv = this.canvas;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = cv.clientWidth, h = cv.clientHeight;
@@ -174,144 +187,253 @@ export class Minimap {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    // Keep the whole visible range on the map, with a little air.
-    this.range = Math.max(3000, (horizon?.maxDist ?? 12000) * 0.62);
+    const cx = w / 2, cy = h / 2;
+    const R = Math.min(w, h) / 2 - 0.5;           // outer edge of the plate
+    const BEZEL = Math.max(12, R * 0.16);         // engraved bearing ring
+    const face = R - BEZEL;                       // the map inside it
+
+    // The face shows about 60% of the view distance; the projection maps the
+    // full canvas width across 2·range, so scale range up to suit the face.
+    const maxDist = horizon?.maxDist ?? 12000;
+    const want = Math.max(3000, maxDist * 0.62);
+    this.range = want * (w / 2) / face;
+    const k = w / (this.range * 2);               // pixels per metre
+
+    // ---------------- the face ----------------
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, face, 0, Math.PI * 2);
+    ctx.clip();
 
     if (store && pos) {
       // Cap the relief buffer: hillshading is per-pixel, and past ~480 px
-      // wide the extra detail costs more than it shows at this size.
+      // the extra detail costs more than it shows at this size.
       const bw = Math.min(Math.round(w * dpr), 480);
       this._relief(store, pos.lat, pos.lon, bw, Math.round(bw * h / w));
       ctx.drawImage(this.buf, 0, 0, w, h);
     } else {
-      ctx.fillStyle = '#17202e';
+      ctx.fillStyle = '#161b22';
       ctx.fillRect(0, 0, w, h);
     }
 
-    // --- viewshed: how far the eye reaches, azimuth by azimuth ---
+    // sink the relief into the ring
+    const vg = ctx.createRadialGradient(cx, cy, face * 0.55, cx, cy, face);
+    vg.addColorStop(0, 'rgba(12,14,17,0)');
+    vg.addColorStop(1, 'rgba(12,14,17,0.6)');
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, w, h);
+
+    // range rings, in the skyline's own distance colours
+    const step = niceStep(want / 3);
+    ctx.lineWidth = 1;
+    for (let d = step, n = 0; d < want * 0.98 && n < 4; d += step, n++) {
+      ctx.strokeStyle = distColor(d, maxDist, 0.7);
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, d * k, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (d * k > face * 0.84) continue;          // too close to the rim to label
+      const a = 135 * DEG;                        // label to the south-east
+      const lx = cx + Math.sin(a) * d * k, ly = cy - Math.cos(a) * d * k;
+      halo(ctx, `${Math.round(d / 1000)}`, lx + 3, ly - 2, distColor(d, maxDist, 1),
+           '500 8.5px "Martian Mono", ui-monospace, monospace', 'left');
+    }
+
+    // viewshed: how far the eye reaches, azimuth by azimuth
     if (horizon) {
-      const k = w / (this.range * 2);
       ctx.beginPath();
       for (let i = 0; i <= horizon.n; i++) {
         const j = i % horizon.n;
         const a = j * horizon.azStep * DEG;
-        const d = Math.min(horizon.skyDist[j] || 0, this.range * 1.5);
-        const x = w / 2 + Math.sin(a) * d * k, y = h / 2 - Math.cos(a) * d * k;
+        const d = Math.min(horizon.skyDist[j] || 0, want * 1.2);
+        const x = cx + Math.sin(a) * d * k, y = cy - Math.cos(a) * d * k;
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       }
       ctx.closePath();
-      ctx.fillStyle = 'rgba(245,163,83,0.13)';
+      ctx.fillStyle = 'rgba(244,241,234,0.09)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(245,163,83,0.5)';
+      ctx.strokeStyle = 'rgba(244,241,234,0.6)';
       ctx.lineWidth = 1;
       ctx.stroke();
     }
 
-    // --- the slice of it you are looking at right now ---
+    // the slice of it you are looking at right now
     if (heading != null) {
       const half = (hfov ?? 60) / 2;
-      const rad = Math.min(w, h) * 0.52;
       ctx.beginPath();
-      ctx.moveTo(w / 2, h / 2);
-      ctx.arc(w / 2, h / 2, rad, (heading - half - 90) * DEG, (heading + half - 90) * DEG);
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, face, (heading - half - 90) * DEG, (heading + half - 90) * DEG);
       ctx.closePath();
-      const g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, rad);
-      g.addColorStop(0, 'rgba(255,255,255,0.34)');
-      g.addColorStop(1, 'rgba(255,255,255,0)');
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, face);
+      g.addColorStop(0, 'rgba(255,143,163,0.42)');
+      g.addColorStop(1, 'rgba(255,143,163,0.04)');
       ctx.fillStyle = g;
       ctx.fill();
     }
 
-    // --- visible peaks ---
+    // visible summits
     if (peaks?.length) {
       for (const p of peaks.slice(0, 40)) {
         const s = this.project(p.lat, p.lon, w, h);
-        if (s.x < 2 || s.x > w - 2 || s.y < 2 || s.y > h - 2) continue;
-        ctx.fillStyle = 'rgba(255,255,255,0.92)';
-        ctx.strokeStyle = 'rgba(9,14,23,0.7)';
+        if (Math.hypot(s.x - cx, s.y - cy) > face - 3) continue;
+        ctx.fillStyle = 'rgba(244,241,234,0.95)';
+        ctx.strokeStyle = 'rgba(8,10,13,0.75)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(s.x, s.y - 3.4);
-        ctx.lineTo(s.x + 3, s.y + 2.6);
-        ctx.lineTo(s.x - 3, s.y + 2.6);
+        ctx.lineTo(s.x + 3, s.y + 2.4);
+        ctx.lineTo(s.x - 3, s.y + 2.4);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
       }
     }
 
-    // --- drag target, then you ---
+    // your own points
+    if (this.pois?.length) {
+      for (const q of this.pois) {
+        const t = this.project(q.lat, q.lon, w, h);
+        if (Math.hypot(t.x - cx, t.y - cy) > face - 3) continue;
+        ctx.save();
+        ctx.translate(t.x, t.y);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = 'rgba(205,220,106,1)';
+        ctx.strokeStyle = 'rgba(8,10,13,0.85)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.rect(-3, -3, 6, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // live traffic, north up: aircraft in snow, ships in glacier blue, each
+    // pointing along its track (a ship lying still is a dot), with the line
+    // it has drawn since the view opened trailing behind
+    if (traffic?.length) {
+      for (const t of traffic) {
+        if (!t.trail?.length) continue;
+        const pts = t.trail.map(q => this.project(q.lat, q.lon, w, h));
+        pts.push(this.project(t.pos.lat, t.pos.lon, w, h));
+        strokeTrail(ctx, pts, { rgb: trafficRGB(t), top: 0.8, width: 1.2 });
+      }
+      for (const t of traffic) {
+        const s = this.project(t.pos.lat, t.pos.lon, w, h);
+        if (Math.hypot(s.x - cx, s.y - cy) > face - 4) continue;
+        drawTrafficGlyph(ctx, t, s.x, s.y);
+      }
+    }
+
+    // where a drag would take you
     if (this.pin) {
       const s = this.project(this.pin.lat, this.pin.lon, w, h);
-      ctx.strokeStyle = 'rgba(245,163,83,0.95)';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(255,143,163,0.95)';
+      ctx.lineWidth = 1.5;
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
-      ctx.moveTo(w / 2, h / 2);
+      ctx.moveTo(cx, cy);
       ctx.lineTo(s.x, s.y);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.beginPath();
-      ctx.arc(s.x, s.y, 7, 0, Math.PI * 2);
+      ctx.arc(s.x, s.y, 6.5, 0, Math.PI * 2);
+      ctx.moveTo(s.x - 10, s.y); ctx.lineTo(s.x - 4, s.y);
+      ctx.moveTo(s.x + 4, s.y); ctx.lineTo(s.x + 10, s.y);
+      ctx.moveTo(s.x, s.y - 10); ctx.lineTo(s.x, s.y - 4);
+      ctx.moveTo(s.x, s.y + 4); ctx.lineTo(s.x, s.y + 10);
       ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(s.x - 10, s.y); ctx.lineTo(s.x - 3, s.y);
-      ctx.moveTo(s.x + 3, s.y); ctx.lineTo(s.x + 10, s.y);
-      ctx.moveTo(s.x, s.y - 10); ctx.lineTo(s.x, s.y - 3);
-      ctx.moveTo(s.x, s.y + 3); ctx.lineTo(s.x, s.y + 10);
-      ctx.stroke();
-
       const d = this.planDist(this.centre, this.pin, w);
-      ctx.font = '600 10.5px ui-monospace, Menlo, monospace';
-      ctx.fillStyle = 'rgba(245,163,83,0.95)';
-      ctx.textAlign = 'center';
-      ctx.fillText(fmtDist(d), s.x, s.y - 13);
+      halo(ctx, fmtDist(d), s.x, s.y - 13, 'rgba(255,143,163,1)',
+           '600 9.5px "Martian Mono", ui-monospace, monospace', 'center');
     }
+    ctx.restore();
 
-    ctx.fillStyle = '#f5a353';
-    ctx.strokeStyle = 'rgba(9,14,23,0.85)';
-    ctx.lineWidth = 2;
+    // ---------------- the bezel ----------------
+    ctx.save();
     ctx.beginPath();
-    ctx.arc(w / 2, h / 2, 5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.arc(cx, cy, face, 0, Math.PI * 2, true);
+    const bz = ctx.createRadialGradient(cx, cy - R * 0.3, face * 0.6, cx, cy, R);
+    bz.addColorStop(0, '#2a3036');
+    bz.addColorStop(1, '#1a1e22');
+    ctx.fillStyle = bz;
+    ctx.fill('evenodd');
+    ctx.restore();
 
-    // --- scale bar + altitude ---
-    const barM = niceRound(this.range * 0.5);
-    const barPx = barM * (w / (this.range * 2));
-    const bx = 10, by = h - 12;
-    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(bx, by); ctx.lineTo(bx + barPx, by);
-    ctx.moveTo(bx, by - 3); ctx.lineTo(bx, by + 3);
-    ctx.moveTo(bx + barPx, by - 3); ctx.lineTo(bx + barPx, by + 3);
-    ctx.stroke();
-    ctx.font = '600 10px ui-monospace, Menlo, monospace';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = 'rgba(255,255,255,0.95)';
-    ctx.strokeStyle = 'rgba(9,14,23,0.8)';
-    ctx.lineWidth = 2.5;
-    ctx.strokeText(fmtDist(barM), bx, by - 6);
-    ctx.fillText(fmtDist(barM), bx, by - 6);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(244,241,234,0.16)';
+    ctx.beginPath(); ctx.arc(cx, cy, face + 0.5, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = 'rgba(244,241,234,0.1)';
+    ctx.beginPath(); ctx.arc(cx, cy, R - 0.5, 0, Math.PI * 2); ctx.stroke();
 
-    if (eyeHeight > 5) {
-      const t = `▲ ${Math.round(eyeHeight)} m up`;
-      ctx.textAlign = 'right';
-      ctx.strokeText(t, w - 10, by - 6);
-      ctx.fillText(t, w - 10, by - 6);
+    // engraved bearings: every 10°, longer every 30°, letters at the cardinals
+    for (let deg = 0; deg < 360; deg += 10) {
+      if (deg % 90 === 0) continue;
+      const a = deg * DEG;
+      const long = deg % 30 === 0;
+      const r1 = face + 2, r2 = face + (long ? BEZEL * 0.42 : BEZEL * 0.26);
+      ctx.strokeStyle = long ? 'rgba(244,241,234,0.55)' : 'rgba(244,241,234,0.28)';
+      ctx.lineWidth = long ? 1.2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.sin(a) * r1, cy - Math.cos(a) * r1);
+      ctx.lineTo(cx + Math.sin(a) * r2, cy - Math.cos(a) * r2);
+      ctx.stroke();
     }
-
-    // north marker
+    const letterR = face + BEZEL / 2;
     ctx.textAlign = 'center';
-    ctx.font = '700 10px system-ui, sans-serif';
-    ctx.strokeText('N', w / 2, 13);
-    ctx.fillText('N', w / 2, 13);
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 ${Math.round(BEZEL * 0.62)}px Archivo, system-ui, sans-serif`;
+    if ('fontStretch' in ctx) ctx.fontStretch = 'semi-condensed';
+    for (const [deg, L] of [[0, 'N'], [90, 'E'], [180, 'S'], [270, 'W']]) {
+      const a = deg * DEG;
+      ctx.fillStyle = deg === 0 ? '#ff8fa3' : 'rgba(244,241,234,0.82)';
+      ctx.fillText(L, cx + Math.sin(a) * letterR, cy - Math.cos(a) * letterR + 0.5);
+    }
+    ctx.textBaseline = 'alphabetic';
+
+    // the way you are facing, marked on the ring
+    if (heading != null) {
+      const a = heading * DEG;
+      const tip = face + 1, back = face + BEZEL * 0.62, half = 0.075;
+      ctx.fillStyle = '#ff8fa3';
+      ctx.strokeStyle = 'rgba(8,10,13,0.6)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.sin(a) * tip, cy - Math.cos(a) * tip);
+      ctx.lineTo(cx + Math.sin(a + half) * back, cy - Math.cos(a + half) * back);
+      ctx.lineTo(cx + Math.sin(a - half) * back, cy - Math.cos(a - half) * back);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // you, at the centre
+    ctx.fillStyle = '#f4f1ea';
+    ctx.beginPath(); ctx.arc(cx, cy, 5.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ff8fa3';
+    ctx.beginPath(); ctx.arc(cx, cy, 3.2, 0, Math.PI * 2); ctx.fill();
   }
 }
 
-function niceRound(m) {
-  const steps = [100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000];
-  for (const s of steps) if (m <= s) return s;
-  return 50000;
+/** Round down to a 1–2–5 step, for range rings that land on even distances. */
+function niceStep(m) {
+  const p = Math.pow(10, Math.floor(Math.log10(Math.max(1, m))));
+  const f = m / p;
+  return (f >= 5 ? 5 : f >= 2 ? 2 : 1) * p;
+}
+
+/** Small text with a soft dark halo, readable on any relief. */
+function halo(ctx, text, x, y, fill, font, align) {
+  ctx.save();
+  ctx.font = font;
+  if ('fontStretch' in ctx) ctx.fontStretch = 'condensed';
+  ctx.textAlign = align;
+  ctx.shadowColor = 'rgba(6,8,11,0.9)';
+  ctx.shadowBlur = 3;
+  ctx.fillStyle = fill;
+  ctx.fillText(text, x, y);
+  ctx.fillText(text, x, y);
+  ctx.restore();
 }

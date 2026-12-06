@@ -7,12 +7,15 @@
 //  * App shell (same-origin html/css/js) — network-first so code updates land
 //    immediately, with the cached copy as the offline fallback.
 //  * Everything else (Overpass POSTs etc.) — untouched, straight to network.
+//  * Anything the page fetched with cache: 'no-store' — live aircraft and
+//    ships, even from a relay on this same site — is never cached: a stale
+//    copy would draw a plane where it was, not where it is.
 //
 // Classic (non-module) worker for maximum browser reach; cache names are
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v1';
+const SHELL_CACHE = 'skylinear-shell-v6';   // bumped with the detailed map and place search
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 
@@ -32,6 +35,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;                      // Overpass POSTs pass through
+  if (req.cache === 'no-store') return;                  // live data: never from a cache
 
   const url = new URL(req.url);
   // Terrain tiles from either regional mirror (see TILE_HOSTS in config.js).

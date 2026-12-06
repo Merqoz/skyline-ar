@@ -186,9 +186,17 @@ export class TileStore {
         bmp.close?.();
         // Int16 metres: half the RAM of floats; the ±0.5 m rounding is noise
         // next to the DEM's own ~30 m horizontal resolution.
+        //
+        // The tiles carry the depth of the sea floor under every ocean and
+        // fjord. What you see from a shore is the water's surface, so depths
+        // are lifted to sea level: a fjord is a flat sheet of water, not a
+        // canyon, and someone on a ferry stands at 0 m, not on the bottom.
+        // (The price is that dry land below sea level — the Dead Sea shore —
+        // reads as 0 m too.)
         const data = new Int16Array(256 * 256);
         for (let i = 0, j = 0; i < data.length; i++, j += 4) {
-          data[i] = Math.round((img[j] * 256 + img[j + 1] + img[j + 2] / 256) - 32768);
+          const m = Math.round((img[j] * 256 + img[j + 1] + img[j + 2] / 256) - 32768);
+          data[i] = m > 0 ? m : 0;
         }
         this.tiles.set(key, { status: 'ok', data, used: ++this.clock });
         this.loadedCount++;
