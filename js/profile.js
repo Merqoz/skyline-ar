@@ -233,7 +233,7 @@ const C = {
   water: '#8fc6e6',
   warn: '#ff7c6e',
   you: '#f4f1ea',
-  mark: { peak: '#ff8fa3', poi: '#cddc6a', ridge: '#8fc6e6' },
+  mark: { peak: '#ff8fa3', poi: '#cddc6a', ridge: '#8fc6e6', place: '#fce2be', water: '#8fc6e6' },
 };
 const F_UI = 'Archivo, system-ui, sans-serif';
 const F_MONO = '"Martian Mono", ui-monospace, monospace';
@@ -276,7 +276,7 @@ function runs(n, flag) {
 
 /**
  * Draw the cross-section. `opts`:
- *   kind      'peak' | 'poi' | 'ridge' — the target's mark
+ *   kind      'peak' | 'poi' | 'ridge' | 'place' | 'water' — the target's mark
  *   maxDist   the view distance, for the near→far contour colour
  *   scrub     sample index under the finger, or -1
  *   targetLabel  short text by the target (its height)

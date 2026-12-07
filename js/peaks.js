@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
-// Named summits from OpenStreetMap (natural=peak / natural=volcano) via the
-// Overpass API. Peaks are annotated with distance, bearing and apparent
+// Named summits from OpenStreetMap (natural=peak / volcano, and the small
+// tops mapped as natural=hill) via the Overpass API. Peaks are annotated with distance, bearing and apparent
 // elevation angle from the observer, then tested for line-of-sight against
 // the DEM so hidden summits don't get labelled onto the ridge in front.
 //
@@ -19,12 +19,14 @@ import { apparentAngle, horizonAngleAt, isPeakVisible } from './horizon.js';
 /** Overpass refuses nothing this size, but beyond it the answer gets heavy. */
 export const MAX_PEAK_RADIUS = 100000;
 
-const NAME_KEY = '^name(:[A-Za-z_-]+)?$';
+export const NAME_KEY = '^name(:[A-Za-z_-]+)?$';
 
 /**
- * The Overpass question. Named summits: all of them. With unnamed ones too,
- * the named still come first and complete, and at most `unnamedCap`
- * unnamed tops are added, so a cap can never cost a name.
+ * The Overpass question. Named summits: all of them, and the named small
+ * tops (natural=hill — a knoll above a village, a hump on a ridge) with
+ * them. With unnamed ones too, the named still come first and complete, and
+ * at most `unnamedCap` unnamed summits are added, so a cap can never cost a
+ * name. Unnamed hills are never asked for: they would bury the view.
  */
 export function peakQuery(lat, lon, radiusM, { includeUnnamed = false, unnamedCap = 4000 } = {}) {
   const r = Math.min(Math.round(radiusM), MAX_PEAK_RADIUS);
@@ -35,6 +37,7 @@ export function peakQuery(lat, lon, radiusM, { includeUnnamed = false, unnamedCa
 (
   node["natural"="peak"]${named}${at};
   node["natural"="volcano"]${named}${at};
+  node["natural"="hill"]${named}${at};
 );
 out body qt;`;
   }
@@ -42,7 +45,9 @@ out body qt;`;
 node["natural"~"^(peak|volcano)$"]${at}->.all;
 node.all${named}->.named;
 (.all; - .named;)->.unnamed;
+node["natural"="hill"]${named}${at}->.hills;
 .named out body qt;
+.hills out body qt;
 .unnamed out body qt ${unnamedCap};`;
 }
 
@@ -50,22 +55,19 @@ const hostOf = (url) => { try { return new URL(url).host; } catch { return Strin
 const abortError = (signal) => (signal?.reason?.name === 'AbortError' ? signal.reason : new DOMException('cancelled', 'AbortError'));
 
 /**
- * Fetch the summits within `radiusM` of a point. Tries each Overpass
- * instance in turn, each with its own deadline (covering the whole answer,
- * not just the headers). An answer that reports a server-side error is
- * treated as a failure, because Overpass sends whatever it had gathered
- * when it ran out of time — a partial list would quietly lose names.
- *
- * Resolves to { peaks, source, lat, lon, radius, unnamed, at }.
+ * Ask Overpass a question. Tries each instance in turn, each with its own
+ * deadline (covering the whole answer, not just the headers). An answer
+ * that reports a server-side error is treated as a failure, because
+ * Overpass sends whatever it had gathered when it ran out of time — a
+ * partial list would quietly lose names. Resolves to { json, source }; the
+ * error it throws when every instance failed carries `failures`.
  */
-export async function fetchPeaks(lat, lon, radiusM, signal, {
-  includeUnnamed = false,
+export async function askOverpass(query, signal, {
   endpoints = OVERPASS_ENDPOINTS,
   timeoutMs = OVERPASS_TIMEOUT_MS,
   fetchImpl = (u, o) => fetch(u, o),
 } = {}) {
-  const radius = Math.min(Math.round(radiusM), MAX_PEAK_RADIUS);
-  const body = 'data=' + encodeURIComponent(peakQuery(lat, lon, radius, { includeUnnamed }));
+  const body = 'data=' + encodeURIComponent(query);
   const failures = [];
 
   for (const url of endpoints) {
@@ -86,13 +88,7 @@ export async function fetchPeaks(lat, lon, radiusM, signal, {
       if (typeof json?.remark === 'string' && /error|timed out|memory|too many|abort/i.test(json.remark)) {
         throw new Error(json.remark.replace(/\s+/g, ' ').trim().slice(0, 140));
       }
-      const peaks = [];
-      for (const el of json?.elements ?? []) {
-        if (el?.type && el.type !== 'node') continue;
-        if (!Number.isFinite(el?.lat) || !Number.isFinite(el?.lon)) continue;
-        peaks.push(toPeak(el));
-      }
-      return { peaks, source: hostOf(url), lat, lon, radius, unnamed: includeUnnamed, at: Date.now() };
+      return { json, source: hostOf(url) };
     } catch (e) {
       if (signal?.aborted) throw abortError(signal);
       failures.push(`${hostOf(url)}: ${e?.message ?? e}`);
@@ -106,10 +102,33 @@ export async function fetchPeaks(lat, lon, radiusM, signal, {
   throw err;
 }
 
+/**
+ * Fetch the summits within `radiusM` of a point.
+ * Resolves to { peaks, source, lat, lon, radius, unnamed, at }.
+ */
+export async function fetchPeaks(lat, lon, radiusM, signal, {
+  includeUnnamed = false,
+  endpoints = OVERPASS_ENDPOINTS,
+  timeoutMs = OVERPASS_TIMEOUT_MS,
+  fetchImpl = (u, o) => fetch(u, o),
+} = {}) {
+  const radius = Math.min(Math.round(radiusM), MAX_PEAK_RADIUS);
+  const { json, source } = await askOverpass(peakQuery(lat, lon, radius, { includeUnnamed }), signal,
+    { endpoints, timeoutMs, fetchImpl });
+  const peaks = [];
+  for (const el of json?.elements ?? []) {
+    if (el?.type && el.type !== 'node') continue;
+    if (!Number.isFinite(el?.lat) || !Number.isFinite(el?.lon)) continue;
+    peaks.push(toPeak(el));
+  }
+  return { peaks, source, lat, lon, radius, unnamed: includeUnnamed, at: Date.now() };
+}
+
 function toPeak(el) {
   const t = el.tags ?? {};
   return {
     id: el.id,
+    kind: t.natural === 'hill' ? 'hill' : 'peak',
     lat: el.lat,
     lon: el.lon,
     name: displayName(t),
@@ -150,7 +169,7 @@ export function displayName(tags = {}) {
  * prominence where a mapper has recorded it. Everything else is dropped so a
  * few thousand peaks stay small in memory.
  */
-function pickTags(t = {}) {
+export function pickTags(t = {}) {
   const out = {};
   const str = (v, max = 200) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
   if (str(t.wikipedia)) out.wikipedia = str(t.wikipedia);
@@ -187,26 +206,28 @@ export function parseEle(v) {
 /**
  * The last few answers, kept with the Cache API under made-up addresses that
  * carry what each one covers, so finding one never means reading them all:
- *   https://skylinear.invalid/peaks/<lat>/<lon>/<radius>/<unnamed 0|1>/<time>
- * Without the Cache API (old browsers, tests) it keeps nothing and finds
- * nothing.
+ *   https://skylinear.invalid/<kind>/<lat>/<lon>/<radius>/<unnamed 0|1>/<time>
+ * `kind` is "peaks" for summits and "places" for towns, islands and the like
+ * (placenames.js); the two share one store and are cleared together. Without the
+ * Cache API (old browsers, tests) it keeps nothing and finds nothing.
  */
 export class PeakCache {
-  constructor({ name = PEAK_CACHE_NAME, storage = globalThis.caches, max = 16, freshMs = PEAK_FRESH_MS } = {}) {
+  constructor({ name = PEAK_CACHE_NAME, storage = globalThis.caches, max = 16, freshMs = PEAK_FRESH_MS, kind = 'peaks' } = {}) {
     this.name = name;
     this.storage = storage;
     this.max = max;
     this.freshMs = freshMs;
+    this.kind = kind;
   }
 
-  static keyOf(e) {
-    return `https://skylinear.invalid/peaks/${e.lat.toFixed(5)}/${e.lon.toFixed(5)}/${Math.round(e.radius)}/${e.unnamed ? 1 : 0}/${Math.round(e.at)}`;
+  static keyOf(e, kind = 'peaks') {
+    return `https://skylinear.invalid/${kind}/${e.lat.toFixed(5)}/${e.lon.toFixed(5)}/${Math.round(e.radius)}/${e.unnamed ? 1 : 0}/${Math.round(e.at)}`;
   }
 
-  static parseKey(url) {
-    const m = /\/peaks\/(-?[\d.]+)\/(-?[\d.]+)\/(\d+)\/([01])\/(\d+)$/.exec(String(url));
-    if (!m) return null;
-    return { lat: +m[1], lon: +m[2], radius: +m[3], unnamed: m[4] === '1', at: +m[5] };
+  static parseKey(url, kind = 'peaks') {
+    const m = /\/([a-z]+)\/(-?[\d.]+)\/(-?[\d.]+)\/(\d+)\/([01])\/(\d+)$/.exec(String(url));
+    if (!m || m[1] !== kind) return null;
+    return { lat: +m[2], lon: +m[3], radius: +m[4], unnamed: m[5] === '1', at: +m[6] };
   }
 
   async _entries() {
@@ -214,7 +235,7 @@ export class PeakCache {
     const cache = await this.storage.open(this.name);
     const list = [];
     for (const req of await cache.keys()) {
-      const meta = PeakCache.parseKey(req.url ?? req);
+      const meta = PeakCache.parseKey(req.url ?? req, this.kind);
       if (meta) list.push({ req, meta });
     }
     return { cache, list };
@@ -222,21 +243,24 @@ export class PeakCache {
 
   /**
    * The freshest saved answer that covers the whole circle asked for (an
-   * answer with unnamed tops serves a question without them too). Resolves
-   * to { ...answer, fresh } or null.
+   * answer with unnamed tops serves a question without them too), from a
+   * centre no more than `maxShift` away — place names fetch their small
+   * kinds only a margin past where they are shown. Resolves to
+   * { ...answer, fresh } or null.
    */
-  async find({ lat, lon, radius, unnamed = false }) {
+  async find({ lat, lon, radius, unnamed = false, maxShift = Infinity }) {
     const { cache, list } = await this._entries();
     const covers = list
       .filter(({ meta }) => (meta.unnamed || !unnamed) &&
-        haversine(meta.lat, meta.lon, lat, lon) + radius <= meta.radius + 250)
+        haversine(meta.lat, meta.lon, lat, lon) + radius <= meta.radius + 250 &&
+        haversine(meta.lat, meta.lon, lat, lon) <= maxShift)
       .sort((a, b) => b.meta.at - a.meta.at);
     for (const { req, meta } of covers) {
       const res = await cache.match(req);
       if (!res) continue;
       try {
         const data = await res.json();
-        if (!Array.isArray(data?.peaks)) continue;
+        if (!Array.isArray(data?.[this.kind])) continue;
         return { ...data, ...meta, fresh: Date.now() - meta.at < this.freshMs };
       } catch { /* a damaged entry: try the next */ }
     }
@@ -247,13 +271,13 @@ export class PeakCache {
   async put(answer) {
     const { cache, list } = await this._entries();
     if (!cache) return;
-    const key = PeakCache.keyOf(answer);
+    const key = PeakCache.keyOf(answer, this.kind);
     // One answer per place: a newer one for the same circle replaces it.
     for (const { req, meta } of list) {
       if (meta.unnamed === !!answer.unnamed && meta.radius === Math.round(answer.radius) &&
           haversine(meta.lat, meta.lon, answer.lat, answer.lon) < 50) await cache.delete(req);
     }
-    const body = JSON.stringify({ source: answer.source, peaks: answer.peaks });
+    const body = JSON.stringify({ source: answer.source, [this.kind]: answer[this.kind] });
     await cache.put(key, new Response(body, { headers: { 'Content-Type': 'application/json' } }));
     const after = (await this._entries()).list.sort((a, b) => b.meta.at - a.meta.at);
     for (const { req } of after.slice(this.max)) await cache.delete(req);
@@ -266,6 +290,16 @@ export class PeakCache {
   async clear() {
     if (this.storage) await this.storage.delete(this.name);
   }
+}
+
+/** Stores from earlier versions, whose answers lack what this one asks for. */
+export async function dropOldPeakCaches(storage = globalThis.caches, keep = PEAK_CACHE_NAME) {
+  if (!storage?.keys) return 0;
+  let n = 0;
+  for (const name of await storage.keys()) {
+    if (/^skylinear-peaks-v\d+$/.test(name) && name !== keep) { await storage.delete(name); n++; }
+  }
+  return n;
 }
 
 // ---- what can be seen ------------------------------------------------------------
@@ -347,12 +381,13 @@ const now = () => (globalThis.performance?.now?.() ?? Date.now());
  *   3. otherwise a foreground top: trace the line of sight, nearest first.
  * `maxTrace` bounds step 3 for very open views; the nearest are traced.
  */
-export async function annotatePeaks(rawPeaks, store, horizon, { includeUnnamed = false, maxTrace = 2500 } = {}) {
+export async function annotatePeaks(rawPeaks, store, horizon, { includeUnnamed = false, includeHills = true, maxTrace = 2500 } = {}) {
   const { lat, lon, obsElev, maxDist } = horizon;
   const peaks = [];
 
   for (const p of rawPeaks) {
     if (!includeUnnamed && !p.name) continue;
+    if (!includeHills && p.kind === 'hill') continue;
 
     const dist = haversine(lat, lon, p.lat, p.lon);
     if (dist < 150 || dist > maxDist) continue;
@@ -420,7 +455,8 @@ export async function annotatePeaks(rawPeaks, store, horizon, { includeUnnamed =
       horizonAngleAt(horizon, p.az - 2.5),
       horizonAngleAt(horizon, p.az + 2.5));
     p.relief = relief;
-    p.score = relief * 2.5 + p.angle + (p.onSkyline ? 1.5 : 0);
+    // A small top yields to a summit when their labels would collide.
+    p.score = relief * 2.5 + p.angle + (p.onSkyline ? 1.5 : 0) - (p.kind === 'hill' ? 3 : 0);
   }
   return visible;
 }

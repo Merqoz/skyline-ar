@@ -11,7 +11,8 @@ import { EYE_HEIGHT_M, FALLBACK_TILE_HOST, TILE_CACHE_NAME, settings, saveSettin
 import { DEG, RAD, bearing, cardinal, clamp, destPoint, fmtDist, fmtElev, haversine, wrap360 } from './geo.js';
 import { TileStore } from './elevation.js';
 import { computeHorizon, horizonAngleAt, planTiles, pickPoint } from './horizon.js';
-import { fetchPeaks, annotatePeaks, PeakCache } from './peaks.js';
+import { fetchPeaks, annotatePeaks, PeakCache, dropOldPeakCaches } from './peaks.js';
+import { fetchPlaces, annotatePlaces, PLACE_MARGIN_M } from './placenames.js';
 import { OrientationTracker, VirtualOrientation, LocationTracker } from './sensors.js';
 import { Camera } from './camera.js';
 import { Renderer, projectSkylinePoints } from './renderer.js';
@@ -22,7 +23,7 @@ import { PoiStore, annotatePois } from './poi.js';
 import { sampleProfile } from './profile.js';
 import { TrafficFeed, placeTraffic } from './traffic.js';
 import {
-  peakSubject, poiSubject, ridgeSubject, situation, peekLine, relativeHeight, facts,
+  peakSubject, placeSubject, poiSubject, ridgeSubject, situation, peekLine, relativeHeight, facts,
   sightCaption, fmtCoords, fmtHeight, otherNames, osmUrl, wikipediaUrl, shareLink, shareText, prominenceLine,
   lightAt, lightSummary, clockMinutes,
   trafficSubject, trafficDetail, trafficLinks, trafficSource, compassWords, fmtKm,
@@ -79,7 +80,10 @@ const app = {
   peakArea: null,        // { lat, lon, radius, unnamed } the peak list covers
   peakInfo: null,        // where the names came from, for Settings
   peakRetries: 0,        // automatic retries after the peak service failed
+  rawPlaces: null,       // towns and water names for the circle in placeArea
+  placeGen: 0,           // newest place re-test; older ones give way
   peakRetryTimer: 0,
+  noGpsHold: false,      // tracking without GPS: GPS positions no longer move the view
   busy: false,           // a recompute is running
   moveKeys: new Set(),
   sunTime: null,         // null = follow the clock; otherwise a chosen moment
@@ -98,9 +102,13 @@ const app = {
   gpsFix: null,          // the last GPS position heard, for "Back to GPS"
 };
 
+// Track without GPS (js/nogps/): the loaded module, its map layers, and who
+// wants GPS positions while it holds them back. Wired further down.
+const noGps = { handle: null, loading: null, layers: null, gpsListeners: new Set() };
+
 // ?debug exposes the internals to the console (and to automated tours).
 if (new URLSearchParams(window.location.search).has('debug')) {
-  window.__skylinear = { app, renderer, ui, settings, traffic };
+  window.__skylinear = { app, renderer, ui, settings, traffic, noGps };
   Object.defineProperty(window.__skylinear, 'devMap', { get: () => devMap });   // whichever map is in use
 }
 
@@ -182,7 +190,13 @@ ui.onSettingsChanged = (what) => {
   if (what === 'peaks' && app.horizon && app.pos) {
     // Unnamed tops are only fetched when asked for.
     if (peaksCover(app.pos.lat, app.pos.lon)) reAnnotatePeaks();
-    else loadPeaks(app.pos.lat, app.pos.lon, app.epoch).catch(() => {});
+    else loadPeaks(app.pos.lat, app.pos.lon).catch(() => {});
+  }
+  if (what === 'places' && app.horizon && app.pos) {
+    if (!placesWanted()) { renderer.setPlaces([]); invalidate(); }
+    else if (placesCover(app.pos.lat, app.pos.lon)) reAnnotatePlaces().catch(() => {});
+    else loadPlaces(app.pos.lat, app.pos.lon).catch(() => {});
+    showPeakStatus();
   }
 };
 
@@ -324,6 +338,7 @@ function stopSession() {
   app.running = false;
   closeDevMap();
   app.devPos = false;
+  noGps.handle?.tracker.stop();
   traffic.stop();
   renderer.traffic = [];
   app.epoch++;
@@ -338,6 +353,18 @@ function stopSession() {
   app.horizon = null;
   app.rawPeaks = null;
   app.peakArea = null;
+  app.peakAbort?.abort(new DOMException('session ended', 'AbortError'));
+  app.peakAbort = null;
+  app.peakLoading = null;
+  app.rawPlaces = null;
+  app.placeArea = null;
+  app.placeAbort?.abort(new DOMException('session ended', 'AbortError'));
+  app.placeAbort = null;
+  app.placeLoading = null;
+  clearTimeout(app.placeRetryTimer);
+  app.placeRetried = false;
+  renderer.setPlaces([]);
+  renderer.selectedPlaceId = null;
   clearTimeout(app.peakRetryTimer);
   app.peakRetries = 0;
   renderer.setHorizon(null);
@@ -499,7 +526,8 @@ async function loadTerrain(lat, lon) {
     // Peak names load in the background — the contour never waits for them.
     // A fresh start (or ⟳) also restarts the automatic retries.
     app.peakRetries = 0;
-    loadPeaks(lat, lon, myEpoch).catch(() => {});
+    loadPeaks(lat, lon).catch(() => {});
+    loadPlaces(lat, lon).catch(() => {});
     return horizon;
   } catch (e) {
     if (e?.name === 'AbortError' || stale()) return null;
@@ -515,6 +543,7 @@ async function loadTerrain(lat, lon) {
 // itself a few times, so names turn up without anyone pressing a button.
 
 const peakCache = new PeakCache();
+dropOldPeakCaches().catch(() => {});
 const PEAK_RETRY_MS = [15000, 45000, 120000];
 
 /** The circle the names are fetched for: a margin past the view, to walk in. */
@@ -522,9 +551,7 @@ const peakRadius = () => Math.min(100000, settings.maxDist + 10000);
 
 /** Does the list in hand cover the view from (lat, lon)? */
 function peaksCover(lat, lon) {
-  const a = app.peakArea;
-  return !!a && app.rawPeaks && (a.unnamed || !settings.includeUnnamed) &&
-    haversine(a.lat, a.lon, lat, lon) + settings.maxDist <= a.radius + 250;
+  return !!app.rawPeaks && circleCovers(app.peakArea, lat, lon);
 }
 
 function usePeakAnswer(ans, { saved }) {
@@ -535,28 +562,62 @@ function usePeakAnswer(ans, { saved }) {
   showPeakStatus();
 }
 
-async function loadPeaks(lat, lon, epoch, { fresh = false } = {}) {
-  clearTimeout(app.peakRetryTimer);
+/** Does an answer (or a load under way) for this circle cover the view from (lat, lon)? */
+function circleCovers(c, lat, lon) {
+  return !!c && (c.unnamed || !settings.includeUnnamed) &&
+    haversine(c.lat, c.lon, lat, lon) + settings.maxDist <= c.radius + 250;
+}
+
+/**
+ * Fetch the names for the circle around (lat, lon).
+ *
+ * The request runs on its own, apart from the terrain: a walk step, a GPS
+ * follow or an eye-height change recomputes the view (and cancels the old
+ * terrain work) every few seconds, and when the names request was tied to
+ * that, it was cancelled or its answer thrown away each time, so the list
+ * from the old place stayed up. Now a request only gives way to one for a
+ * circle it does not cover, and whatever arrives is tested from wherever you
+ * are by then.
+ */
+function loadPeaks(lat, lon, { fresh = false } = {}) {
   const want = { lat, lon, radius: peakRadius(), unnamed: !!settings.includeUnnamed };
+  const pending = app.peakLoading;
+  if (!fresh && pending && circleCovers(pending, lat, lon)) return pending.promise;
+
+  clearTimeout(app.peakRetryTimer);
+  app.peakAbort?.abort(new DOMException('superseded', 'AbortError'));
+  const ac = new AbortController();
+  app.peakAbort = ac;
+  const job = { ...want, promise: null };
+  app.peakLoading = job;
+  job.promise = fetchPeakCircle(want, ac.signal, fresh)
+    .finally(() => { if (app.peakLoading === job) app.peakLoading = null; });
+  return job.promise;
+}
+
+/** Is an answer for this circle still of use where the view now is? */
+const answerWanted = (ans) => app.running && app.pos && circleCovers(ans, app.pos.lat, app.pos.lon);
+
+async function fetchPeakCircle(want, signal, fresh) {
   let saved = null;
   if (!fresh) {
     try { saved = await peakCache.find(want); } catch { saved = null; }
-    if (epoch !== app.epoch) return;
-    if (saved) {
+    if (signal.aborted) return;
+    if (saved && answerWanted(saved)) {
       usePeakAnswer(saved, { saved: true });
-      await reAnnotatePeaks(epoch);
+      await reAnnotatePeaks();
       if (saved.fresh) { app.peakRetries = 0; return; }
     }
   }
   let ans;
   try {
-    ans = await fetchPeaks(lat, lon, want.radius, app.abort?.signal, {
+    ans = await fetchPeaks(want.lat, want.lon, want.radius, signal, {
       includeUnnamed: want.unnamed,
       // A bigger circle, or unnamed tops too, is a bigger answer: more time.
       timeoutMs: want.radius > 60000 || want.unnamed ? 25000 : undefined,
     });
   } catch (e) {
-    if (e?.name === 'AbortError' || epoch !== app.epoch) return;
+    if (e?.name === 'AbortError' || signal.aborted) return;
     console.warn('[SkylineAR] peak names:', e?.message ?? e);
     const reason = e?.failures?.length ? e.failures.join('; ') : (e?.message ?? String(e));
     app.peakInfo = { ...(app.peakInfo ?? {}), error: reason, retrying: app.peakRetries < PEAK_RETRY_MS.length };
@@ -567,7 +628,7 @@ async function loadPeaks(lat, lon, epoch, { fresh = false } = {}) {
       const wait = PEAK_RETRY_MS[app.peakRetries++];
       app.peakRetryTimer = setTimeout(() => {
         if (!app.running || !app.pos || peaksCover(app.pos.lat, app.pos.lon)) return;
-        loadPeaks(app.pos.lat, app.pos.lon, app.epoch).catch(() => {});
+        loadPeaks(app.pos.lat, app.pos.lon).catch(() => {});
       }, wait);
       if (first) {
         ui.toast('Peak names didn’t load — the peak service is busy. Trying again by itself; the contour still works.',
@@ -578,11 +639,12 @@ async function loadPeaks(lat, lon, epoch, { fresh = false } = {}) {
     }
     return;
   }
-  if (epoch !== app.epoch) return;          // a newer load superseded us
   app.peakRetries = 0;
-  usePeakAnswer(ans, { saved: false });
+  // Saved either way: a later visit, or a walk back, finds it at once.
   peakCache.put(ans).catch(() => {});
-  await reAnnotatePeaks(epoch);
+  if (signal.aborted || !answerWanted(ans)) return;
+  usePeakAnswer(ans, { saved: false });
+  await reAnnotatePeaks();
 }
 
 /** One line in Settings on where the names came from (or why they did not). */
@@ -601,23 +663,136 @@ function showPeakStatus() {
   } else if (i?.error) {
     text = `The peak service did not answer (${i.error}).${i.retrying ? ' Trying again by itself.' : ' Tap ⟳ to try again.'}`;
   }
-  ui.setPeakStatus(text);
+  const pl = app.placeInfo;
+  if (placesWanted() && pl) {
+    if (pl.source) text += ` ${pl.count.toLocaleString('en-US').replace(/,/g, ' ')} names of towns, islands and fjords around.`;
+    else if (pl.error) text += ' Town and island names did not load; they are asked for again by themselves.';
+  }
+  ui.setPeakStatus(text.trim());
 }
 
-async function reAnnotatePeaks(epoch = app.epoch) {
-  if (!app.horizon || !app.rawPeaks) return;
-  const t0 = performance.now();
-  const peaks = await annotatePeaks(app.rawPeaks, store, app.horizon, {
-    includeUnnamed: settings.includeUnnamed,
+// ---- town and water names --------------------------------------------------------
+//
+// Same pattern as the summits, in a request of their own that waits for the
+// summits' to finish (Overpass allows few at a time, and the summits come
+// first). Fetched once for both switches, so turning one on is instant.
+
+const placeCache = new PeakCache({ kind: 'places' });
+const placesWanted = () => settings.showTowns !== false || settings.showIslands !== false;
+
+/**
+ * Does a place answer (or a load under way) for this circle cover the view
+ * from (lat, lon)? The small kinds — villages, islets — were asked for only
+ * PLACE_MARGIN_M past where they are shown, so that is as far as the
+ * centre may have moved.
+ */
+function placeCircleCovers(c, lat, lon) {
+  if (!c) return false;
+  const d = haversine(c.lat, c.lon, lat, lon);
+  return d <= PLACE_MARGIN_M && d + settings.maxDist <= c.radius + 250;
+}
+
+function placesCover(lat, lon) {
+  return !!app.rawPlaces && placeCircleCovers(app.placeArea, lat, lon);
+}
+
+function loadPlaces(lat, lon) {
+  if (!placesWanted()) return Promise.resolve();
+  const pending = app.placeLoading;
+  if (pending && placeCircleCovers(pending, lat, lon)) return pending.promise;
+  clearTimeout(app.placeRetryTimer);
+  app.placeAbort?.abort(new DOMException('superseded', 'AbortError'));
+  const ac = new AbortController();
+  app.placeAbort = ac;
+  const want = { lat, lon, radius: peakRadius() };
+  const job = { ...want, promise: null };
+  app.placeLoading = job;
+  job.promise = fetchPlaceCircle(want, ac.signal)
+    .finally(() => { if (app.placeLoading === job) app.placeLoading = null; });
+  return job.promise;
+}
+
+const placeAnswerWanted = (ans) => app.running && app.pos && placeCircleCovers(ans, app.pos.lat, app.pos.lon);
+
+async function fetchPlaceCircle(want, signal) {
+  let saved = null;
+  try { saved = await placeCache.find({ ...want, maxShift: PLACE_MARGIN_M - 250 }); } catch { saved = null; }
+  if (signal.aborted) return;
+  if (saved && placeAnswerWanted(saved)) {
+    usePlaceAnswer(saved, { saved: true });
+    await reAnnotatePlaces();
+    if (saved.fresh) return;
+  }
+  // The summits' own request first.
+  await app.peakLoading?.promise?.catch(() => {});
+  if (signal.aborted) return;
+  let ans;
+  try {
+    ans = await fetchPlaces(want.lat, want.lon, want.radius, signal, { timeoutMs: 25000 });
+  } catch (e) {
+    if (e?.name === 'AbortError' || signal.aborted) return;
+    console.warn('[SkylineAR] place names:', e?.message ?? e);
+    app.placeInfo = { ...(app.placeInfo ?? {}), error: e?.failures?.length ? e.failures.join('; ') : (e?.message ?? String(e)) };
+    showPeakStatus();
+    if (saved) return;
+    // One more try a minute on: place names are a help, not the point.
+    if (!app.placeRetried) {
+      app.placeRetried = true;
+      app.placeRetryTimer = setTimeout(() => {
+        if (!app.running || !app.pos || placesCover(app.pos.lat, app.pos.lon)) return;
+        loadPlaces(app.pos.lat, app.pos.lon).catch(() => {});
+      }, 60000);
+    }
+    return;
+  }
+  app.placeRetried = false;
+  placeCache.put(ans).catch(() => {});
+  if (signal.aborted || !placeAnswerWanted(ans)) return;
+  usePlaceAnswer(ans, { saved: false });
+  await reAnnotatePlaces();
+}
+
+function usePlaceAnswer(ans, { saved }) {
+  app.rawPlaces = ans.places;
+  app.placeArea = { lat: ans.lat, lon: ans.lon, radius: ans.radius };
+  app.placeInfo = { count: ans.places.length, source: ans.source, at: ans.at, saved, error: null };
+  showPeakStatus();
+}
+
+/** Test the place list in hand from the view as it now is. */
+async function reAnnotatePlaces() {
+  const horizon = app.horizon, raw = app.rawPlaces;
+  if (!horizon) return;
+  const gen = ++app.placeGen;
+  if (!raw || !placesWanted()) { renderer.setPlaces([]); invalidate(); return; }
+  const list = await annotatePlaces(raw, store, horizon, {
+    towns: settings.showTowns !== false,
+    sea: settings.showIslands !== false,
   });
-  app.peakStats = { candidates: app.rawPeaks.length, visible: peaks.length, ms: Math.round(performance.now() - t0) };
-  if (epoch !== app.epoch || !app.running) return;
+  if (gen !== app.placeGen || horizon !== app.horizon || raw !== app.rawPlaces || !app.running) return;
+  app.placeStats = { candidates: raw.length, visible: list.length };
+  renderer.setPlaces(list);
+  invalidate();
+}
+
+async function reAnnotatePeaks(epoch = app.epoch, { quiet = false } = {}) {
+  const horizon = app.horizon, raw = app.rawPeaks;
+  if (!horizon || !raw) return;
+  const t0 = performance.now();
+  const peaks = await annotatePeaks(raw, store, horizon, {
+    includeUnnamed: settings.includeUnnamed,
+    includeHills: settings.showHills !== false,
+  });
+  app.peakStats = { candidates: raw.length, visible: peaks.length, ms: Math.round(performance.now() - t0) };
+  // Measured from a view (or with a list) that has since been replaced: the
+  // newer run puts up its own result.
+  if (horizon !== app.horizon || raw !== app.rawPeaks || !app.running) return;
   // A saved list refreshed from the network usually changes nothing: say
   // so only when the count does, or the view is new.
   const same = app.peakToast?.epoch === epoch && app.peakToast.count === peaks.length;
   renderer.setPeaks(peaks);
   invalidate();
-  if (same) return;
+  if (same || quiet) return;
   app.peakToast = { epoch, count: peaks.length };
   ui.toast(peaks.length
     ? `${peaks.length} visible peaks identified`
@@ -627,20 +802,28 @@ async function reAnnotatePeaks(epoch = app.epoch) {
 function onPositionUpdate(p) {
   app.gpsAccuracy = p.coords.accuracy;
   app.gpsFix = { lat: p.coords.latitude, lon: p.coords.longitude };
-  // Standing at a map marker: GPS must not pull the view back.
-  if (!app.pos || app.devPos) return;
-  const moved = 111320 * Math.hypot(
-    p.coords.latitude - app.pos.lat,
-    (p.coords.longitude - app.pos.lon) * Math.cos(app.pos.lat * DEG));
-  if (moved > 250 && !app._movePrompt) {
-    app._movePrompt = true;
-    ui.toast(`You've moved ${Math.round(moved)} m.`, {
-      actionLabel: 'Update terrain',
-      action: () => { app._movePrompt = false; loadTerrain(p.coords.latitude, p.coords.longitude); },
-      ttl: 10000,
-    });
-    setTimeout(() => { app._movePrompt = false; }, 11000);
+  for (const cb of noGps.gpsListeners) {
+    try { cb({ lat: p.coords.latitude, lon: p.coords.longitude, accuracy: p.coords.accuracy }); } catch { /* theirs */ }
   }
+  // Standing at a map marker, or tracking without GPS: GPS must not pull the view back.
+  if (!app.pos || app.devPos || app.noGpsHold || !app.running || app.mode !== 'ar') return;
+  followGps(p.coords.latitude, p.coords.longitude, p.coords.accuracy);
+}
+
+// The camera view follows you. Every GPS_FOLLOW_M (or twice the fix's own
+// uncertainty, if that is worse) the contour, the names and the sun are
+// worked out again from where you are — at most every GPS_FOLLOW_MIN_S, so
+// a car on a motorway does not keep the phone busy.
+const GPS_FOLLOW_M = 50;
+const GPS_FOLLOW_MIN_S = 5;
+
+function followGps(lat, lon, accuracy) {
+  const moved = haversine(app.pos.lat, app.pos.lon, lat, lon);
+  if (moved < Math.max(GPS_FOLLOW_M, 2 * (accuracy ?? 0))) return;
+  const now = performance.now() / 1000;
+  if (app.followAt && now - app.followAt < GPS_FOLLOW_MIN_S) return;
+  app.followAt = now;
+  recomputeView({ lat, lon, why: 'follow' });
 }
 
 // ===========================================================================
@@ -901,9 +1084,13 @@ async function recomputeView({ lat, lon, eye, why } = {}) {
     app.horizon = horizon;
     app.pos = target;
     traffic.setArea(target.lat, target.lon, settings.maxDist / 1000);
-    // Every card was measured from the old viewpoint.
-    ui.closeDetail();
-    clearPeek();
+    // Every card was measured from the old viewpoint — except while the view
+    // follows you (GPS, or tracking without it) every few dozen metres,
+    // where an open card should not snap shut each time.
+    if (why !== 'track' && why !== 'follow') {
+      ui.closeDetail();
+      clearPeek();
+    }
     renderer.setHorizon(horizon);
     minimap.pin = null;
     applyDeclination();
@@ -912,9 +1099,21 @@ async function recomputeView({ lat, lon, eye, why } = {}) {
     invalidate();
 
     // Peaks are positioned relative to the observer, so they must be
-    // re-tested from here; fetch a new list only when this one stops short.
+    // re-tested from here. When the list in hand stops short of the new
+    // view, it is still re-tested at once — names measured from the old spot
+    // would point at the wrong mountains until the new list arrives (or for
+    // good, if the peak service is down) — and the new area is fetched.
+    // Towns and water names likewise: re-tested from here at once, and
+    // asked for again when the list in hand stops short of the new view.
+    if (placesWanted()) {
+      reAnnotatePlaces().catch(() => {});
+      if (!placesCover(target.lat, target.lon)) loadPlaces(target.lat, target.lon).catch(() => {});
+    }
     if (peaksCover(target.lat, target.lon)) await reAnnotatePeaks(myEpoch);
-    else loadPeaks(target.lat, target.lon, myEpoch).catch(() => {});
+    else {
+      reAnnotatePeaks(myEpoch, { quiet: true }).catch(() => {});
+      loadPeaks(target.lat, target.lon).catch(() => {});
+    }
   } catch (e) {
     if (e?.name !== 'AbortError' && myEpoch === app.epoch) {
       ui.toast(`Could not recompute from there: ${e.message ?? e}`, { error: true });
@@ -1088,6 +1287,8 @@ function aimedSubject() {
   const off = (hit) => (hit ? Math.hypot(hit.x - cx, hit.y - cy) : Infinity);
   if (craft && off(craft) <= off(peak)) return trafficSubject(craft.item);
   if (peak) return peakSubject(peak.peak);
+  const place = nearest(r.placeHits ?? [], h => `l${h.place.id}`, AIM.poi);
+  if (place) return placeSubject(place.place);
   const c = r.center;
   if (c && c.dist > 0) {
     const tol = cur?.startsWith('r') ? AIM.ridgeHoldDeg : AIM.ridgeDeg;
@@ -1139,15 +1340,18 @@ function clearPeek() {
 function select(s) {
   renderer.selectedId = s?.kind === 'peak' ? s.id : null;
   renderer.selectedPoiId = s?.kind === 'poi' ? s.id : null;
+  renderer.selectedPlaceId = s?.kind === 'place' ? s.id : null;
   renderer.selectedTrafficId = s?.traffic ? s.id : null;
   renderer.focus = s?.kind === 'ridge' && (app.detail?.key === s.key) ? { az: s.az, angle: s.angle, kind: 'ridge' } : null;
   invalidate();
 }
 
 /** Heights read off the terrain model wear a ≈; mapped ones and the sea do not. */
-const isApprox = (s) => (s.kind === 'peak' ? !s.eleFromMap : s.kind === 'ridge' ? !s.sea : false);
+const isApprox = (s) => (s.kind === 'peak' ? !s.eleFromMap : s.kind === 'ridge' ? !s.sea : s.kind === 'place' ? !s.water : false);
 
-const KIND_ICON = (s) => (s.kind === 'peak' ? 'k-summit' : s.kind === 'poi' ? `k-${s.poiKind}` : s.sea ? 'k-water' : 'i-ridge');
+const KIND_ICON = (s) => (s.kind === 'peak' ? 'k-summit' : s.kind === 'poi' ? `k-${s.poiKind}`
+  : s.kind === 'place' ? (s.water ? 'k-water' : s.onWater ? 'i-island' : 'i-town')
+  : s.sea ? 'k-water' : 'i-ridge');
 
 /** The main figure for an aircraft (its height) or a ship (its speed). */
 function trafficHero(s) {
@@ -1165,7 +1369,7 @@ function peekView(s) {
   const mine = pointAt(s);
   return {
     kind: s.kind,
-    water: (s.kind === 'poi' && s.poiKind === 'water') || !!s.sea,
+    water: (s.kind === 'poi' && s.poiKind === 'water') || !!s.sea || !!s.onWater,
     icon: KIND_ICON(s),
     title: s.title,
     line: peekLine(s),
@@ -1197,6 +1401,11 @@ function sourceLine(s) {
     const made = fmtDay(s.created), edited = fmtDay(s.updated);
     const when = made ? `Marked ${made}${edited && edited !== made ? `, edited ${edited}` : ''}. ` : '';
     return `${when}Kept in this browser — export your points to keep them safe.`;
+  }
+  if (s.kind === 'place') {
+    return s.water
+      ? 'Name from OpenStreetMap, at the spot the map letters it.'
+      : 'Name from OpenStreetMap; the height of the ground there from the terrain model.';
   }
   if (s.sea) return 'The sea’s surface, where your line of sight meets it; the horizon’s distance depends on how high you stand.';
   return 'Height read from the terrain model where your line of sight meets the skyline.';
@@ -1235,14 +1444,14 @@ function trafficView(s) {
 function detailView(s) {
   if (s.traffic) return trafficView(s);
   const mine = pointAt(s);
-  const wiki = s.kind === 'peak' ? wikipediaUrl(s.tags?.wikipedia) : null;
+  const wiki = s.kind === 'peak' || s.kind === 'place' ? wikipediaUrl(s.tags?.wikipedia) : null;
   return {
     kind: s.kind,
-    water: (s.kind === 'poi' && s.poiKind === 'water') || !!s.sea,
+    water: (s.kind === 'poi' && s.poiKind === 'water') || !!s.sea || !!s.onWater,
     icon: KIND_ICON(s),
     title: s.title,
     situation: situation(s),
-    aka: s.kind === 'peak' ? otherNames(s) : [],
+    aka: s.kind === 'peak' || s.kind === 'place' ? otherNames(s) : [],
     note: s.kind === 'poi'
       ? (s.note ? { head: '', text: s.note } : null)
       : mine ? { head: `Your point: ${mine.title}`, text: mine.note } : null,
@@ -1391,6 +1600,79 @@ ui.onRelayTest = async (address) => {
     : 'The relay works for aircraft. Ships need a BarentsWatch client on it — see the README.', 'ok');
 };
 
+// ===========================================================================
+// Track without GPS (js/nogps/) — its own folder, loaded only while it is
+// switched on in Settings. Everything it needs from the app goes through
+// noGpsApi(); js/nogps/index.js says what each piece is for.
+// ===========================================================================
+
+function noGpsApi() {
+  return {
+    store,
+    now: () => Date.now() / 1000,
+    position: () => app.pos,
+    heading: () => app.lastResult?.heading,
+    eyeHeight: () => EYE_HEIGHT_M + settings.eyeOffset,
+    horizon: () => app.horizon,
+    inCamera: () => app.running && app.mode === 'ar' && !!camera.stream,
+    toWorld: (v) => (app.tracker instanceof OrientationTracker ? app.tracker.toWorld(v) : null),
+    camera: () => {
+      // The live camera and how it is held — from the motion sensors, or
+      // dragged by hand on a device without them.
+      if (!app.running || app.mode !== 'ar' || !camera.stream || !app.tracker) return null;
+      return { video: camera.video, basis: app.tracker.getBasis(), focal: focalPx(),
+        viewW: canvas.clientWidth, viewH: canvas.clientHeight };
+    },
+    moveView: (lat, lon) => { if (app.running) recomputeView({ lat, lon, why: 'track' }); },
+    holdGps: (on) => { app.noGpsHold = !!on; },
+    onGps: (cb) => { noGps.gpsListeners.add(cb); return () => noGps.gpsListeners.delete(cb); },
+    correctHeading: (deg) => {
+      // A fix measures the compass error as well: turn the view by it, the
+      // way the snap button does (manualYaw runs opposite to the heading).
+      if (!Number.isFinite(deg) || app.mode !== 'ar') return;
+      if (app.tracker instanceof OrientationTracker) {
+        app.tracker.manualYaw = clamp(app.tracker.manualYaw - deg, -45, 45);
+        ui.setCalReadout(app.tracker.manualYaw);
+      } else if (app.tracker instanceof VirtualOrientation) {
+        app.tracker.heading = (app.tracker.heading + deg + 360) % 360;
+      }
+      invalidate();
+    },
+    backToGps: () => { app.noGpsHold = false; if (app.running) backToGps(); },
+    setLayers: (layers) => { noGps.layers = layers; invalidate(); },
+    setViewLayer: (fn) => { renderer.viewLayer = fn ?? null; invalidate(); },
+    rail: document.querySelector('.rail.tools'),
+    toast: (text, opts) => ui.toast(text, opts),
+    invalidate,
+    host: $('hud'),
+    startWords: () => (app.mode !== 'ar' ? 'where the 3D view stands'
+      : app.devPos ? 'the map marker you are viewing from' : 'your GPS position now'),
+  };
+}
+
+async function setNoGps(on) {
+  if (on && !noGps.handle) {
+    try {
+      noGps.loading ??= import('./nogps/index.js');
+      const mod = await noGps.loading;
+      if (!settings.noGps || noGps.handle) return;
+      noGps.handle = await mod.mount(noGpsApi());
+    } catch (e) {
+      noGps.loading = null;
+      console.warn('[SkylineAR] track without GPS:', e);
+      ui.toast('Track without GPS could not be loaded here.', { error: true, ttl: 4000 });
+    }
+  } else if (!on && noGps.handle) {
+    noGps.handle.unmount();
+    noGps.handle = null;
+    app.noGpsHold = false;
+    invalidate();
+  }
+}
+
+ui.onNoGpsChanged = (on) => setNoGps(on);
+if (settings.noGps) setNoGps(true);
+
 configureTraffic();
 
 ui.onDetailClosed = () => {
@@ -1456,10 +1738,12 @@ async function loadDetailExtras(s) {
     if (!live()) return;
     const caption = sightCaption(prof, s);
     ui.setDetailProfile(prof, {
-      kind: s.kind,
+      kind: s.kind === 'place' && s.onWater ? 'water' : s.kind,
       maxDist: settings.maxDist,
       caption,
-      targetLabel: s.ele != null ? fmtHeight(s.ele) : null,
+      // A town is seen by its roofs, so the line of sight ends above the
+      // ground: a height there would not be the town's.
+      targetLabel: s.ele != null && s.kind !== 'place' ? fmtHeight(s.ele) : null,
       aria: `Cross-section of the ground from you to ${s.title}: ${caption}.`,
     });
   } catch (e) {
@@ -1505,7 +1789,10 @@ ui.onDetailAction = (id) => {
   if (id === 'mark') {
     ui.closeDetail();
     openPoiDraft({ lat: s.lat, lon: s.lon, elev: s.ele ?? s.sightElev, dist: s.dist, az: s.az },
-      { title: s.kind === 'peak' && s.named ? s.title : '', kind: s.kind === 'peak' ? 'summit' : 'note' });
+      {
+        title: (s.kind === 'peak' && s.named) || s.kind === 'place' ? s.title : '',
+        kind: s.kind === 'peak' ? 'summit' : s.kind === 'place' && s.onWater ? 'water' : 'note',
+      });
   } else if (id === 'edit' || id === 'editMine') {
     const raw = id === 'edit' ? pois.get(s.id) : pointAt(s);
     if (!raw) return;
@@ -1609,6 +1896,7 @@ function drawMap() {
     eyeHeight: settings.eyeOffset,
     traffic: renderer.traffic,
     selectedTrafficId: renderer.selectedTrafficId,
+    layers: noGps.layers?.compass ? [noGps.layers.compass] : [],
   });
 }
 
@@ -1662,6 +1950,7 @@ const devScene = () => {
     traffic: renderer.traffic,
     viewshed: viewshedRing(),
     focus: it && app.pos ? { id: it.id, title: mapFocus.title || trafficSubject(it).title, sub: focusSub(it) } : null,
+    layers: noGps.layers?.map ? [noGps.layers.map] : [],
   };
 };
 /** How much of the map's bottom the card covers, so the scale bar sits above it. */
@@ -1723,7 +2012,7 @@ async function openDevMap({ focus = null } = {}) {
   $('btnDmBase').classList.toggle('hidden', !gl);
   // The card says what it is first, so the frame allows for its real height.
   if (mapFocus.id) describeFocus();
-  const frame = focusFrame();
+  const frame = focusFrame() ?? trackFrame();
   try {
     devMap.open({ center: app.pos, fitRadius: settings.maxDist, frame });
   } catch (e) {
@@ -1756,6 +2045,19 @@ const focusItem = () => (mapFocus.id ? renderer.traffic.find(t => t.id === mapFo
 
 /** What the map keeps clear: the search bar, the buttons, the card — and room for the name. */
 const mapPad = () => ({ top: 110, right: 96, bottom: cardCover() + 46, left: 46 });
+
+/** While tracking without GPS: the track so far, and the area the boat may be in. */
+function trackFrame() {
+  const ov = noGps.handle?.tracker.overlay();
+  if (!ov?.here) return null;
+  const { here, ellipse } = ov;
+  const r = 2 * (ellipse?.a ?? 0) + 60;
+  const kx = 111320 * Math.cos(here.lat * DEG);
+  const points = [ov.origin, here, ...ov.fixes,
+    { lat: here.lat + r / 110540, lon: here.lon }, { lat: here.lat - r / 110540, lon: here.lon },
+    { lat: here.lat, lon: here.lon + r / kx }, { lat: here.lat, lon: here.lon - r / kx }];
+  return { points, pad: mapPad(), maxZoom: 15, slack: 0.2 };
+}
 
 /** You and it, in one frame. */
 function focusFrame() {
@@ -2315,9 +2617,14 @@ function handleTap(x, y) {
     const d = Math.hypot(hit.x - x, hit.y - y);
     if (d < nd) { nd = d; nearest = trafficSubject(hit.item); }
   }
+  // A name stacked high above its summit is tapped on the name itself.
   for (const hit of app.lastResult.peakHits) {
-    const d = Math.hypot(hit.x - x, hit.y - y);
+    const d = inBox(hit.box, x, y) ? 0 : Math.hypot(hit.x - x, hit.y - y);
     if (d < nd) { nd = d; nearest = peakSubject(hit.peak); }
+  }
+  for (const hit of app.lastResult.placeHits ?? []) {
+    const d = inBox(hit.box, x, y) ? 0 : Math.hypot(hit.x - x, hit.y - y);
+    if (d < nd) { nd = d; nearest = placeSubject(hit.place); }
   }
   if (nearest) { openDetail(nearest); return; }
 
@@ -2325,6 +2632,8 @@ function handleTap(x, y) {
   if (ui.detailOpen) ui.closeDetail();
   ui.toggleSettings(false);
 }
+
+const inBox = (b, x, y) => !!b && x >= b.x - 4 && x <= b.x + b.w + 4 && y >= b.y - 4 && y <= b.y + b.h + 4;
 
 function resetAlignment() {
   if (app.tracker instanceof VirtualOrientation) {

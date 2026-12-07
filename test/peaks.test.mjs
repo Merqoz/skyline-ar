@@ -390,4 +390,70 @@ console.log('annotatePeaks — a wide-open view names more than 140 summits');
   ok(vis.every((p, i) => i === 0 || vis[i - 1].eleGeom >= p.eleGeom), 'returned highest first');
 }
 
+console.log('small tops (natural=hill)');
+{
+  const q = peakQuery(62.5, 7.7, 50000);
+  ok(q.includes('node["natural"="hill"][~"^name'), 'named hills are asked for with the summits');
+  const u = peakQuery(62.5, 7.7, 50000, { includeUnnamed: true });
+  ok(u.includes('node["natural"="hill"][~"^name') && u.includes('.hills out body qt;'), 'with unnamed peaks: hills still named only');
+  ok(!/natural"~"\^\(peak\|volcano\|hill/.test(u), 'unnamed hills are never asked for');
+
+  const { impl } = fakeFetch({ 'a.test': async () => json({ elements: [
+    { type: 'node', id: 1, lat: 62.5, lon: 7.7, tags: { natural: 'peak', name: 'Top' } },
+    { type: 'node', id: 2, lat: 62.51, lon: 7.71, tags: { natural: 'hill', name: 'Knaus' } },
+  ] }) });
+  const ans = await fetchPeaks(62.5, 7.7, 30000, undefined, { endpoints: ['https://a.test/api/interpreter'], fetchImpl: impl });
+  eq(ans.peaks.map(p => p.kind), ['peak', 'hill'], 'each answer says which is a summit and which a small top');
+
+  // Two tops seen alike from a plain: the hill can be switched off, and
+  // yields to the summit for a label.
+  const O = { lat: 61, lon: 9 };
+  const a = geo.destPoint(O.lat, O.lon, 3000, 10), b = geo.destPoint(O.lat, O.lon, 3000, 30);
+  const cone = (c, h) => (lat, lon) => {
+    const r = geo.haversine(lat, lon, c.lat, c.lon);
+    return r < 500 ? h * (1 - r / 500) : 0;
+  };
+  const e1 = cone(a, 300), e2 = cone(b, 300);
+  const elev = (la, lo) => Math.max(e1(la, lo), e2(la, lo));
+  const store = { trySample: elev, ensure: async () => {}, sample: async (la, lo) => elev(la, lo) };
+  const h = await computeHorizon(store, O.lat, O.lon, 10000, { fast: true });
+  const raw = [
+    { id: 1, kind: 'peak', ...a, name: 'Summit', ele: 300, tags: {} },
+    { id: 2, kind: 'hill', ...b, name: 'Knaus', ele: 300, tags: {} },
+  ];
+  const both = await annotatePeaks(raw, store, h);
+  eq(both.map(p => p.name).sort(), ['Knaus', 'Summit'], 'both are named by default');
+  const sc = Object.fromEntries(both.map(p => [p.name, p.score]));
+  ok(sc.Summit > sc.Knaus, 'a summit outranks a small top of the same height');
+  const noHills = await annotatePeaks(raw, store, h, { includeHills: false });
+  eq(noHills.map(p => p.name), ['Summit'], 'with small tops switched off, only the summit');
+}
+
+console.log('PeakCache — summits and places kept apart');
+{
+  const storage = fakeCaches();
+  const peaks = new PeakCache({ storage });
+  const places = new PeakCache({ storage, kind: 'places' });
+  const at = Date.now();
+  await peaks.put({ lat: 62.5, lon: 7.7, radius: 60000, unnamed: false, at, source: 's', peaks: [{ id: 1 }] });
+  await places.put({ lat: 62.5, lon: 7.7, radius: 60000, unnamed: false, at, source: 's', places: [{ id: 'n1' }, { id: 'w2' }] });
+  const pk = await peaks.find({ lat: 62.5, lon: 7.7, radius: 50000 });
+  const pl = await places.find({ lat: 62.5, lon: 7.7, radius: 50000 });
+  eq([pk?.peaks?.length, pl?.places?.length], [1, 2], 'each kind finds its own answer in the shared store');
+  eq([await peaks.count(), await places.count()], [1, 1], 'and counts only its own');
+  ok(PeakCache.keyOf({ lat: 1, lon: 2, radius: 3, at: 4 }, 'places').includes('/places/'), 'place keys are marked as such');
+  eq(PeakCache.parseKey(PeakCache.keyOf({ lat: 1, lon: 2, radius: 3, at: 4 }, 'places')), null, 'a place key is no summit key');
+  const shifted = geo.destPoint(62.5, 7.7, 8000, 90);
+  ok(await places.find({ ...shifted, radius: 50000 }) != null, 'an answer covers a view 8 km off');
+  eq(await places.find({ ...shifted, radius: 50000, maxShift: 5000 }), null, '…unless it may not have moved that far');
+
+  const old = fakeCaches();
+  await old.open('skylinear-peaks-v1');
+  await old.open('skylinear-peaks-v2');
+  await old.open('skylinear-tiles-v1');
+  old.keys = async () => [...old.stores.keys()];
+  eq(await P.dropOldPeakCaches(old, 'skylinear-peaks-v2'), 1, 'the store from an older version is dropped');
+  eq([...old.stores.keys()].sort(), ['skylinear-peaks-v2', 'skylinear-tiles-v1'], 'the current one and the terrain stay');
+}
+
 console.log(`\nPEAKS: ${pass} checks passed`);

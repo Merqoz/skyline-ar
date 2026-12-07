@@ -598,7 +598,7 @@ export class DevMap {
  * names them itself).
  */
 export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, marker, peakNames = false, light = false }) {
-  const { pos, heading, hfov, maxDist, peaks, pois, traffic, viewshed, focus } = scene;
+  const { pos, heading, hfov, maxDist, peaks, pois, traffic, viewshed, focus, layers } = scene;
   const pxPerM = pos ? 1 / mpp(pos.lat) : 0;
   // Lines that must stand out: pale with a dark edge on dark relief, the
   // other way round on a light map.
@@ -721,6 +721,11 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
     ctx.beginPath(); ctx.arc(me.x, me.y, 7, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#ff8fa3';
     ctx.beginPath(); ctx.arc(me.x, me.y, 4.4, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Layers from feature folders (js/nogps/ draws the tracked position here).
+  for (const layer of layers ?? []) {
+    try { layer(ctx, S, { light, w, h }); } catch (e) { console.warn('[map layer]', e); }
   }
 
   // the marker, tied to you by a dashed line

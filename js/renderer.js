@@ -81,6 +81,7 @@ const SUN_DIM = 'rgba(255, 212, 122, 0.38)';
 const POI = 'rgba(205, 220, 106,';     // map lichen: your own marks, not the terrain's
 const ALPEN = 'rgba(255, 143, 163,';
 const GLACIER = 'rgba(143, 198, 230,';
+const LAMP = 'rgba(252, 226, 190,';     // towns: the warm white of lit windows
 
 const SNOW = 'rgba(244,241,234,';
 const INK = 'rgba(8,10,13,';
@@ -114,6 +115,28 @@ function haloText(ctx, text, x, y, fill, blur = 4, halo = 'rgba(6,8,11,0.82)') {
   ctx.fillText(text, x, y);
   ctx.restore();
 }
+
+const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+/**
+ * How each kind of place is lettered (placenames.js has the kinds).
+ * Settlements: upright, warm, sized by importance, over a solid dot. The
+ * names on the water — islands, headlands, fjords, sounds — italic and
+ * blue, as maps have always done it; open water has no dot, an island a
+ * small open ring, a headland a small dot.
+ */
+const PLACE_STYLE = {
+  city:    { size: 14.5, weight: 700, track: 0.02, dot: 4,   alpha: 1 },
+  town:    { size: 13,   weight: 600, track: 0.02, dot: 3.4, alpha: 0.97 },
+  village: { size: 12,   weight: 600, track: 0.01, dot: 2.7, alpha: 0.94 },
+  hamlet:  { size: 11,   weight: 500, track: 0,    dot: 2.1, alpha: 0.9 },
+  island:  { size: 12.5, weight: 600, track: 0.03, dot: 2.6, ring: true, italic: true, sea: true, alpha: 0.98 },
+  islet:   { size: 11,   weight: 500, track: 0.02, dot: 2,   ring: true, italic: true, sea: true, alpha: 0.92 },
+  fjord:   { size: 13,   weight: 600, track: 0.16, dot: 0,   italic: true, sea: true, alpha: 0.98 },
+  strait:  { size: 12,   weight: 500, track: 0.12, dot: 0,   italic: true, sea: true, alpha: 0.95 },
+  bay:     { size: 12,   weight: 500, track: 0.12, dot: 0,   italic: true, sea: true, alpha: 0.95 },
+  cape:    { size: 11.5, weight: 500, track: 0.02, dot: 2.2, italic: true, sea: true, alpha: 0.92 },
+};
 
 // Icons for kinds of point, from the same path data as the interface's.
 const KIND_P2D = new Map();
@@ -324,6 +347,9 @@ export class Renderer {
     this.sun = null;          // { position, path, events } from main.js
     this.pois = [];
     this.selectedPoiId = null;
+    this.places = [];
+    this.selectedPlaceId = null;
+    this.viewLayer = null;      // fn(ctx, P, w, h, mode), drawn over the contour
     this.traffic = [];            // placed aircraft and ships (traffic.js)
     this.selectedTrafficId = null;
     this.placing = false;     // crosshair is armed to drop a new point
@@ -341,6 +367,8 @@ export class Renderer {
 
   setHorizon(h) { this.horizon = h; }
   setPeaks(p) { this.peaks = p; }
+  /** Towns and names on the water, best first (placenames.js). */
+  setPlaces(list) { this.places = list ?? []; }
 
   _resize() {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -374,6 +402,11 @@ export class Renderer {
       if (settings.showRidges) this._drawRidges(ctx, basis, focal, w, h, mode);
       this._drawSkyline(ctx, projectSkylinePoints(this.horizon, basis, focal, w, h), mode, h);
       center = { type: 'ridge', az: heading, ...sampleHorizon(this.horizon, heading) };
+      // A layer that belongs over the contour (Track without GPS draws the
+      // skyline the camera sees there, to compare with the computed one).
+      if (this.viewLayer) {
+        try { this.viewLayer(ctx, P, w, h, mode); } catch (e) { console.warn('[SkylineAR] view layer', e); }
+      }
     }
 
     if (this.sun && settings.showSun) this._drawSun(ctx, P, w, h);
@@ -382,6 +415,8 @@ export class Renderer {
     const placed = [];
     const peakHits = settings.showLabels ? this._drawPeaks(ctx, P, w, h, placed) : [];
     const poiHits = this._drawPois(ctx, P, w, h, placed);
+    // Towns and water names give way to the summits and to your own points.
+    const placeHits = this.places.length ? this._drawPlaces(ctx, P, w, h, placed, settings) : [];
     this._drawFocus(ctx, P);
 
     if (settings.showInstruments !== false) {
@@ -398,7 +433,7 @@ export class Renderer {
     const trafficEdgeHits = settings.showTrafficEdges !== false ? this._drawTrafficEdges(ctx, basis, focal, w, h, placed) : [];
     this._drawCrosshair(ctx, w, h);
 
-    return { center, peakHits, poiHits, trafficHits, trafficEdgeHits, heading, pitch, hfov };
+    return { center, peakHits, poiHits, placeHits, trafficHits, trafficEdgeHits, heading, pitch, hfov };
   }
 
   // ----- terrain contour -------------------------------------------------------
@@ -680,81 +715,196 @@ export class Renderer {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
+    // Keep labels clear of the screen edges and of the button columns, so
+    // a summit name never ends up unreadable under a control.
+    const CHROME = 66, CHROME_TOP = 150;
     let rank = 0;
     for (const p of ordered) {
       const s = P(dirFromAzEl(p.az, p.angle));
       if (!s || s.x < -30 || s.x > w + 30 || s.y < -20 || s.y > h + 20) continue;
 
-      hits.push({ peak: p, x: s.x, y: s.y });
-
-      const big = rank < 3;
-      const nameSize = big ? 15 : 12.5;
+      // Small tops (natural=hill) are lettered smaller under an open mark,
+      // the way a map sets a knoll below a summit.
+      const small = p.kind === 'hill';
+      const big = !small && rank < 3;
+      const nameSize = big ? 15 : small ? 11 : 12.5;
+      const subSize = small ? 9 : 10;
       const name = (p.name ?? 'Unnamed peak').toLocaleUpperCase('nb');
       const sub = `${p.ele != null ? fmtElev(p.ele) : '—'} · ${fmtDist(p.dist)}`;
 
       setFont(ctx, 700, nameSize, F_UI, 'semi-condensed');
       setTracking(ctx, 0.07);
       const wName = ctx.measureText(name).width;
-      setFont(ctx, 500, 10, F_MONO, 'condensed');
+      setFont(ctx, 500, subSize, F_MONO, 'condensed');
       setTracking(ctx, 0);
       const wSub = ctx.measureText(sub).width;
       const bw = Math.max(wName, wSub) + 10;
-      const bh = nameSize + 15;
+      const bh = nameSize + subSize + 5;
 
       const isSel = this.selectedId === p.id;
-      // Keep labels clear of the screen edges and of the button columns, so
-      // a summit name never ends up unreadable under a control.
-      const CHROME = 66, CHROME_TOP = 150;
-      let lx = clamp(s.x, bw / 2 + 8, w - bw / 2 - 8);
-      let ly = s.y - 16 - bh;                         // top of the label block
-      if (ly < CHROME_TOP && (lx + bw / 2 > w - CHROME || lx - bw / 2 < CHROME)) ly = s.y + 16;
-      if (ly < 8) ly = s.y + 16;
-      ly = Math.min(ly, h - this.insets.bottom - bh - 6);
-      if (lx + bw / 2 > w - CHROME) lx = w - CHROME - bw / 2 - 4;
-      if (lx - bw / 2 < 8) lx = bw / 2 + 8;
-      const box = { x: lx - bw / 2, y: ly, w: bw, h: bh };
-      const collides = placed.some(o =>
-        box.x < o.x + o.w && box.x + box.w > o.x &&
-        box.y < o.y + o.h && box.y + box.h > o.y);
-      if (collides && !isSel) continue;
+      // Up to three heights above the summit: a name that would land on
+      // another one's takes a longer leader rather than drop out, as on a
+      // printed panorama.
+      let box = null;
+      for (let tier = 0; tier < 3 && !box; tier++) {
+        const lift = tier * (bh + 6);
+        let lx = clamp(s.x, bw / 2 + 8, w - bw / 2 - 8);
+        let ly = s.y - 16 - bh - lift;                // top of the label block
+        if (ly < CHROME_TOP && (lx + bw / 2 > w - CHROME || lx - bw / 2 < CHROME)) ly = s.y + 16 + lift;
+        if (ly < 8) ly = s.y + 16 + lift;
+        ly = Math.min(ly, h - this.insets.bottom - bh - 6);
+        if (lx + bw / 2 > w - CHROME) lx = w - CHROME - bw / 2 - 4;
+        if (lx - bw / 2 < 8) lx = bw / 2 + 8;
+        const b = { x: lx - bw / 2, y: ly, w: bw, h: bh };
+        if (isSel || !placed.some(o => overlaps(b, o))) box = b;
+      }
+      // No room at any height: the summit is still there to tap.
+      if (!box) { hits.push({ peak: p, x: s.x, y: s.y }); continue; }
       placed.push(box);
-      rank++;
+      hits.push({ peak: p, x: s.x, y: s.y, box });
+      if (!small) rank++;
+      const lx = box.x + box.w / 2;
 
-      const accent = isSel ? ALPEN + '1)' : SNOW + '0.97)';
+      const accent = isSel ? ALPEN + '1)' : SNOW + (small ? '0.9)' : '0.97)');
 
       // Leader from the summit to the label, then the summit's own mark:
-      // a small solid triangle, the map symbol for a peak.
+      // a small solid triangle, the map symbol for a peak (open for a
+      // small top).
       const above = box.y < s.y;
-      ctx.strokeStyle = SNOW + '0.55)';
+      ctx.strokeStyle = SNOW + (small ? '0.42)' : '0.55)');
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(s.x, s.y - 3);
       ctx.lineTo(lx, above ? box.y + box.h + 2 : box.y - 2);
       ctx.stroke();
 
-      ctx.fillStyle = accent;
-      ctx.strokeStyle = INK + '0.6)';
-      ctx.lineWidth = 1;
+      const tri = big ? 5 : small ? 3.6 : 4.2;
       ctx.beginPath();
       ctx.moveTo(s.x, s.y - 1.5);
-      ctx.lineTo(s.x + (big ? 5 : 4.2), s.y + (big ? 7.5 : 6.4));
-      ctx.lineTo(s.x - (big ? 5 : 4.2), s.y + (big ? 7.5 : 6.4));
+      ctx.lineTo(s.x + tri, s.y - 1.5 + tri * 1.5);
+      ctx.lineTo(s.x - tri, s.y - 1.5 + tri * 1.5);
       ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+      if (small && !isSel) {
+        ctx.strokeStyle = INK + '0.55)';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = accent;
+        ctx.strokeStyle = INK + '0.6)';
+        ctx.lineWidth = 1;
+        ctx.fill();
+        ctx.stroke();
+      }
 
       const nameY = box.y + nameSize;
-      const subY = nameY + 13;
+      const subY = nameY + subSize + 3;
       setFont(ctx, 700, nameSize, F_UI, 'semi-condensed');
       setTracking(ctx, 0.07);
       haloText(ctx, name, lx, nameY, accent, big ? 5 : 4);
       setTracking(ctx, 0);
-      setFont(ctx, 500, 10, F_MONO, 'condensed');
+      setFont(ctx, 500, subSize, F_MONO, 'condensed');
       haloText(ctx, sub, lx, subY, isSel ? SNOW + '0.95)' : 'rgba(222,226,218,0.88)', 3.5);
 
       if (isSel) {
         ctx.fillStyle = ALPEN + '0.95)';
         roundRect(ctx, lx - Math.min(wName, bw) / 2, subY + 4, Math.min(wName, bw), 2, 1);
+        ctx.fill();
+      }
+    }
+    setTracking(ctx, 0);
+    return hits;
+  }
+
+  /**
+   * Towns and the names on the water. Lettered the way a map letters them:
+   * settlements upright over a dot, larger the more important; islands,
+   * fjords and sounds in italic, in the colour of water. They come after the
+   * summits and your own points and give way to both; the farther ones fade
+   * a little, as the land does.
+   */
+  _drawPlaces(ctx, P, w, h, placed, settings = {}) {
+    const hits = [];
+    const floor = h - this.insets.bottom;
+    const CHROME = 66;
+    const reach = this.horizon?.maxDist ?? 50000;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    for (const p of this.places) {                    // best first
+      if (p.group === 'towns' ? settings.showTowns === false : settings.showIslands === false) continue;
+      const s = P(dirFromAzEl(p.az, p.angle));
+      if (!s || s.x < -20 || s.x > w + 20 || s.y < -20 || s.y > h + 20) continue;
+
+      const sel = this.selectedPlaceId === p.id;
+      const st = PLACE_STYLE[p.kind] ?? PLACE_STYLE.village;
+      setFont(ctx, st.weight, st.size, F_UI, 'normal', st.italic ? 'italic' : '');
+      setTracking(ctx, st.track);
+      const tw = ctx.measureText(p.name).width;
+      const cx = clamp(s.x, tw / 2 + 6, w - CHROME - tw / 2 - 4);
+      // Seen from the water everything stands on one line, the horizon: a
+      // name that would land on another one's moves up a row (two at most)
+      // on a short leader, rather than drop out. Row 0: on a dot the name
+      // sits just above it; water has no dot, and its name is centred on
+      // the spot itself.
+      let box = null, baseY = 0, tier = 0;
+      for (; tier < 3 && !box; tier++) {
+        const y0 = st.dot ? s.y - st.dot - 4 : tier ? s.y - 6 : s.y + st.size * 0.35;
+        const by = y0 - tier * (st.size + 9);
+        const b = { x: cx - tw / 2 - 3, y: by - st.size - 1, w: tw + 6, h: st.size + 5 };
+        if (b.y < 6 || by > floor - 4) break;
+        if (sel || !placed.some(o => overlaps(b, o))) { box = b; baseY = by; }
+      }
+      if (!box) continue;
+      tier--;
+      placed.push(box);
+      hits.push({ place: p, x: s.x, y: s.y, box });
+
+      const fade = sel ? 1 : 1 - 0.3 * Math.min(1, p.dist / reach);
+      const tone = sel ? ALPEN + '1)' : (st.sea ? GLACIER : LAMP) + (fade * st.alpha).toFixed(2) + ')';
+
+      if (tier > 0) {
+        // the leader, and for water (which has no dot) a pinpoint to hang it on
+        ctx.strokeStyle = (st.sea ? GLACIER : LAMP) + '0.45)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y - (st.dot || 1.5) - 1);
+        ctx.lineTo(cx, box.y + box.h + 1);
+        ctx.stroke();
+        if (!st.dot) {
+          ctx.fillStyle = tone;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, 1.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (st.dot) {
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, st.dot, 0, Math.PI * 2);
+        if (st.ring) {
+          ctx.strokeStyle = INK + '0.55)';
+          ctx.lineWidth = 3;
+          ctx.stroke();
+          ctx.strokeStyle = tone;
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = tone;
+          ctx.strokeStyle = INK + '0.7)';
+          ctx.lineWidth = 1.2;
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      setFont(ctx, st.weight, st.size, F_UI, 'normal', st.italic ? 'italic' : '');
+      setTracking(ctx, st.track);
+      haloText(ctx, p.name, cx, baseY, tone, 4);
+      if (sel) {
+        ctx.fillStyle = ALPEN + '0.95)';
+        roundRect(ctx, cx - tw / 2, baseY + 3, tw, 2, 1);
         ctx.fill();
       }
     }

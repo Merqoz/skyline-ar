@@ -43,7 +43,8 @@ skyline-ar/
 │   ├── geo.js              geodesy: bearings, mercator, formatting
 │   ├── elevation.js        DEM tile store (fetch, decode, LRU, sampling)
 │   ├── horizon.js          360° ray-marcher → skyline + ridge bands
-│   ├── peaks.js            named summits: Overpass fetch, saved answers, visibility
+│   ├── peaks.js            named summits and small tops: Overpass fetch, saved answers, visibility
+│   ├── placenames.js       towns, islands, fjords, sounds: the question, reading it, visibility
 │   ├── sensors.js          device orientation → camera basis, GPS
 │   ├── camera.js           rear camera stream
 │   ├── align.js            auto-align: skyline detection + matching
@@ -61,7 +62,11 @@ skyline-ar/
 │   ├── devmap.js           the big map: shared overlay, maths, terrain-only fallback
 │   ├── devmap-gl.js        the big map, detailed: MapLibre + OpenFreeMap / Kartverket
 │   ├── places.js           place search: coordinates, your things, Photon, Nominatim
-│   └── ui.js               DOM panels, toasts, settings bindings
+│   ├── ui.js               DOM panels, toasts, settings bindings
+│   └── nogps/              Track without GPS (experimental, loaded only when on) —
+│                           its own README.md; filter, motion sensor, camera
+│                           contour, terrain, skyline, match, tracker, panel,
+│                           map drawing, tunables
 ├── relay/
 │   └── worker.js           the optional traffic relay (one Cloudflare Worker)
 ├── vendor/
@@ -71,14 +76,16 @@ skyline-ar/
     ├── sun.test.mjs          solar geometry from first principles, 31 checks
     ├── poi.test.mjs          points of interest, 40 checks
     ├── engine.test.mjs       89 checks on the horizon engine
-    ├── peaks.test.mjs        summit names: the query, fallbacks, saved answers, a Romsdalen-like valley, 66 checks
-    ├── cards.test.mjs        every word and figure on the cards, 141 checks
+    ├── peaks.test.mjs        summit names: the query, fallbacks, saved answers, small tops, a Romsdalen-like valley, 81 checks
+    ├── placenames.test.mjs   towns, islands and fjords: the question, the answer, a boat in a fjord, 45 checks
+    ├── cards.test.mjs        every word and figure on the cards, places too, 154 checks
     ├── traffic.test.mjs      traffic feed, trails, motion and visibility, 107 checks
     ├── relay.test.mjs        the relay against fake upstreams, 45 checks
     ├── render.test.mjs       headless draw test, side notes too, 50 scenarios
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, 120 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
+    ├── nogps.test.mjs        tracking without GPS on a synthetic fjord: motion filter, sensor, camera contour, snow, fixes, a run found by itself, 91 checks
     └── integration.test.mjs  mocked-network data flow (npm test)
 ```
 
@@ -123,7 +130,8 @@ Then, for real:
 3. Wait a few seconds: tiles download in parallel with a `23 / 99 tiles`
    counter, then the skyline is traced. **Cancel** backs out if anything stalls.
 4. Point at the mountains. The pink-to-blue contour is the computed
-   terrain silhouette; labels mark visible summits.
+   terrain silhouette; labels mark visible summits, small tops, towns and
+   the names on the water (next section but one).
 
 The screen is kept awake while the camera view is running, and the app stops
 drawing when you switch away, so it survives a while in your hand.
@@ -150,6 +158,32 @@ Settings.
 **Aim the crosshair** at anything — a summit, one of your points, or bare
 skyline — and a one-line card follows it: what it is, how high, how far.
 Tap that line, or any label in the view, for the full card (next section).
+
+### Names
+
+Every name is tested for sight from where you stand: a summit hidden behind
+a nearer ridge is not named, a town in the next valley is not either.
+**Settings → Names** has a switch for each kind:
+
+- **Peaks** — every named summit, the most prominent lettered largest.
+  Where names crowd, a label moves up a row on a longer leader rather than
+  drop out.
+- **Small tops and hills** — `natural=hill` on the map: knolls, humps on a
+  ridge. Smaller, under an open triangle; they give way to the summits.
+- **Unnamed peaks too** — for counting tops rather than naming them.
+- **Towns and villages** — upright and warm, over a dot sized by
+  importance. Cities and towns as far as you look; villages to 25 km,
+  hamlets to 8 km.
+- **Islands, fjords and sounds** — in italic and blue, as maps letter the
+  water: islands and islets, fjords and bays, sounds and headlands. Seen from
+  a boat everything stands on the horizon, so names stack upwards there.
+
+Tap any name for its card (a town's says how many live there, when the map
+knows). **Names follow you**: walk, drive or sail, or jump with the big map's
+*View from here*, and the list in hand is re-tested from the new spot at
+once while the names for the new area are fetched — the old ones never
+linger. In the camera view the whole view is worked out again every 50 m
+your GPS moves.
 
 ### Information cards
 
@@ -237,9 +271,10 @@ A service worker caches every elevation tile you've ever loaded (up to
 - Second visit to the same area: terrain loads near-instantly.
 - On the trail with no signal: if you loaded the area before (e.g. on the
   drive in, or via virtual mode at home), the contour still works fully
-  offline. Peak *names* are kept too: the last 16 areas you opened are named
-  straight away on the next visit, with or without a connection, and are
-  refreshed in the background once they are two weeks old.
+  offline. *Names* are kept too — summits, towns and islands: the last 16
+  areas you opened are named straight away on the next visit, with or
+  without a connection, and are refreshed in the background once they are
+  two weeks old.
 - Settings → Offline → "Saved terrain and names" shows what's stored and
   can clear it.
 
@@ -398,6 +433,47 @@ time the map opens. The map itself needs a connection; without one you get
 terrain shading from the elevation tiles you have already loaded, and
 without WebGL the simpler terrain map. Place search needs a connection
 too, but coordinates and your own points work offline.
+
+### Track without GPS (experimental)
+
+**Settings → Experimental → Track without GPS** adds a chip under the
+readout and a second line on the camera view:
+
+- **Pink** — the computed contour, as always: the skyline the terrain says
+  you should see from where the app thinks you are.
+- **Green** — the **camera contour**: the skyline found in the camera
+  picture itself, a few times a second. Its button on the tool rail (and a
+  switch in the panel) hides and shows it.
+
+On top of each other, you are where the app thinks you are. Shifted
+sideways as a whole, the compass is off. Near ridges and far ones out of
+step with each other, the *position* is off — and that is what it corrects.
+
+Tap **Start from here** (your GPS position, or the spot the view stands on)
+and there is nothing more to enter:
+
+- The phone's **motion sensor** is read many times a second and averaged
+  over each second; it feels the boat speed up, slow down and turn, and
+  carries the speed on between fixes.
+- **Fixes by themselves**: whenever the camera sees enough skyline (every
+  8 s, or every 14 s once the lines agree), the green line is matched
+  against the skyline from every place nearby. The match moves you, and
+  measures the compass error too.
+- The **speed and course** come from the fixes, sharpened by the motion
+  sensor — an accelerometer feels changes of speed, never speed itself, so
+  a steady 8 kn reads the same as tied up. After a couple of minutes on a
+  clear day the speed is good to about a knot.
+- The contour follows the tracked position every 40 m. On the maps: the
+  track in glacier blue, fixes as lichen diamonds, the uncertainty ellipses
+  and the start.
+- **Compare with GPS** keeps GPS running in the background as an answer
+  key; **Save the log** writes the whole session to a JSON file.
+- It needs a visible skyline on a clear day: in fog, low cloud or at night
+  there are no fixes, and the uncertainty keeps growing until there are.
+
+Everything for it lives in `js/nogps/`, with its own README on how it works,
+what to tune and where an AI skyline finder would plug in. Switched off,
+none of it is loaded.
 
 ## Live aircraft and ships
 
@@ -564,8 +640,9 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
    azimuths into one contour per mountain, and kept only when the next
    visible ground lies meaningfully further behind), and the **visible
    profile** per ray, which is what the 3D view draws.
-3. **Peaks** — every *named* `natural=peak` and `natural=volcano` node
-   within the view distance plus 10 km, from OpenStreetMap via Overpass
+3. **Peaks** — every *named* `natural=peak`, `natural=volcano` and
+   `natural=hill` node within the view distance plus 10 km, from
+   OpenStreetMap via Overpass
    (overpass-api.de, then overpass.private.coffee, 15 s each). There is no
    cap on the answer: Overpass returns elements in id or tile order, not by
    height or distance, so a capped answer is an arbitrary slice of the map —
@@ -581,6 +658,18 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
    skyline on both neighbouring rays it is hidden; anything else (a top in
    front of the skyline) gets a line-of-sight march through the DEM, nearest
    first, so summits behind a nearer ridge aren't labelled onto it.
+   **Places** come in a second request once the summits' is done: towns
+   and villages, islands and islets, fjords, bays, sounds and headlands,
+   each kind only as far out as it is shown (a hamlet is not named 40 km
+   off) plus the 10 km margin. Areas — an island's coastline, a fjord's
+   polygon — come as the middle of their outline; a fjord whose middle
+   lands on a mountainside is left out rather than lettered there. Each is
+   anchored on its ground (sea level for water) and counts as seen when a
+   line of sight reaches a little above it — a town's roofs, an islet's
+   rocks, a mast on the fjord. When you move, the list in hand is re-tested
+   from the new spot at once; a new list is fetched when the old circle no
+   longer covers the view, and that request runs on its own, so the
+   constant recomputes of walking or following GPS cannot cancel it.
 4. **Projection** — device orientation (W3C Euler angles → rotation matrix,
    iOS compass correction via `webkitCompassHeading`) yields a true camera
    basis; every terrain point is projected through a pinhole model, so
@@ -664,6 +753,17 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
    traffic and marker are drawn on a canvas laid over it with
    `map.project`. A topo base that loads no tile at all (no network, or no
    CORS from the server) hands back to the open map.
+14. **Track without GPS** (`js/nogps/`) — a Kalman filter over position and
+   drift, carried on by the entered speed and course. A fix reads the
+   terrain once along rays from the estimate, then for a few hundred
+   candidate places takes the upper edge of those points as seen from each
+   (treating them as a surface: each point spread over the strip to the next
+   ray, successive points joined), and compares that with the skyline found
+   in the camera picture — solving the compass error, pitch and roll freely
+   for each place, so only the skyline's shape decides. Coarse-to-fine
+   search over the filter's 3σ area; the fix's uncertainty comes from how
+   fast the fit worsens around the best place; second-best places elsewhere
+   and improbable jumps are refused.
 
 ## Development
 
@@ -671,7 +771,7 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~740 checks: maths, summit names, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~900 checks: maths, summit and place names, tracking without GPS, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 ```
 
 ## Troubleshooting
@@ -687,9 +787,14 @@ npm test        # ~740 checks: maths, summit names, cards, traffic + trails + re
 | Stuck on the loading screen | Tap **Cancel**. Every request has a timeout, so it should never hang, but Cancel always gets you out. |
 | Screen dims while I'm using it | Wake lock isn't supported in that browser — add the app to your home screen, or raise the screen timeout. |
 | Mountains wider/narrower than the drawing | Pinch to calibrate FOV once. |
-| No peak names | Settings → On screen says where names came from, or why they did not. If the peak service is busy the app retries by itself three times; after that, ⟳. Names from an earlier visit to the area show at once, even offline. |
+| No peak names | Settings → Names says where names came from, or why they did not. If the peak service is busy the app retries by itself three times; after that, ⟳. Names from an earlier visit to the area show at once, even offline. |
 | Names are there but off the screen | In camera view on a laptop (no motion sensors) the view now opens level on the skyline; drag to look around. |
 | Side notes cover the view | The side notes button (bottom of the right-hand column) hides them; they also never cover a summit's name. |
+| Track without GPS: "No skyline in the picture" | Point the camera at the mountains, clear of cloud; the ridge needs to stand against the sky across at least a third of the picture. |
+| Track without GPS: "Two places fit about equally well" | The skyline in that direction looks alike from several places. Face another way (a gap between ridges, a distinctive peak) and fix again. |
+| Track without GPS: the speed jumps about | The speed comes from the fixes; it settles after a minute or two of them. Keep the camera on the skyline, and hold the phone steadily — a waving hand is motion too. |
+| Track without GPS: the green line sits under a summit | A cloud or a white sky behind the top: the detector needs a clear sky above the ridge. Fixes ignore a stretch like that, but too much of it and there is no fix. |
+| Names from where I was a moment ago | They are re-tested from the new spot at once; names for a new area follow when the peak service answers (Settings → Names says if it did not). |
 | Works at home, blank in the mountains | No signal and the area wasn't cached yet — open the area once while online (virtual mode counts). |
 | Blocky far ridges | Expected: far terrain uses ~70 m/pixel data. |
 | Stair-stepping on a slope edge in the 3D view | The view is computed on a 0.3° grid of rays; the step is that grid. The contour line itself is smoothed. |
@@ -718,8 +823,8 @@ npm test        # ~740 checks: maths, summit names, cards, traffic + trails + re
 - Elevation: **Terrain Tiles on AWS** — Mapzen/Linux Foundation, containing
   data from NASA SRTM, USGS NED/3DEP, GMTED2010, ETOPO1 and others.
   Attribution appreciated: "Terrain Tiles by Mapzen / AWS Open Data".
-- Peaks: **© OpenStreetMap contributors**, ODbL — via the Overpass API
-  (please be gentle; it's a community service).
+- Peaks, towns and place names: **© OpenStreetMap contributors**, ODbL —
+  via the Overpass API (please be gentle; it's a community service).
 - Magnetic declination: **World Magnetic Model 2025**, NOAA NCEI / NGA /
   British Geological Survey. A work of the US Government, in the public
   domain; the coefficients are used unmodified.

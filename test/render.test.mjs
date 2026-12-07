@@ -147,6 +147,16 @@ for (let k = 0; k < 14; k++) {
 }
 renderer.setPois(pois);
 
+// Towns and names on the water, one of every kind, some on top of each other.
+const { PLACE_KINDS } = await import('../js/placenames.js');
+const places = Object.keys(PLACE_KINDS).flatMap((kind, k) => [0, 1].map(j => ({
+  id: `n${k}_${j}`, kind, name: j ? `${kind} ${k} with a longer name` : `${kind[0].toUpperCase()}${kind.slice(1)} ${k}`,
+  group: PLACE_KINDS[kind].group, rank: PLACE_KINDS[kind].rank, water: !!PLACE_KINDS[kind].water,
+  lat: LAT + 0.02 * Math.cos(k + j), lon: LON + 0.02 * Math.sin(k + j),
+  az: 120 + k * 11 + j * 2, angle: -1.5 + j * 0.2, dist: 2500 + k * 3000, visible: true,
+})));
+renderer.setPlaces(places);
+
 const aims = [
   ['level, facing north', 0, 0, 0],
   ['level, facing 137°', 137, 0, 0],

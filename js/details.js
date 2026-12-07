@@ -13,6 +13,7 @@ import { COARSE_BANDS, EFFECTIVE_EARTH_RADIUS, zoomForDistance } from './config.
 import { RAD, cardinal, destPoint, fmtElev, haversine, wrap360 } from './geo.js';
 import { computeHorizon, planTiles } from './horizon.js';
 import { kindOf } from './poi.js';
+import { PLACE_KINDS } from './placenames.js';
 import { navStatusWords, trafficKindWords, trafficTitle } from './traffic.js';
 import { sunClear, sunPosition, sunlitIntervals, terrainSunEvents } from './sun.js';
 
@@ -36,6 +37,34 @@ export function peakSubject(p) {
     tags: p.tags ?? {},
   };
 }
+
+/** A town, an island or a name on the water (placenames.js), as a card subject. */
+export function placeSubject(p) {
+  const k = PLACE_KINDS[p.kind] ?? {};
+  return {
+    kind: 'place',
+    key: `l${p.id}`,
+    id: p.id,
+    placeKind: p.kind,
+    what: k.label ?? 'Place',
+    onWater: k.group === 'sea',
+    water: !!k.water,
+    title: p.name,
+    named: true,
+    lat: p.lat, lon: p.lon,
+    ele: p.ele ?? null,
+    sightElev: p.sightElev ?? p.ele ?? 0,
+    dist: p.dist, az: p.az, angle: p.angle,
+    status: p.visible === false ? 'hidden' : 'front',
+    visible: p.visible !== false,
+    population: p.population ?? null,
+    osmType: p.osmType ?? null, osmId: p.osmId ?? null,
+    tags: p.tags ?? {},
+  };
+}
+
+const article = (word) => (/^[aeiou]/i.test(word) ? 'An' : 'A');
+const people = (n) => `${Math.round(n).toLocaleString('en-US').replace(/,/g, '\u2009')} people`;
 
 /** One of your own points (already annotated by poi.js). */
 export function poiSubject(p) {
@@ -145,6 +174,12 @@ export function situation(s) {
   if (s.dist < 60) return 'Right where you are standing.';
   const where = `${fmtKm(s.dist)} to the ${compassWords(s.az)}`;
   if (s.kind === 'aircraft' || s.kind === 'vessel') return trafficSituation(s, where);
+  if (s.kind === 'place') {
+    const what = s.what.toLowerCase();
+    const size = s.population && !s.onWater ? ` of ${people(s.population)},` : '';
+    if (s.status === 'hidden') return `${article(what)} ${what}${size} out of sight from here, ${where}.`;
+    return `${article(what)} ${what}${size} ${where}.`;
+  }
   if (s.sea) return `The edge of the sea, ${where}.`;
   if (s.status === 'hidden') return `Out of sight from here, ${where}.`;
   if (s.status === 'front') return `In front of the skyline, ${where}.`;
@@ -177,6 +212,7 @@ export function peekLine(s) {
     const k = kindOf(s.poiKind).label;
     return `${k}, ${away}${s.status === 'hidden' ? ', out of sight' : ''}`;
   }
+  if (s.kind === 'place') return `${s.what}, ${away}${s.status === 'hidden' ? ', out of sight' : ''}`;
   if (s.kind === 'ridge') return s.sea ? `${away}, where the sea meets the sky` : s.near ? `${away}, near ${s.near.name}` : `${away} on the skyline`;
   if (s.status === 'front') return `${away}, in front of the skyline`;
   if (s.status === 'hidden') return `${away}, out of sight`;
@@ -319,6 +355,7 @@ export function wikipediaUrl(tag) {
 
 export function osmUrl(s) {
   if (s.kind === 'peak' && s.id != null) return `https://www.openstreetmap.org/node/${s.id}`;
+  if (s.kind === 'place' && s.osmType && s.osmId != null) return `https://www.openstreetmap.org/${s.osmType}/${s.osmId}`;
   const la = s.lat.toFixed(5), lo = s.lon.toFixed(5);
   return `https://www.openstreetmap.org/?mlat=${la}&mlon=${lo}#map=15/${la}/${lo}`;
 }
@@ -356,6 +393,7 @@ export function shareText(s) {
   else if (s.kind === 'vessel') line = `${s.title} (${s.what}), ${where}.`;
   else if (s.kind === 'peak') line = `${s.title}${s.ele != null ? ` (${fmtElev(s.ele)})` : ''}, ${where}.`;
   else if (s.kind === 'poi') line = `${s.title}, ${where}.${s.note ? `\n${s.note}` : ''}`;
+  else if (s.kind === 'place') line = `${s.title} (${s.what.toLowerCase()}), ${where}.`;
   else line = `${s.sea ? 'The sea horizon' : 'The skyline'} ${where}${s.near ? `, near ${s.near.name}` : ''}.`;
   return `${line}\n${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}`;
 }

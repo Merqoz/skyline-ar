@@ -45,6 +45,8 @@
   <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 14.5V3.5M7.5 8 12 3.5 16.5 8"/><path d="M4.5 14v5.5h15V14"/></symbol>
   <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 3.5v11M7.5 10l4.5 4.5 4.5-4.5"/><path d="M4.5 14v5.5h15V14"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.6h5V7M6.6 7l.9 12.6h9l.9-12.6"/></symbol>
+  <symbol id="i-town" viewBox="0 0 24 24"><path d="M2.8 20v-8.4l4.6-3.8 4.6 3.8V20"/><path d="M12 20V8.4l4.6-4 4.6 4V20"/><path d="M1.8 20h20.4"/><path d="M6 20v-3.6h2.8V20M15.2 12h2.8M15.2 15.6h2.8" opacity=".7"/></symbol>
+  <symbol id="i-island" viewBox="0 0 24 24"><path d="M5.2 14.6c1.4-3.7 3.9-5.6 6.8-5.6s5.4 1.9 6.8 5.6"/><path d="M3 18.4c2.2-1.6 3.8-1.6 6 0s3.8 1.6 6 0 3.8-1.6 6 0"/></symbol>
   <symbol id="i-ridge" viewBox="0 0 24 24"><path d="M2 18.5 8 9.5l3.6 5 3.2-4.6L22 18.5"/></symbol>
   <symbol id="i-stand" viewBox="0 0 24 24"><path d="M2.6 20.4 9.8 9.6l3 4.4 2.3-3.1 6.3 9.5Z"/><path d="M9.8 9.6V3.2"/><path d="M9.8 3.4h5.6l-1.6 1.9 1.6 1.9H9.8" fill="currentColor"/></symbol>
   <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4.2 19.8l.9-4.1 10.6-10.6a1.9 1.9 0 0 1 2.7 0l.5.5a1.9 1.9 0 0 1 0 2.7L8.3 18.9Z"/><path d="M13.9 6.9l3.2 3.2"/></symbol>
@@ -347,14 +349,21 @@
   </div>
   <div class="sheet-body">
     <section class="group">
+      <h3>Names</h3>
+      <label class="row sw"><span>Peaks</span><input id="chkLabels" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Small tops and hills</span><input id="chkHills" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Unnamed peaks too</span><input id="chkUnnamed" type="checkbox" role="switch" /></label>
+      <label class="row sw"><span>Towns and villages</span><input id="chkTowns" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Islands, fjords and sounds</span><input id="chkIslands" type="checkbox" role="switch" checked /></label>
+      <p id="peakStatus" class="group-note" role="status"></p>
+    </section>
+
+    <section class="group">
       <h3>On screen</h3>
-      <label class="row sw"><span>Peak names</span><input id="chkLabels" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Ridges in front of the skyline</span><input id="chkRidges" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Compass and pitch scale</span><input id="chkInstruments" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Toposcope map</span><input id="chkMap" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Sun path and real sunset</span><input id="chkSun" type="checkbox" role="switch" checked /></label>
-      <label class="row sw"><span>Unnamed peaks too</span><input id="chkUnnamed" type="checkbox" role="switch" /></label>
-      <p id="peakStatus" class="group-note" role="status"></p>
     </section>
 
     <section class="group">
@@ -408,6 +417,12 @@
       </div>
       <p id="trafficStatus" class="group-note traffic-status" role="status"></p>
       <p class="group-note">Aircraft and ship positions come from open feeds that a web page is not allowed to read directly, so the app asks a small relay of your own. It is free and takes about five minutes to set up — see “Live aircraft and ships” in the README.</p>
+    </section>
+
+    <section class="group">
+      <h3>Experimental</h3>
+      <label class="row sw"><span>Track without GPS</span><input id="chkNoGps" type="checkbox" role="switch" /></label>
+      <p class="group-note">Carries your position on from a known start with the phone’s motion sensor, and corrects it by itself from the skyline the camera sees — for a boat in a fjord, say. Adds the camera contour (a green line) to the camera view. Its panel sits under the readout. Switched off, none of it is loaded.</p>
     </section>
 
     <section class="group">

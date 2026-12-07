@@ -120,6 +120,30 @@ console.log('details.js — links and sharing');
   ok(text.endsWith('62.52000, 7.56000'), 'ends with coordinates a map app can read');
 }
 
+console.log('details.js — towns, islands and fjords');
+{
+  const town = D.placeSubject({ id: 'n1', kind: 'town', name: 'Åndalsnes', lat: 62.567, lon: 7.687, ele: 12, sightElev: 32,
+    dist: 12400, az: 315, angle: -1.2, visible: true, population: 2300, osmType: 'node', osmId: 1, tags: { 'name:en': 'Andalsnes' } });
+  eq(town.kind, 'place', 'a town is a place subject');
+  eq(town.key, 'ln1', 'with a key of its own');
+  eq(D.situation(town), `A town of 2${TS}300 people, 12.4 km to the north-west.`, 'a town says how many live there');
+  eq(D.peekLine(town), 'Town, 12.4 km away', 'the peek says what it is');
+  eq(D.osmUrl(town), 'https://www.openstreetmap.org/node/1', 'it links to its own OSM element');
+  ok(D.shareText(town).startsWith('Åndalsnes (town), 12.4 km to the north-west of me.'), 'and shares as a town');
+  eq(D.otherNames(town)[0], 'Andalsnes', 'other names come along');
+
+  const isle = D.placeSubject({ id: 'w2', kind: 'island', name: 'Sekken', lat: 62.7, lon: 7.1, ele: 40, dist: 3200, az: 200, angle: 0.4, osmType: 'way', osmId: 2 });
+  eq(D.situation(isle), 'An island 3.2 km to the south-south-west.', 'an island');
+  ok(isle.onWater && !isle.water, 'lettered with the water, but it is land');
+  eq(D.osmUrl(isle), 'https://www.openstreetmap.org/way/2', 'an island mapped as an outline links to the way');
+
+  const fjord = D.placeSubject({ id: 'r3', kind: 'fjord', name: 'Romsdalsfjorden', lat: 62.6, lon: 7.2, ele: 0, dist: 8000, az: 270, angle: -5, osmType: 'relation', osmId: 3 });
+  eq(D.situation(fjord), 'A fjord 8.0 km to the west.', 'a fjord');
+  ok(fjord.water && fjord.ele === 0, 'water, at sea level');
+  const sound = D.placeSubject({ id: 'n4', kind: 'strait', name: 'Sundet', lat: 62.6, lon: 7.2, ele: 0, dist: 900, az: 90, angle: -1, visible: false });
+  eq(D.situation(sound), 'A sound out of sight from here, 900 m to the east.', 'one out of sight says so');
+}
+
 console.log('details.js — aircraft and ships');
 {
   const plane = D.trafficSubject({

@@ -7,8 +7,8 @@
 //  * App shell (same-origin html/css/js) — network-first so code updates land
 //    immediately, with the cached copy as the offline fallback.
 //  * Everything else (Overpass POSTs etc.) — untouched, straight to network.
-//    (The page keeps its own saved peak answers in 'skylinear-peaks-v1';
-//    this worker never touches that cache.)
+//    (The page keeps its own saved peak and place answers in
+//    'skylinear-peaks-v2'; this worker never touches that cache.)
 //  * Anything the page fetched with cache: 'no-store' — live aircraft and
 //    ships, even from a relay on this same site — is never cached: a stale
 //    copy would draw a plane where it was, not where it is.
@@ -17,7 +17,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v8';   // bumped with saved peak names, side notes and Show on map
+const SHELL_CACHE = 'skylinear-shell-v10';  // bumped with place names and the camera contour
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 

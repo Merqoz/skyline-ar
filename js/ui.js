@@ -626,6 +626,16 @@ export class UI {
     this._lightText(m.lines.map(text => ({ text: nb(text) })));
   }
 
+  /** Small tops and unnamed peaks are kinds of peak: no peaks, no say. */
+  _syncNameSwitches() {
+    for (const id of ['chkHills', 'chkUnnamed']) {
+      const el = $(id);
+      if (!el) continue;
+      el.disabled = !settings.showLabels;
+      el.closest('.row')?.classList.toggle('disabled', !settings.showLabels);
+    }
+  }
+
   // ---- settings ----
   _bindSettings() {
     const e = this.el;
@@ -642,10 +652,15 @@ export class UI {
     e.rngEye.value = settings.eyeOffset;
     this.syncEye();
     e.chkUnnamed.checked = settings.includeUnnamed;
+    $('chkHills').checked = settings.showHills !== false;
+    $('chkTowns').checked = settings.showTowns !== false;
+    $('chkIslands').checked = settings.showIslands !== false;
+    this._syncNameSwitches();
     $('chkAircraft').checked = settings.showAircraft;
     $('chkVessels').checked = settings.showVessels;
     $('chkTrails').checked = settings.showTrails;
     $('chkTrafficEdges').checked = settings.showTrafficEdges;
+    $('chkNoGps').checked = !!settings.noGps;
     $('inRelay').value = settings.trafficRelay ?? '';
     e.selDist.value = String(settings.maxDist);
     e.selDist2.value = String(settings.maxDist);
@@ -656,7 +671,27 @@ export class UI {
       saveSettings();
       this.onSettingsChanged?.();
     };
-    e.chkLabels.onchange = () => { settings.showLabels = e.chkLabels.checked; saveSettings(); this.onSettingsChanged?.(); };
+    e.chkLabels.onchange = () => {
+      settings.showLabels = e.chkLabels.checked;
+      saveSettings();
+      this._syncNameSwitches();
+      this.onSettingsChanged?.();
+    };
+    $('chkHills').onchange = () => {
+      settings.showHills = $('chkHills').checked;
+      saveSettings();
+      this.onSettingsChanged?.('peaks');
+    };
+    $('chkTowns').onchange = () => {
+      settings.showTowns = $('chkTowns').checked;
+      saveSettings();
+      this.onSettingsChanged?.('places');
+    };
+    $('chkIslands').onchange = () => {
+      settings.showIslands = $('chkIslands').checked;
+      saveSettings();
+      this.onSettingsChanged?.('places');
+    };
     e.chkRidges.onchange = () => { settings.showRidges = e.chkRidges.checked; saveSettings(); this.onSettingsChanged?.(); };
     e.chkInstruments.onchange = () => {
       settings.showInstruments = e.chkInstruments.checked;
@@ -703,6 +738,11 @@ export class UI {
       settings.showTrafficEdges = $('chkTrafficEdges').checked;
       saveSettings();
       this.onSettingsChanged?.();
+    };
+    $('chkNoGps').onchange = () => {
+      settings.noGps = $('chkNoGps').checked;
+      saveSettings();
+      this.onNoGpsChanged?.(settings.noGps);
     };
     const relayIn = $('inRelay');
     const commitRelay = () => {

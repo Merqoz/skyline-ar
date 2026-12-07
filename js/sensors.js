@@ -166,6 +166,18 @@ export class OrientationTracker {
     const { f, u } = this.getBasis();
     return { heading: headingFromBasis(f, u), pitch: pitchFromBasis(f) };
   }
+
+  /**
+   * A vector in the phone's own axes (x right, y up the screen as held
+   * upright, z out of the glass — the axes devicemotion reports in) turned
+   * into the world (x east, y north, z up), with the same corrections the
+   * view is drawn with. Null before the first orientation reading.
+   */
+  toWorld(v) {
+    if (!this.hasEvent) return null;
+    const alphaUse = (this.alpha + (this.alphaOffset ?? 0) + this.manualYaw - this.declination) * DEG;
+    return matVec(eulerToMat(alphaUse, this.beta * DEG, this.gamma * DEG), v);
+  }
 }
 
 // ----- Virtual (no sensors) look controller ----------------------------------

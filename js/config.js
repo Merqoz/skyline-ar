@@ -36,7 +36,8 @@ export const OVERPASS_ENDPOINTS = [
 // The last few peak answers are kept in the browser (Cache API): a place
 // seen before is named at once and offline. Younger than this, an answer is
 // used as it is; older, it is shown while a fresh one is fetched.
-export const PEAK_CACHE_NAME = 'skylinear-peaks-v1';
+// v2: answers carry small tops (natural=hill) as well; v1 answers lack them.
+export const PEAK_CACHE_NAME = 'skylinear-peaks-v2';
 export const PEAK_FRESH_MS = 14 * 24 * 3600 * 1000;
 
 // Cache API bucket for offline terrain tiles. Keep in sync with sw.js
@@ -96,7 +97,11 @@ const DEFAULTS = {
   showTrails: true,        // the line behind each aircraft and ship
   showTrafficEdges: true,  // pointers at the screen's edge to traffic out of view
   trafficRelay: '',        // address of your own relay (relay/worker.js)
+  noGps: false,            // Track without GPS (js/nogps/): loaded only while on
   includeUnnamed: false,
+  showHills: true,         // small tops (natural=hill), with the summit names
+  showTowns: true,         // towns and villages (placenames.js)
+  showIslands: true,       // islands, fjords, sounds and headlands (placenames.js)
   lastLat: null,
   lastLon: null,
 };

@@ -174,7 +174,7 @@ export class Minimap {
   /**
    * Draw the map. `view` carries the live aim so the cone tracks the phone.
    */
-  render({ store, horizon, peaks, pois, heading, hfov, pos, traffic, selectedTrafficId = null }) {
+  render({ store, horizon, peaks, pois, heading, hfov, pos, traffic, selectedTrafficId = null, layers = [] }) {
     this.pois = pois;
     const cv = this.canvas;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -356,6 +356,12 @@ export class Minimap {
         }
         ctx.restore();
       }
+    }
+
+    // Layers from feature folders (js/nogps/ draws the tracked position here).
+    for (const layer of layers ?? []) {
+      try { layer(ctx, (lat, lon) => this.project(lat, lon, w, h), { light: false, w, h }); }
+      catch (e) { console.warn('[compass layer]', e); }
     }
 
     // where a drag would take you

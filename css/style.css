@@ -73,6 +73,7 @@
   --alpenglow: #ff8fa3;
   --alpenglow-deep: #e86f86;
   --glacier: #8fc6e6;
+  --lamp: #fce2be;       /* towns: the warm white of lit windows */
   --lichen: #cddc6a;
   --sun: #ffd47a;
   --warn: #ff7c6e;
@@ -475,6 +476,8 @@ button { cursor: pointer; }
 .peek.k-ridge { --tone: var(--glacier); }
 .peek.k-aircraft { --tone: var(--snow); }
 .peek.k-vessel { --tone: var(--glacier); }
+.peek.k-place { --tone: var(--lamp); }
+.peek.k-place.water { --tone: var(--glacier); }
 @keyframes peek-in { from { opacity: 0; transform: translateY(6px); } }
 
 .pk-kind { width: 19px; height: 19px; color: var(--tone); }
@@ -484,7 +487,7 @@ button { cursor: pointer; }
   font-size: 17px; font-weight: 750; font-stretch: 87.5%;
   letter-spacing: .05em; text-transform: uppercase; line-height: 1.15;
 }
-.peek.k-poi .pk-name, .peek.k-ridge .pk-name, .peek.k-aircraft .pk-name, .peek.k-vessel .pk-name {
+.peek.k-poi .pk-name, .peek.k-ridge .pk-name, .peek.k-aircraft .pk-name, .peek.k-vessel .pk-name, .peek.k-place .pk-name {
   font-size: 16px; font-weight: 700; font-stretch: 100%;
   letter-spacing: 0; text-transform: none;
 }
@@ -519,6 +522,8 @@ body.peek-open .map-hint { opacity: 0; }
 .sheet.detail.k-ridge { --tone: var(--glacier); }
 .sheet.detail.k-aircraft { --tone: var(--snow); }
 .sheet.detail.k-vessel { --tone: var(--glacier); }
+.sheet.detail.k-place { --tone: var(--lamp); }
+.sheet.detail.k-place.water { --tone: var(--glacier); }
 /* aircraft and ships: no cross-section or sunlight — they move */
 .detail.traffic .dt-profile, .detail.traffic .dt-light { display: none; }
 .detail.traffic .dt-facts { margin-top: 4px; }
@@ -539,7 +544,7 @@ body.peek-open .map-hint { opacity: 0; }
   overflow-wrap: anywhere;
 }
 .dt-name:focus { outline: none; }
-.detail.k-poi .dt-name, .detail.k-ridge .dt-name, .detail.k-aircraft .dt-name, .detail.k-vessel .dt-name {
+.detail.k-poi .dt-name, .detail.k-ridge .dt-name, .detail.k-aircraft .dt-name, .detail.k-vessel .dt-name, .detail.k-place .dt-name {
   font-size: 22px; font-weight: 750; font-stretch: 100%;
   letter-spacing: -0.005em; text-transform: none;
 }
