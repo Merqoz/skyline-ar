@@ -32,6 +32,9 @@
   <symbol id="i-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.6"/><circle cx="12" cy="12" r="1.9" fill="currentColor" stroke="none"/><path d="M12 2.2v3M12 18.8v3M2.2 12h3M18.8 12h3"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6.5 9.5 12 15l5.5-5.5"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+  <symbol id="i-sidenotes" viewBox="0 0 24 24"><path d="M2.4 8.2 5.6 5.8v4.8Z" fill="currentColor" stroke="none"/><rect x="7.2" y="5.4" width="11" height="5.6" rx="2.8"/><rect x="5.8" y="13" width="11" height="5.6" rx="2.8"/><path d="M21.6 15.8 18.4 13.4v4.8Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-sidenotes-off" viewBox="0 0 24 24"><path d="M2.4 8.2 5.6 5.8v4.8Z" fill="currentColor" stroke="none" opacity=".45"/><rect x="7.2" y="5.4" width="11" height="5.6" rx="2.8" opacity=".45"/><rect x="5.8" y="13" width="11" height="5.6" rx="2.8" opacity=".45"/><path d="M21.6 15.8 18.4 13.4v4.8Z" fill="currentColor" stroke="none" opacity=".45"/><path d="M4 21 20.5 3"/></symbol>
+  <symbol id="i-onmap" viewBox="0 0 24 24"><path d="M3.5 6.2 9 4l6 2.2 5.5-2.2v13.6L15 19.8l-6-2.2-5.5 2.2Z"/><path d="M9 4v13.6M15 6.2v13.6" opacity=".5"/><circle cx="12" cy="11.4" r="2.6" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 13 11M10 19.5H4.5V14M4.5 19.5 11 13"/></symbol>
   <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5.5 12h13"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 4.8 4.8"/></symbol>
@@ -190,6 +193,7 @@
     <button id="btnAddPoi" class="rb" title="Mark a point on the landscape" aria-label="Mark a point"><svg class="ic"><use href="#i-mark"/></svg></button>
     <button id="btnAlign" class="rb hidden" title="Snap the contour to the real ridge" aria-label="Auto-align"><svg class="ic"><use href="#i-align"/></svg></button>
     <button id="btnRefresh" class="rb" title="Work out the view from here again" aria-label="Recompute"><svg class="ic"><use href="#i-retrace"/></svg></button>
+    <button id="btnSideNotes" class="rb hidden" type="button" aria-pressed="true" title="Side notes: planes and ships out of view" aria-label="Side notes"><svg class="ic"><use href="#i-sidenotes"/></svg></button>
   </div>
 
   <!-- Height: fly the viewpoint up for an overview (3D only) -->
@@ -314,6 +318,7 @@
     <button id="btnDmIn" class="rb" type="button" title="Zoom in" aria-label="Zoom in"><svg class="ic"><use href="#i-plus"/></svg></button>
     <button id="btnDmOut" class="rb" type="button" title="Zoom out" aria-label="Zoom out"><svg class="ic"><use href="#i-minus"/></svg></button>
     <button id="btnDmHome" class="rb" type="button" title="Back to the viewpoint" aria-label="Back to the viewpoint"><svg class="ic"><use href="#i-locate"/></svg></button>
+    <button id="btnDmFollow" class="rb hidden" type="button" aria-pressed="false" title="Follow" aria-label="Follow"><svg class="ic"><use href="#i-plane"/></svg></button>
     <button id="btnDmBase" class="rb hidden" type="button" title="Base map" aria-label="Choose the base map" aria-haspopup="true" aria-expanded="false" aria-controls="dmBases"><svg class="ic"><use href="#i-layers"/></svg></button>
   </div>
   <div id="dmBases" class="dm-bases hidden" role="menu" aria-label="Base map">
@@ -349,6 +354,7 @@
       <label class="row sw"><span>Toposcope map</span><input id="chkMap" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Sun path and real sunset</span><input id="chkSun" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Unnamed peaks too</span><input id="chkUnnamed" type="checkbox" role="switch" /></label>
+      <p id="peakStatus" class="group-note" role="status"></p>
     </section>
 
     <section class="group">
@@ -392,7 +398,7 @@
       <label class="row sw"><span>Aircraft</span><input id="chkAircraft" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Ships</span><input id="chkVessels" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Trails behind them</span><input id="chkTrails" type="checkbox" role="switch" checked /></label>
-      <label class="row sw"><span>Pointers to those out of view</span><input id="chkTrafficEdges" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Side notes for those out of view</span><input id="chkTrafficEdges" type="checkbox" role="switch" checked /></label>
       <div class="row stack">
         <label class="row-top" for="inRelay"><span>Your relay</span></label>
         <div class="relay-row">
@@ -406,7 +412,7 @@
 
     <section class="group">
       <h3>Offline</h3>
-      <div class="row"><span>Saved terrain <em id="cacheInfo">—</em></span><button id="btnClearCache" class="chip-btn">Clear</button></div>
+      <div class="row"><span>Saved terrain and names <em id="cacheInfo">—</em></span><button id="btnClearCache" class="chip-btn">Clear</button></div>
     </section>
   </div>
 </div>

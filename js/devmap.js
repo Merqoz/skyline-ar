@@ -89,6 +89,38 @@ export function zoomToFit(lat, radiusM, px) {
 }
 
 /**
+ * The view { center, zoom } that shows every one of `points` in the part of
+ * a w × h map nothing covers — `pad` is how many px the search bar, the
+ * buttons and the card hide at each side — no closer than `maxZoom`, and
+ * `slack` zoom levels further out than a tight fit (room to move into).
+ */
+export function frameView(points, w, h, { pad = {}, maxZoom = 13, minZoom = MIN_ZOOM, slack = 0 } = {}) {
+  const { top = 0, right = 0, bottom = 0, left = 0 } = pad;
+  const first = worldPx(points[0].lat, points[0].lon, 0);
+  const xs = [], ys = [];
+  for (const p of points) {
+    const q = worldPx(p.lat, p.lon, 0);
+    let x = q.x;                                   // the short way round the dateline
+    if (x - first.x > TILE / 2) x -= TILE; else if (first.x - x > TILE / 2) x += TILE;
+    xs.push(x); ys.push(q.y);
+  }
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const aw = Math.max(40, w - left - right), ah = Math.max(40, h - top - bottom);
+  const fit = Math.log2(Math.min(aw / Math.max(1e-9, maxX - minX), ah / Math.max(1e-9, maxY - minY)));
+  const zoom = clamp(fit - slack, minZoom, Math.min(maxZoom, MAX_ZOOM));
+  const k = 2 ** zoom;
+  // The middle of the points lands in the middle of the uncovered part.
+  const cx = ((minX + maxX) / 2) * k - (left - right) / 2;
+  const cy = ((minY + maxY) / 2) * k - (top - bottom) / 2;
+  return { center: fromWorldPx(cx, cy, zoom), zoom };
+}
+
+/** Is screen point p outside the part of a w × h map that `pad` leaves uncovered? */
+export function outsideBox(p, w, h, pad) {
+  return p.x < pad.left || p.x > w - pad.right || p.y < pad.top || p.y > h - pad.bottom;
+}
+
+/**
  * The tiles covering a w × h view, at the data zoom nearest the view's.
  * Each comes with where to draw it on screen; x wraps round the world.
  */
@@ -212,6 +244,7 @@ export class DevMap {
     this.getScene = () => ({});
     this.onMarker = null;
     this.onView = null;
+    this.onUserMove = null;         // the person dragged the map (stops following)
     this.coveredBelow = () => 0;    // px of the map's bottom hidden under the card
     this.tiles = new Map();         // "z/x/y" → { status, canvas, used }
     this.queue = [];
@@ -229,11 +262,19 @@ export class DevMap {
 
   // ---- opening and closing ----
 
-  /** Open centred on `center`, at the last zoom used (or one that fits `fitRadius`). */
-  open({ center, fitRadius }) {
+  /**
+   * Open centred on `center`, at the last zoom used (or one that fits
+   * `fitRadius`) — or, given `frame` { points, pad, maxZoom }, on the view
+   * that shows all of those points.
+   */
+  open({ center, fitRadius, frame }) {
     const w = this.canvas.clientWidth || 390, h = this.canvas.clientHeight || 700;
-    const zoom = this.view?.zoom ?? zoomToFit(center.lat, (fitRadius ?? 50000) * 1.15, Math.min(w, h));
-    this.view = { center: { ...(this.marker ?? center) }, zoom };
+    if (frame?.points?.length) {
+      this.view = frameView(frame.points, w, h, { pad: frame.pad, maxZoom: frame.maxZoom, slack: frame.slack });
+    } else {
+      const zoom = this.view?.zoom ?? zoomToFit(center.lat, (fitRadius ?? 50000) * 1.15, Math.min(w, h));
+      this.view = { center: { ...(this.marker ?? center) }, zoom };
+    }
     this.isOpen = true;
     this._session++;
     this.loading = 0;
@@ -255,6 +296,18 @@ export class DevMap {
   }
 
   invalidate() { this.dirty = true; }
+
+  /** Where (lat, lon) is on screen now, in CSS px. */
+  screenOf(lat, lon) {
+    return toScreen(this.view, lat, lon, this.canvas.clientWidth, this.canvas.clientHeight);
+  }
+
+  size() { return { w: this.canvas.clientWidth, h: this.canvas.clientHeight }; }
+
+  /** Show all of `points` (see frameView), as close as `maxZoom`. */
+  frameTo(points, opts = {}) {
+    this.setView(frameView(points, this.canvas.clientWidth, this.canvas.clientHeight, opts));
+  }
 
   setView(v) {
     this.view = { center: { lat: clamp(v.center.lat, -85, 85), lon: v.center.lon }, zoom: clamp(v.zoom, MIN_ZOOM, MAX_ZOOM) };
@@ -324,6 +377,7 @@ export class DevMap {
       const w = cv.clientWidth, h = cv.clientHeight;
       if (ptrs.size === 1) {
         if (tap) tap.travel += Math.hypot(p.x - prev.x, p.y - prev.y);
+        if (!tap || tap.travel >= TAP_SLOP_PX) this.onUserMove?.();
         this.setView(panBy(this.view, p.x - prev.x, p.y - prev.y));
       } else if (ptrs.size === 2) {
         const [a, b] = [...ptrs.values()];
@@ -385,6 +439,7 @@ export class DevMap {
     else if (k === 'ArrowLeft') this.setView(panBy(this.view, step, 0));
     else if (k === 'ArrowRight') this.setView(panBy(this.view, -step, 0));
     else return false;
+    if (k.startsWith('Arrow')) this.onUserMove?.();
     e.preventDefault();
     return true;
   }
@@ -543,7 +598,7 @@ export class DevMap {
  * names them itself).
  */
 export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, marker, peakNames = false, light = false }) {
-  const { pos, heading, hfov, maxDist, peaks, pois, traffic, viewshed } = scene;
+  const { pos, heading, hfov, maxDist, peaks, pois, traffic, viewshed, focus } = scene;
   const pxPerM = pos ? 1 / mpp(pos.lat) : 0;
   // Lines that must stand out: pale with a dark edge on dark relief, the
   // other way round on a light map.
@@ -649,10 +704,13 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
     strokeTrail(ctx, pts, { rgb, top: 0.95, width: 2, halo: !light });
   }
   for (const t of traffic ?? []) {
+    if (t.id === focus?.id) continue;                        // drawn last, on top
     const s = S(t.pos.lat, t.pos.lon);
     if (s.x < -20 || s.y < -20 || s.x > w + 20 || s.y > h + 20) continue;
     drawTrafficGlyph(ctx, t, s.x, s.y, 1.5);
   }
+  const chosen = focus?.id ? (traffic ?? []).find(t => t.id === focus.id) : null;
+  if (chosen) drawFocus(ctx, chosen, S, pos, focus, light, w);
 
   // you
   if (pos) {
@@ -677,6 +735,52 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
       ctx.setLineDash([]);
     }
     drawPin(ctx, m.x, m.y);
+  }
+}
+
+/**
+ * The aircraft or ship opened from its card: a thin line of sight from the
+ * viewpoint, a ring, its name and figures beside it, its glyph on top.
+ * `focus` carries { id, title, sub } (the words come from the caller).
+ */
+function drawFocus(ctx, t, S, pos, focus, light, w) {
+  const s = S(t.pos.lat, t.pos.lon);
+  const pink = '255,143,163', ink = '8,10,13';
+  const me = pos ? S(pos.lat, pos.lon) : null;
+  if (me) {
+    ctx.save();
+    ctx.setLineDash([2, 5]);
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 3.2;
+    ctx.strokeStyle = `rgba(${light ? '255,255,255' : ink},0.55)`;
+    ctx.beginPath(); ctx.moveTo(me.x, me.y); ctx.lineTo(s.x, s.y); ctx.stroke();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = `rgba(${pink},0.95)`;
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle = `rgba(${ink},0.55)`;
+  ctx.beginPath(); ctx.arc(s.x, s.y, 16, 0, Math.PI * 2); ctx.stroke();
+  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = `rgba(${pink},1)`;
+  ctx.stroke();
+  drawTrafficGlyph(ctx, t, s.x, s.y, 1.75);
+  if (focus.title) {
+    // The name goes where the line of sight does not: above (or below) the
+    // ring when the line runs sideways, beside it when it runs up or down.
+    const dx = me ? me.x - s.x : 0, dy = me ? me.y - s.y : 1;
+    let x, y, align;
+    if (Math.abs(dx) > Math.abs(dy)) {
+      x = s.x; align = 'center';
+      y = s.y - 40 > 70 ? s.y - 38 : s.y + 30;
+    } else {
+      const right = dx <= 0 ? s.x < w - 150 : s.x < 150;
+      x = right ? s.x + 22 : s.x - 22; align = right ? 'left' : 'right';
+      y = s.y - 1;
+    }
+    label(ctx, focus.title, x, y, 'rgba(255,255,255,1)', '700 12.5px Archivo, system-ui, sans-serif', align);
+    if (focus.sub) label(ctx, focus.sub, x, y + 14, `rgba(${pink},1)`, '500 10px "Martian Mono", ui-monospace, monospace', align);
   }
 }
 

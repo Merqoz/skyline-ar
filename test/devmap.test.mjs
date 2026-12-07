@@ -59,6 +59,42 @@ console.log('devmap.js — moving and zooming');
   near((2 * 50000) / M.metresPerPx(62.5, z), 390, 1e-6, 'zoom-to-fit puts a 50 km radius across the screen');
 }
 
+console.log('devmap.js — framing you and an aircraft together');
+{
+  const you = { lat: 62.5671, lon: 7.6866 }, plane = { lat: 62.95, lon: 8.55 };
+  const pad = { top: 110, right: 96, bottom: 260, left: 46 };
+  const v = M.frameView([you, plane], W, H, { pad, maxZoom: 13 });
+  const a = M.toScreen(v, you.lat, you.lon, W, H), b = M.toScreen(v, plane.lat, plane.lon, W, H);
+  const inside = (p) => p.x >= pad.left - 1e-6 && p.x <= W - pad.right + 1e-6 && p.y >= pad.top - 1e-6 && p.y <= H - pad.bottom + 1e-6;
+  ok(inside(a) && inside(b), 'both land in the part of the map nothing covers');
+  ok(Math.abs(a.x - pad.left) < 1e-6 || Math.abs(b.x - (W - pad.right)) < 1e-6 || Math.abs(a.y - (H - pad.bottom)) < 1e-6 || Math.abs(b.y - pad.top) < 1e-6,
+    'as close as that allows: the pair touches the edge of that part');
+  const close = M.frameView([you, { lat: you.lat + 0.001, lon: you.lon }], W, H, { pad, maxZoom: 12 });
+  eq(close.zoom, 12, 'a ship a hundred metres off does not zoom in past the cap');
+  const one = M.frameView([you, you], W, H, { pad, maxZoom: 11 });
+  const c = M.toScreen(one, you.lat, you.lon, W, H);
+  ok(Math.abs(c.x - (pad.left + (W - pad.left - pad.right) / 2)) < 1e-6 && Math.abs(c.y - (pad.top + (H - pad.top - pad.bottom) / 2)) < 1e-6,
+    'a single point sits in the middle of the uncovered part, not of the screen');
+  const dl = M.frameView([{ lat: 10, lon: 179.5 }, { lat: 10, lon: -179.5 }], W, H, { pad });
+  ok(dl.zoom > 5, `across the dateline it takes the short way round (zoom ${dl.zoom.toFixed(1)})`);
+}
+
+console.log('devmap.js — following: frame again only when it reaches an edge');
+{
+  const pad = { top: 110, right: 96, bottom: 260, left: 46 };
+  ok(!M.outsideBox({ x: 200, y: 300 }, W, H, pad), 'inside the clear part: nothing to do');
+  ok(M.outsideBox({ x: 200, y: H - pad.bottom + 1 }, W, H, pad), 'under the card: outside');
+  ok(M.outsideBox({ x: pad.left - 1, y: 300 }, W, H, pad) && M.outsideBox({ x: 200, y: pad.top - 1 }, W, H, pad), 'past the left or under the search bar: outside');
+  const you = { lat: 62.5671, lon: 7.6866 }, plane = { lat: 62.95, lon: 8.55 };
+  const tight = M.frameView([you, plane], W, H, { pad });
+  const loose = M.frameView([you, plane], W, H, { pad, slack: 0.35 });
+  near(tight.zoom - loose.zoom, 0.35, 1e-9, 'slack frames a little wider, leaving room to move into');
+  const a = M.toScreen(loose, plane.lat, plane.lon, W, H), b = M.toScreen(loose, you.lat, you.lon, W, H);
+  ok(!M.outsideBox(a, W, H, pad) && !M.outsideBox(b, W, H, pad), 'with both still inside');
+  const capped = M.frameView([you, { lat: you.lat + 0.05, lon: you.lon }], W, H, { pad, maxZoom: 9 });
+  eq(capped.zoom, 9, 'following never zooms in past the zoom in use');
+}
+
 console.log('devmap.js — tiles on screen');
 {
   const view = { center: { lat: 62.5, lon: 7.7 }, zoom: 9.4 };
@@ -213,6 +249,23 @@ console.log('devmap.js — gestures (fake canvas)');
   ok(map.handleKey(keyed), '+ on the keyboard belongs to the map while it is open');
   ok(!map.handleKey({ key: 'w', preventDefault() {} }), 'other keys are left alone');
 
+  let userMoves = 0;
+  map.onUserMove = () => userMoves++;
+  listeners.pointerdown(ev(1, 200, 300));
+  listeners.pointermove(ev(1, 203, 301));
+  eq(userMoves, 0, 'a finger resting on the map is not a move yet');
+  listeners.pointermove(ev(1, 240, 330));
+  ok(userMoves > 0, 'dragging tells the app (so it stops following)');
+  listeners.pointerup(ev(1, 240, 330, { type: 'pointerup' }));
+  const n0 = userMoves;
+  map.zoomBy(1); clock += 300; flush(); flush();
+  eq(userMoves, n0, 'zooming with the buttons does not');
+  map.handleKey({ key: 'ArrowUp', preventDefault() {} });
+  ok(userMoves > n0, 'arrow keys do');
+  const sp = map.screenOf(map.view.center.lat, map.view.center.lon);
+  ok(Math.abs(sp.x - W / 2) < 1e-6 && Math.abs(sp.y - H / 2) < 1e-6, 'screenOf puts the centre in the middle');
+  eq(JSON.stringify(map.size()), JSON.stringify({ w: W, h: H }), 'and size() is the canvas');
+
   map.close();
   ok(!map.isOpen, 'closes');
   const zKept = map.view.zoom;
@@ -221,6 +274,15 @@ console.log('devmap.js — gestures (fake canvas)');
   ok(Math.abs(map.view.center.lat - markers[0].lat) < 1e-9, 'centred on the marker');
   map.placeMarker(null);
   eq(markers.at(-1), null, 'clearing the marker is announced too');
+  map.close();
+  const pts = [{ lat: 62.56, lon: 7.69 }, { lat: 62.40, lon: 8.20 }];
+  map.open({ center: pts[0], fitRadius: 50000, frame: { points: pts, pad: { top: 100, right: 90, bottom: 240, left: 40 } } });
+  const f = pts.map(p => map.screenOf(p.lat, p.lon));
+  ok(f.every(p => p.x >= 39 && p.x <= W - 89 && p.y >= 99 && p.y <= H - 239), 'opened with a frame, it shows you and the aircraft together');
+  const far = [pts[0], { lat: 63.2, lon: 9.4 }];
+  map.frameTo(far, { pad: { top: 100, right: 90, bottom: 240, left: 40 }, maxZoom: map.view.zoom });
+  const g = far.map(p => map.screenOf(p.lat, p.lon));
+  ok(g.every(p => p.x >= 39 && p.x <= W - 89 && p.y >= 99 && p.y <= H - 239), 'framing again after it flew off keeps both in view');
   map.close();
 }
 
@@ -330,8 +392,55 @@ console.log('devmap-gl.js — the detailed map (fake MapLibre)');
   ok(FakeMap.last.styles.at(-1).layers.some(l => l.type === 'color-relief') && /terrain only/.test(notices.at(-1)),
     'offline, it stays on its own terrain style and says so');
 
+  // Opened on an aircraft: framed, and a drag says so.
+  const map3 = new G.GlDevMap(container, overlay, { demTiles: () => 'x/{z}/{x}/{y}', maplibre: { Map: FakeMap }, fetchImpl });
+  const pts = [{ lat: 62.56, lon: 7.69 }, { lat: 62.40, lon: 8.20 }];
+  const pad = { top: 100, right: 90, bottom: 240, left: 40 };
+  map3.open({ center: pts[0], fitRadius: 50000, frame: { points: pts, pad } });
+  const want = M.frameView(pts, 390, 760, { pad });
+  near(FakeMap.last.zoom, want.zoom - 1, 1e-9, 'the detailed map frames the same view (one zoom less in its count)');
+  near(FakeMap.last.center.lat, want.center.lat, 1e-9, 'on the same centre');
+  let moved = 0;
+  map3.onUserMove = () => moved++;
+  FakeMap.last.fire('dragstart', {});
+  eq(moved, 1, 'a drag on the detailed map is reported');
+  map3.handleKey({ key: 'ArrowDown', preventDefault() {} });
+  eq(moved, 2, 'and so are arrow keys');
+  map3.handleKey({ key: '+', preventDefault() {} });
+  eq(moved, 2, 'but not zooming');
+  map3.frameTo(pts, { pad, slack: 0.35 });
+  const ease = FakeMap.last.calls.at(-1);
+  near(ease[1].zoom, M.frameView(pts, 390, 760, { pad, slack: 0.35 }).zoom - 1, 1e-9, 'framing again eases there');
+
   const shaded = G.withShading({ layers: [{ id: 'a', type: 'fill' }, { id: 'labels', type: 'symbol' }], sources: {} }, { type: 'raster-dem' });
   eq(shaded.layers.map(l => l.id), ['a', 'skyline-hillshade', 'labels'], 'shading always goes under the names');
+}
+
+console.log('devmap.js — the aircraft opened from its card, drawn on the map');
+{
+  const texts = [], arcs = [];
+  const ctx = new Proxy({ canvas: { clientWidth: W } }, {
+    get: (t, k) => {
+      if (k in t) return t[k];
+      if (k === 'fillText') return (s, x, y) => texts.push({ s, x, y });
+      if (k === 'arc') return (x, y, r) => arcs.push({ x, y, r });
+      if (k === 'measureText') return (s) => ({ width: s.length * 6 });
+      return () => ({ addColorStop() {} });
+    },
+    set: (t, k, v) => { t[k] = v; return true; },
+  });
+  const project = (lat, lon) => ({ x: (lon - 7) * 400, y: (63 - lat) * 800 });
+  const plane = { id: 'a:1', kind: 'aircraft', pos: { lat: 62.7, lon: 7.8, alt: 9500 }, speed: 220, track: 45, trail: [] };
+  const ship = { id: 'v:1', kind: 'vessel', pos: { lat: 62.5, lon: 7.6, alt: 0 }, speed: 3, track: 90, trail: [] };
+  const scene = { pos: { lat: 62.56, lon: 7.69 }, heading: 0, hfov: 60, maxDist: 50000, peaks: [], pois: [], traffic: [plane, ship],
+    focus: { id: 'a:1', title: 'NAX741', sub: '9 500 m · 18.2 km' } };
+  M.drawOverlay(ctx, W, H, scene, { project, metresPerPx: () => 50 });
+  const at = project(62.7, 7.8);
+  ok(arcs.some(a => Math.abs(a.x - at.x) < 1e-6 && Math.abs(a.y - at.y) < 1e-6 && a.r >= 14), 'the chosen one is ringed');
+  ok(texts.some(t => t.s === 'NAX741') && texts.some(t => t.s === '9 500 m · 18.2 km'), 'and named, with its height and distance');
+  const n = texts.length;
+  M.drawOverlay(ctx, W, H, { ...scene, focus: { id: 'gone', title: 'X', sub: 'y' } }, { project, metresPerPx: () => 50 });
+  ok(!texts.slice(n).some(t => t.s === 'X'), 'nothing is named when it has left the feed');
 }
 
 console.log(`\nDEVMAP: ${pass} checks passed`);

@@ -401,6 +401,9 @@ button { cursor: pointer; }
 .rb.small { width: 36px; height: 36px; border-radius: 50%; background: rgba(255,255,255,.06); }
 .rb.small .ic { width: 17px; height: 17px; }
 .rb.armed { background: var(--lichen); color: #1d2208; }
+/* following an aircraft or ship on the big map */
+.rb[aria-pressed="true"]#btnDmFollow { color: var(--alpenglow); }
+.rb[aria-pressed="true"]#btnDmFollow .ic { filter: drop-shadow(0 0 5px rgba(255, 143, 163, .45)); }
 .rb.armed:hover { background: var(--lichen); }
 
 .rail {

@@ -11,7 +11,7 @@ import { EYE_HEIGHT_M, FALLBACK_TILE_HOST, TILE_CACHE_NAME, settings, saveSettin
 import { DEG, RAD, bearing, cardinal, clamp, destPoint, fmtDist, fmtElev, haversine, wrap360 } from './geo.js';
 import { TileStore } from './elevation.js';
 import { computeHorizon, horizonAngleAt, planTiles, pickPoint } from './horizon.js';
-import { fetchPeaks, annotatePeaks } from './peaks.js';
+import { fetchPeaks, annotatePeaks, PeakCache } from './peaks.js';
 import { OrientationTracker, VirtualOrientation, LocationTracker } from './sensors.js';
 import { Camera } from './camera.js';
 import { Renderer, projectSkylinePoints } from './renderer.js';
@@ -28,7 +28,7 @@ import {
   trafficSubject, trafficDetail, trafficLinks, trafficSource, compassWords, fmtKm,
 } from './details.js';
 import { Minimap } from './minimap.js';
-import { DevMap } from './devmap.js';
+import { DevMap, outsideBox } from './devmap.js';
 import { GlDevMap, hasWebGL, loadMapLibre } from './devmap-gl.js';
 import { PlaceSearch, searchTrouble } from './places.js';
 import { UI } from './ui.js';
@@ -76,7 +76,10 @@ const app = {
   epoch: 0,              // bumped whenever a load is superseded or cancelled
   abort: null,           // AbortController for the in-flight terrain load
   wakeLock: null,
-  peakCentre: null,      // where the peak list was fetched from
+  peakArea: null,        // { lat, lon, radius, unnamed } the peak list covers
+  peakInfo: null,        // where the names came from, for Settings
+  peakRetries: 0,        // automatic retries after the peak service failed
+  peakRetryTimer: 0,
   busy: false,           // a recompute is running
   moveKeys: new Set(),
   sunTime: null,         // null = follow the clock; otherwise a chosen moment
@@ -174,8 +177,13 @@ ui.onViewDistChanged = () => {
 };
 ui.onSettingsChanged = (what) => {
   ui.syncFov();
+  syncSideNotes();
   invalidate();
-  if (what === 'peaks' && app.horizon && app.rawPeaks) reAnnotatePeaks();
+  if (what === 'peaks' && app.horizon && app.pos) {
+    // Unnamed tops are only fetched when asked for.
+    if (peaksCover(app.pos.lat, app.pos.lon)) reAnnotatePeaks();
+    else loadPeaks(app.pos.lat, app.pos.lon, app.epoch).catch(() => {});
+  }
 };
 
 function initFromUrlAndSettings() {
@@ -329,6 +337,9 @@ function stopSession() {
   app.tracker = null;
   app.horizon = null;
   app.rawPeaks = null;
+  app.peakArea = null;
+  clearTimeout(app.peakRetryTimer);
+  app.peakRetries = 0;
   renderer.setHorizon(null);
   renderer.setPeaks([]);
   renderer.setSun(null);
@@ -384,15 +395,36 @@ function autoFov() {
   }
 }
 
+/**
+ * Where a view that cannot know where you point opens: the direction asked
+ * for (a shared link, "stand on top"), else the most dramatic part of the
+ * skyline — level with the ridges, so their names are on screen.
+ */
+function faceOpeningView(tracker, horizon) {
+  if (app.pendingLook != null) {
+    const az = app.pendingLook;
+    app.pendingLook = null;
+    tracker.heading = az;
+    tracker.pitch = clamp(horizonAngleAt(horizon, az) * 0.6, -6, 12);
+    return;
+  }
+  let best = 0;
+  for (let i = 0; i < horizon.n; i++) if (horizon.skyline[i] > horizon.skyline[best]) best = i;
+  tracker.heading = best * horizon.azStep;
+  tracker.pitch = clamp(horizon.skyline[best] * 0.5, 0, 12);
+}
+
 /** Desktop / sensor-less fallback: keep AR visuals, steer by dragging. */
 function checkSensorReality() {
   const t = app.tracker;
   if (!(t instanceof OrientationTracker) || !app.running) return;
   if (!t.hasEvent) {
     const v = new VirtualOrientation();
-    // Carry the current aim over so the view doesn't snap to north.
-    v.heading = app.lastResult?.heading ?? 0;
-    v.pitch = clamp(app.lastResult?.pitch ?? 2, -40, 60);
+    // No reading ever came, so the tracker's "aim" is only its resting
+    // pose (straight down). Carrying that over opened laptops on the ground
+    // with every name off the top of the screen; open on the skyline instead.
+    if (app.horizon) faceOpeningView(v, app.horizon);
+    else { v.heading = 0; v.pitch = 2; }
     app.tracker = v;
     app.dragLook = true;
     invalidate();
@@ -459,24 +491,14 @@ async function loadTerrain(lat, lon) {
 
     // Face the most dramatic direction first in virtual mode — or, after
     // "stand on top" or a shared link, the direction asked for.
-    if (app.tracker instanceof VirtualOrientation) {
-      if (app.pendingLook != null) {
-        const az = app.pendingLook;
-        app.pendingLook = null;
-        app.tracker.heading = az;
-        app.tracker.pitch = clamp(horizonAngleAt(horizon, az) * 0.6, -6, 12);
-      } else {
-        let best = 0;
-        for (let i = 0; i < horizon.n; i++) if (horizon.skyline[i] > horizon.skyline[best]) best = i;
-        app.tracker.heading = best * horizon.azStep;
-        app.tracker.pitch = clamp(horizon.skyline[best] * 0.5, 0, 12);
-      }
-    }
+    if (app.tracker instanceof VirtualOrientation) faceOpeningView(app.tracker, horizon);
 
     ui.setCancelVisible(false);
     if (wasRunning) ui.showHUD();
 
     // Peak names load in the background — the contour never waits for them.
+    // A fresh start (or ⟳) also restarts the automatic retries.
+    app.peakRetries = 0;
     loadPeaks(lat, lon, myEpoch).catch(() => {});
     return horizon;
   } catch (e) {
@@ -485,29 +507,118 @@ async function loadTerrain(lat, lon) {
   }
 }
 
-async function loadPeaks(lat, lon, epoch) {
+// ---- summit names --------------------------------------------------------------
+//
+// Saved answers first (instant, and offline), then the peak service. A
+// saved answer younger than two weeks is used as it is; an older one is
+// shown while a fresh one loads. If the service fails, it is asked again by
+// itself a few times, so names turn up without anyone pressing a button.
+
+const peakCache = new PeakCache();
+const PEAK_RETRY_MS = [15000, 45000, 120000];
+
+/** The circle the names are fetched for: a margin past the view, to walk in. */
+const peakRadius = () => Math.min(100000, settings.maxDist + 10000);
+
+/** Does the list in hand cover the view from (lat, lon)? */
+function peaksCover(lat, lon) {
+  const a = app.peakArea;
+  return !!a && app.rawPeaks && (a.unnamed || !settings.includeUnnamed) &&
+    haversine(a.lat, a.lon, lat, lon) + settings.maxDist <= a.radius + 250;
+}
+
+function usePeakAnswer(ans, { saved }) {
+  app.rawPeaks = ans.peaks;
+  app.peakArea = { lat: ans.lat, lon: ans.lon, radius: ans.radius, unnamed: ans.unnamed };
+  const named = ans.peaks.reduce((n, p) => n + (p.name ? 1 : 0), 0);
+  app.peakInfo = { named, total: ans.peaks.length, source: ans.source, at: ans.at, saved, error: null };
+  showPeakStatus();
+}
+
+async function loadPeaks(lat, lon, epoch, { fresh = false } = {}) {
+  clearTimeout(app.peakRetryTimer);
+  const want = { lat, lon, radius: peakRadius(), unnamed: !!settings.includeUnnamed };
+  let saved = null;
+  if (!fresh) {
+    try { saved = await peakCache.find(want); } catch { saved = null; }
+    if (epoch !== app.epoch) return;
+    if (saved) {
+      usePeakAnswer(saved, { saved: true });
+      await reAnnotatePeaks(epoch);
+      if (saved.fresh) { app.peakRetries = 0; return; }
+    }
+  }
+  let ans;
   try {
-    const raw = await fetchPeaks(lat, lon, settings.maxDist, app.abort?.signal);
-    if (epoch !== app.epoch) return;          // a newer load superseded us
-    app.rawPeaks = raw;
-    app.peakCentre = { lat, lon };
+    ans = await fetchPeaks(lat, lon, want.radius, app.abort?.signal, {
+      includeUnnamed: want.unnamed,
+      // A bigger circle, or unnamed tops too, is a bigger answer: more time.
+      timeoutMs: want.radius > 60000 || want.unnamed ? 25000 : undefined,
+    });
   } catch (e) {
     if (e?.name === 'AbortError' || epoch !== app.epoch) return;
-    ui.toast('Peak names unavailable right now — the contour still works. Tap ⟳ to retry.',
-      { error: true, ttl: 6000 });
+    console.warn('[SkylineAR] peak names:', e?.message ?? e);
+    const reason = e?.failures?.length ? e.failures.join('; ') : (e?.message ?? String(e));
+    app.peakInfo = { ...(app.peakInfo ?? {}), error: reason, retrying: app.peakRetries < PEAK_RETRY_MS.length };
+    showPeakStatus();
+    if (saved) return;                     // names from the saved answer stay up
+    const first = app.peakRetries === 0;
+    if (app.peakRetries < PEAK_RETRY_MS.length) {
+      const wait = PEAK_RETRY_MS[app.peakRetries++];
+      app.peakRetryTimer = setTimeout(() => {
+        if (!app.running || !app.pos || peaksCover(app.pos.lat, app.pos.lon)) return;
+        loadPeaks(app.pos.lat, app.pos.lon, app.epoch).catch(() => {});
+      }, wait);
+      if (first) {
+        ui.toast('Peak names didn’t load — the peak service is busy. Trying again by itself; the contour still works.',
+          { error: true, ttl: 6000 });
+      }
+    } else {
+      ui.toast('Peak names are still unavailable. Tap ⟳ to try again.', { error: true, ttl: 6000 });
+    }
     return;
   }
+  if (epoch !== app.epoch) return;          // a newer load superseded us
+  app.peakRetries = 0;
+  usePeakAnswer(ans, { saved: false });
+  peakCache.put(ans).catch(() => {});
   await reAnnotatePeaks(epoch);
+}
+
+/** One line in Settings on where the names came from (or why they did not). */
+function showPeakStatus() {
+  const i = app.peakInfo;
+  let text = '';
+  if (i?.source) {
+    const when = new Date(i.at);
+    const today = new Date().toDateString() === when.toDateString();
+    const stamp = today
+      ? when.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+      : when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    text = `${i.named.toLocaleString('en-US').replace(/,/g, ' ')} named summits within ${Math.round((app.peakArea?.radius ?? 0) / 1000)} km, ` +
+      `from OpenStreetMap via ${i.source}${i.saved ? `, saved ${stamp}` : ` at ${stamp}`}.`;
+    if (i.error) text += ' A fresh copy could not be had just now.';
+  } else if (i?.error) {
+    text = `The peak service did not answer (${i.error}).${i.retrying ? ' Trying again by itself.' : ' Tap ⟳ to try again.'}`;
+  }
+  ui.setPeakStatus(text);
 }
 
 async function reAnnotatePeaks(epoch = app.epoch) {
   if (!app.horizon || !app.rawPeaks) return;
+  const t0 = performance.now();
   const peaks = await annotatePeaks(app.rawPeaks, store, app.horizon, {
     includeUnnamed: settings.includeUnnamed,
   });
+  app.peakStats = { candidates: app.rawPeaks.length, visible: peaks.length, ms: Math.round(performance.now() - t0) };
   if (epoch !== app.epoch || !app.running) return;
+  // A saved list refreshed from the network usually changes nothing: say
+  // so only when the count does, or the view is new.
+  const same = app.peakToast?.epoch === epoch && app.peakToast.count === peaks.length;
   renderer.setPeaks(peaks);
   invalidate();
+  if (same) return;
+  app.peakToast = { epoch, count: peaks.length };
   ui.toast(peaks.length
     ? `${peaks.length} visible peaks identified`
     : 'No named peaks in view from here', { ttl: 3000 });
@@ -801,11 +912,9 @@ async function recomputeView({ lat, lon, eye, why } = {}) {
     invalidate();
 
     // Peaks are positioned relative to the observer, so they must be
-    // re-tested from here; refetch the list only after a real walk.
-    const moved = app.peakCentre
-      ? haversine(app.peakCentre.lat, app.peakCentre.lon, target.lat, target.lon) : Infinity;
-    if (moved > settings.maxDist * 0.18) loadPeaks(target.lat, target.lon, myEpoch).catch(() => {});
-    else await reAnnotatePeaks(myEpoch);
+    // re-tested from here; fetch a new list only when this one stops short.
+    if (peaksCover(target.lat, target.lon)) await reAnnotatePeaks(myEpoch);
+    else loadPeaks(target.lat, target.lon, myEpoch).catch(() => {});
   } catch (e) {
     if (e?.name !== 'AbortError' && myEpoch === app.epoch) {
       ui.toast(`Could not recompute from there: ${e.message ?? e}`, { error: true });
@@ -1112,10 +1221,12 @@ function trafficView(s) {
     links,
     source: trafficSource(s),
     actions: {
-      primary: links.length
-        ? { id: 'tracker', label: 'Live map', icon: 'i-external' }
-        : { id: 'share', label: 'Share', icon: 'i-export' },
-      go: null,
+      // Our own map first: you and it in one picture. The tracker's page
+      // (its full history, its route) is one tap further.
+      primary: { id: 'onmap', label: 'Show on map', icon: 'i-onmap' },
+      go: links.length
+        ? { id: 'tracker', label: s.kind === 'vessel' ? 'MarineTraffic' : 'Live tracker', icon: 'i-external' }
+        : null,
     },
     lightTitle: '',
   };
@@ -1194,6 +1305,7 @@ function configureTraffic() {
     vessels: settings.showVessels,
   });
   showTrafficStatus();
+  syncSideNotes();
 }
 
 /** One sentence on what the traffic layer is doing, for the Settings sheet. */
@@ -1239,6 +1351,29 @@ function showTrafficStatus() {
   const total = (a.status === 'ok' ? a.count : 0) + (v.status === 'ok' ? v.count : 0);
   ui.setTrafficStatus(text, problems.length ? 'warn' : have.length ? 'ok' : '', have.length ? String(total) : '');
 }
+
+// ---- side notes: the pointers at the screen's edges to traffic out of view ----
+
+/** The rail button shows only with live traffic on, and says which way it is set. */
+function syncSideNotes() {
+  const on = settings.showTrafficEdges !== false;
+  const live = !!traffic.relay && (settings.showAircraft || settings.showVessels);
+  const b = $('btnSideNotes');
+  b.classList.toggle('hidden', !live);
+  b.setAttribute('aria-pressed', String(on));
+  b.classList.toggle('off', !on);
+  b.title = on ? 'Side notes on: planes and ships out of view are pointed out' : 'Side notes off';
+  b.querySelector('use').setAttribute('href', on ? '#i-sidenotes' : '#i-sidenotes-off');
+  $('chkTrafficEdges').checked = on;
+}
+
+$('btnSideNotes').onclick = () => {
+  settings.showTrafficEdges = settings.showTrafficEdges === false;
+  saveSettings();
+  syncSideNotes();
+  invalidate();
+  ui.toast(settings.showTrafficEdges ? 'Side notes on' : 'Side notes off', { ttl: 1800 });
+};
 
 ui.onTrafficSettings = () => {
   configureTraffic();
@@ -1381,6 +1516,8 @@ ui.onDetailAction = (id) => {
     standAt(s);
   } else if (id === 'share') {
     shareSubject(s);
+  } else if (id === 'onmap') {
+    showOnMap(s);
   } else if (id === 'tracker') {
     const link = trafficLinks(s)[0];
     if (link) window.open(link.href, '_blank', 'noopener');
@@ -1471,6 +1608,7 @@ function drawMap() {
     pos: app.pos,
     eyeHeight: settings.eyeOffset,
     traffic: renderer.traffic,
+    selectedTrafficId: renderer.selectedTrafficId,
   });
 }
 
@@ -1512,16 +1650,20 @@ function viewshedRing() {
   return viewshedCache.ring;
 }
 
-const devScene = () => ({
-  pos: app.pos,
-  heading: app.lastResult?.heading,
-  hfov: app.lastResult?.hfov,
-  maxDist: settings.maxDist,
-  peaks: renderer.peaks,
-  pois: renderer.pois,
-  traffic: renderer.traffic,
-  viewshed: viewshedRing(),
-});
+const devScene = () => {
+  const it = focusItem();
+  return {
+    pos: app.pos,
+    heading: app.lastResult?.heading,
+    hfov: app.lastResult?.hfov,
+    maxDist: settings.maxDist,
+    peaks: renderer.peaks,
+    pois: renderer.pois,
+    traffic: renderer.traffic,
+    viewshed: viewshedRing(),
+    focus: it && app.pos ? { id: it.id, title: mapFocus.title || trafficSubject(it).title, sub: focusSub(it) } : null,
+  };
+};
 /** How much of the map's bottom the card covers, so the scale bar sits above it. */
 const cardCover = () => {
   const card = document.querySelector('.dm-card');
@@ -1561,8 +1703,14 @@ async function chooseDevMap() {
 
 let devOpening = false;
 
-async function openDevMap() {
+/**
+ * Open the big map: on the viewpoint, or — given `focus`, an aircraft or
+ * ship — on the view that holds both you and it, with it ringed, named and
+ * followed as it moves.
+ */
+async function openDevMap({ focus = null } = {}) {
   if (!app.running || !app.pos || devMap.isOpen || devOpening) return;
+  if (focus) setMapFocus(focus); else clearMapFocus();
   ui.toggleSettings(false);
   ui.closeDetail();
   $('devMap').classList.remove('hidden');
@@ -1573,28 +1721,132 @@ async function openDevMap() {
   const gl = devMap === glMap;
   $('devMap').classList.toggle('gl', gl);
   $('btnDmBase').classList.toggle('hidden', !gl);
+  // The card says what it is first, so the frame allows for its real height.
+  if (mapFocus.id) describeFocus();
+  const frame = focusFrame();
   try {
-    devMap.open({ center: app.pos, fitRadius: settings.maxDist });
+    devMap.open({ center: app.pos, fitRadius: settings.maxDist, frame });
   } catch (e) {
     // WebGL can still refuse at the last moment (lost context, blocked GPU).
     console.warn('[SkylineAR] detailed map failed, using the terrain map:', e);
     devMap = terrainMap;
     $('devMap').classList.remove('gl');
     $('btnDmBase').classList.add('hidden');
-    devMap.open({ center: app.pos, fitRadius: settings.maxDist });
+    devMap.open({ center: app.pos, fitRadius: settings.maxDist, frame });
   }
+  devMap.onUserMove = () => { if (mapFocus.follow) { mapFocus.follow = false; syncFollowButton(); } };
   $('btnDmGps').classList.toggle('hidden', !(app.mode === 'ar' && app.devPos));
+  syncFollowButton();
   describeDevMarker(devMap.marker);
 }
 
-function closeDevMap() {
+// ---- an aircraft or ship on the big map ------------------------------------------
+
+const mapFocus = { id: null, kind: null, title: '', follow: false, back: null };
+
+function setMapFocus(s) {
+  Object.assign(mapFocus, { id: s.id, kind: s.kind, title: s.title, follow: true, back: s });
+}
+
+function clearMapFocus() {
+  Object.assign(mapFocus, { id: null, kind: null, title: '', follow: false, back: null });
+}
+
+const focusItem = () => (mapFocus.id ? renderer.traffic.find(t => t.id === mapFocus.id) ?? null : null);
+
+/** What the map keeps clear: the search bar, the buttons, the card — and room for the name. */
+const mapPad = () => ({ top: 110, right: 96, bottom: cardCover() + 46, left: 46 });
+
+/** You and it, in one frame. */
+function focusFrame() {
+  if (!mapFocus.id || !app.pos) return null;
+  const it = focusItem();
+  const at = it ? it.pos : mapFocus.back;
+  return at ? { points: [app.pos, { lat: at.lat, lon: at.lon }], pad: mapPad(), maxZoom: 13, slack: 0.35 } : null;
+}
+
+/** "9 544 m · 31.2 km" or "12 kn · 4.2 km": the figures beside the ring. */
+function focusSub(it) {
+  const d = haversine(app.pos.lat, app.pos.lon, it.pos.lat, it.pos.lon);
+  if (it.kind === 'aircraft') return `${it.ground ? 'on the ground' : fmtElev(it.pos.alt)} · ${fmtKm(d)}`;
+  const kn = (it.speed ?? 0) / 0.514444;
+  return `${kn < 10 ? kn.toFixed(1) : Math.round(kn)} kn · ${fmtKm(d)}`;
+}
+
+function syncFollowButton() {
+  const b = $('btnDmFollow');
+  b.classList.toggle('hidden', !mapFocus.id);
+  if (!mapFocus.id) return;
+  b.querySelector('use').setAttribute('href', mapFocus.kind === 'vessel' ? '#i-ship' : '#i-plane');
+  b.setAttribute('aria-pressed', String(mapFocus.follow));
+  const t = mapFocus.title || (mapFocus.kind === 'vessel' ? 'the ship' : 'the aircraft');
+  b.title = mapFocus.follow ? `Following ${t}` : `Follow ${t}`;
+  b.setAttribute('aria-label', b.title);
+}
+
+$('btnDmFollow').onclick = () => {
+  const it = focusItem();
+  if (!it || !app.pos) return;
+  mapFocus.follow = true;
+  devMap.frameTo([app.pos, { lat: it.pos.lat, lon: it.pos.lon }], { pad: mapPad(), maxZoom: 13, slack: 0.35 });
+  syncFollowButton();
+};
+
+/** The card under the map, while it shows the aircraft or ship and no marker. */
+function describeFocus() {
+  const it = focusItem();
+  $('btnDmGo').disabled = true;
+  if (!it) {
+    $('dmPlace').textContent = `${mapFocus.title} has dropped out of the feed — it may have landed or moved out of range.`;
+    $('dmCoords').textContent = '';
+    return;
+  }
+  const s = trafficSubject(it);
+  $('dmPlace').textContent = `${s.title}: ${situation(s)}`;
+  $('dmCoords').textContent = `${fmtCoords(s.lat, s.lon)}, ${focusSub(it)}`;
+}
+
+// Once a second while the map shows an aircraft or ship: keep its card
+// current and, while following, when it reaches the edge of the clear part
+// of the map, frame you and it together again — zooming out as it flies
+// away, never in, so where it is stays plain relative to where you are.
+setInterval(() => {
+  if (!devMap.isOpen || !mapFocus.id) return;
+  syncFollowButton();
+  if (!devMap.marker) describeFocus();
+  const it = focusItem();
+  if (!it || !mapFocus.follow || !devMap.screenOf || !app.pos) return;
+  const { w, h } = devMap.size();
+  const pad = mapPad();
+  if (!outsideBox(devMap.screenOf(it.pos.lat, it.pos.lon), w, h, pad) &&
+      !outsideBox(devMap.screenOf(app.pos.lat, app.pos.lon), w, h, pad)) return;
+  devMap.frameTo([app.pos, { lat: it.pos.lat, lon: it.pos.lon }], { pad, maxZoom: devMap.view.zoom, slack: 0.35 });
+}, 1000);
+
+/** The aircraft or ship of an open card, on the big map. */
+function showOnMap(s) {
+  openDevMap({ focus: s });
+}
+
+/**
+ * Close the big map. `back`: it was opened from an aircraft's or ship's
+ * card, so go back to that card (closing by hand, not by viewing from a
+ * marker or ending the session).
+ */
+function closeDevMap({ back = false } = {}) {
   hideResults();
   showBases(false);
   document.body.classList.remove('devmap-open');
+  const from = back && app.running ? mapFocus.back : null;
+  clearMapFocus();
   if (!devMap.isOpen) { $('devMap').classList.add('hidden'); return; }
   devMap.close();
   $('devMap').classList.add('hidden');
   invalidate();
+  if (from) {
+    const it = renderer.traffic.find(t => t.id === from.id);
+    if (it) openDetail(trafficSubject(it));
+  }
 }
 
 let markerAsk = 0;
@@ -1603,6 +1855,7 @@ let markerAsk = 0;
 function describeDevMarker(m) {
   const go = $('btnDmGo');
   const ask = ++markerAsk;
+  if (!m && mapFocus.id && app.pos) { describeFocus(); return; }
   if (!m || !app.pos) {
     $('dmPlace').textContent = 'Search, or tap the map to place a marker.';
     $('dmCoords').textContent = '';
@@ -1746,6 +1999,7 @@ function chooseResult(i) {
   hideResults();
   $('dmQuery').value = r.name;
   $('dmQuery').blur();
+  if (mapFocus.follow) { mapFocus.follow = false; syncFollowButton(); }
   devMap.flyTo(r);
   devMap.placeMarker({ lat: r.lat, lon: r.lon, name: r.source === 'coords' ? null : r.name });
 }
@@ -1788,10 +2042,14 @@ for (const b of $('dmBases').querySelectorAll('[data-base]')) {
   b.onclick = () => { glMap?.setBase(b.dataset.base); showBases(false); };
 }
 
-$('btnDmClose').onclick = () => closeDevMap();
+$('btnDmClose').onclick = () => closeDevMap({ back: true });
 $('btnDmIn').onclick = () => devMap.zoomBy(1);
 $('btnDmOut').onclick = () => devMap.zoomBy(-1);
-$('btnDmHome').onclick = () => { if (app.pos) devMap.centreOn(app.pos.lat, app.pos.lon); };
+$('btnDmHome').onclick = () => {
+  if (!app.pos) return;
+  if (mapFocus.follow) { mapFocus.follow = false; syncFollowButton(); }
+  devMap.centreOn(app.pos.lat, app.pos.lon);
+};
 $('btnDmGo').onclick = () => viewFromMarker();
 $('btnDmGps').onclick = () => backToGps();
 $('btnMapExpand').onclick = () => openDevMap();
@@ -1888,7 +2146,7 @@ function startMapGestures() {
     // + and − zoom it, Escape closes it. Nothing reaches the view behind.
     if (devMapOpen()) {
       if (e.target.closest?.('input, textarea, select')) return;           // typing a search
-      if (e.key === 'Escape') closeDevMap();
+      if (e.key === 'Escape') closeDevMap({ back: true });
       else devMap.handleKey(e);
       return;
     }
@@ -2142,20 +2400,26 @@ function autoAlign() {
 // Offline terrain cache (backed by the service worker — see sw.js)
 // ===========================================================================
 
+const savedAreas = (n) => `${n} ${n === 1 ? 'area' : 'areas'} of names`;
+
 ui.onSettingsOpened = async () => {
+  showPeakStatus();
   try {
     const c = await caches.open(TILE_CACHE_NAME);
-    ui.setCacheInfo(`${(await c.keys()).length} tiles`);
+    const tiles = (await c.keys()).length;
+    const areas = await peakCache.count().catch(() => 0);
+    ui.setCacheInfo(`${tiles} tiles, ${savedAreas(areas)}`);
   } catch { ui.setCacheInfo('unavailable'); }
 };
 
 ui.onClearCache = async () => {
   try {
     await caches.delete(TILE_CACHE_NAME);
-    ui.setCacheInfo('0 tiles');
-    ui.toast('Offline terrain cache cleared.', { ttl: 2500 });
+    await peakCache.clear();
+    ui.setCacheInfo(`0 tiles, ${savedAreas(0)}`);
+    ui.toast('Saved terrain and peak names cleared.', { ttl: 2500 });
   } catch {
-    ui.toast('Could not clear the cache in this browser.', { error: true, ttl: 3500 });
+    ui.toast('Could not clear the saved data in this browser.', { error: true, ttl: 3500 });
   }
 };
 

@@ -324,6 +324,20 @@ console.log('renderer.js — the user\'s own points');
     eq(r2.trafficEdgeHits[0]?.item.id, 'a:far', 'the chosen one is always pointed at, first');
     const r3 = renderer.render({ basis: basisFor(180, 12, 0), focal: 680, mode: 'ar', settings: { ...settings, showTrafficEdges: false } });
     eq(r3.trafficEdgeHits.length, 0, 'switched off, there are none');
+
+    // Side notes give way to names already on screen; the chosen one does not.
+    renderer.selectedTrafficId = null;
+    const basis = basisFor(180, 12, 0);
+    const free = renderer._drawTrafficEdges(renderer.ctx, basis, 680, W, H, []);
+    const leftIds = free.filter(h => h.rect.x < W / 2).map(h => h.item.id);
+    ok(leftIds.length > 0, `with nothing in the way, some notes sit on the left edge (${leftIds.join(', ')})`);
+    const column = { x: 0, y: 0, w: W / 2 - 10, h: H };          // say a column of summit names
+    const giving = renderer._drawTrafficEdges(renderer.ctx, basis, 680, W, H, [column]);
+    ok(giving.every(h => h.rect.x >= column.x + column.w), 'with names down the left, no note covers them');
+    ok(giving.length > 0, `the notes on the right are untouched (${giving.length})`);
+    renderer.selectedTrafficId = leftIds[0];
+    const chosen = renderer._drawTrafficEdges(renderer.ctx, basis, 680, W, H, [column]);
+    eq(chosen[0]?.item.id, leftIds[0], 'the chosen one is still pointed at, over the names');
     renderer.traffic = [];
     renderer.selectedTrafficId = null;
   }

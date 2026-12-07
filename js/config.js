@@ -19,15 +19,25 @@ export const FALLBACK_TILE_HOST = TILE_HOSTS[TILE_HOSTS.length - 1];
 // Nothing may hang forever: every network call gets a deadline.
 export const TILE_TIMEOUT_MS = 15000;
 export const PROBE_TIMEOUT_MS = 6000;
-export const OVERPASS_TIMEOUT_MS = 30000;
+// Per Overpass instance, for the whole answer. A named-summit question takes
+// a second or two; a busy instance either refuses at once (429/504) or
+// hangs, and waiting longer than this for one only delays the next.
+export const OVERPASS_TIMEOUT_MS = 15000;
 export const TILE_CONCURRENCY = 10;   // parallel tile downloads
 
-// Peak database: OpenStreetMap via Overpass (first endpoint that answers wins)
+// Peak database: OpenStreetMap via Overpass, tried in this order. Both are
+// public full-planet instances that answer browsers (CORS). The second was
+// previously known as overpass.kumi.systems; the old name is not used.
 export const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
 ];
+
+// The last few peak answers are kept in the browser (Cache API): a place
+// seen before is named at once and offline. Younger than this, an answer is
+// used as it is; older, it is shown while a fresh one is fetched.
+export const PEAK_CACHE_NAME = 'skylinear-peaks-v1';
+export const PEAK_FRESH_MS = 14 * 24 * 3600 * 1000;
 
 // Cache API bucket for offline terrain tiles. Keep in sync with sw.js
 // (the service worker is a classic script and can't import this module).

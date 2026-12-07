@@ -174,7 +174,7 @@ export class Minimap {
   /**
    * Draw the map. `view` carries the live aim so the cone tracks the phone.
    */
-  render({ store, horizon, peaks, pois, heading, hfov, pos, traffic }) {
+  render({ store, horizon, peaks, pois, heading, hfov, pos, traffic, selectedTrafficId = null }) {
     this.pois = pois;
     const cv = this.canvas;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -319,10 +319,42 @@ export class Minimap {
         pts.push(this.project(t.pos.lat, t.pos.lon, w, h));
         strokeTrail(ctx, pts, { rgb: trafficRGB(t), top: 0.8, width: 1.2 });
       }
+      let chosen = null;
       for (const t of traffic) {
         const s = this.project(t.pos.lat, t.pos.lon, w, h);
+        if (t.id === selectedTrafficId) { chosen = { t, s }; continue; }
         if (Math.hypot(s.x - cx, s.y - cy) > face - 4) continue;
         drawTrafficGlyph(ctx, t, s.x, s.y);
+      }
+      // The one whose card is open: ringed in alpenglow, or — beyond the
+      // face — a pip on the rim, in its direction.
+      if (chosen) {
+        const { t, s } = chosen;
+        const off = Math.hypot(s.x - cx, s.y - cy);
+        ctx.save();
+        if (off <= face - 4) {
+          ctx.lineWidth = 3.2;
+          ctx.strokeStyle = 'rgba(8,10,13,0.6)';
+          ctx.beginPath(); ctx.arc(s.x, s.y, 8.5, 0, Math.PI * 2); ctx.stroke();
+          ctx.lineWidth = 1.6;
+          ctx.strokeStyle = 'rgba(255,143,163,1)';
+          ctx.stroke();
+          drawTrafficGlyph(ctx, t, s.x, s.y, 1.15);
+        } else {
+          const a = Math.atan2(s.y - cy, s.x - cx);
+          const r = face - 7;
+          ctx.translate(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+          ctx.rotate(a);
+          ctx.beginPath();
+          ctx.moveTo(5.5, 0); ctx.lineTo(-3.5, -5); ctx.lineTo(-1.5, 0); ctx.lineTo(-3.5, 5);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(255,143,163,1)';
+          ctx.strokeStyle = 'rgba(8,10,13,0.7)';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.fill();
+        }
+        ctx.restore();
       }
     }
 

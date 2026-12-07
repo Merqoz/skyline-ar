@@ -386,14 +386,16 @@ export class Renderer {
 
     if (settings.showInstruments !== false) {
       this._drawCompass(ctx, w, h, P, heading, pitch, hfov);
-      this._drawLadder(ctx, w, h, P, heading, pitch, hfov);
+      this._drawLadder(ctx, w, h, P, heading, pitch, hfov, placed);
       // With the toposcope open its range rings are the legend.
       if (this.horizon && !settings.showMap) this._drawLegend(ctx, w, h);
     }
     // Ships sail on the horizon, exactly where the compass ribbon rides:
     // traffic goes on top of the instruments so a hull is never overprinted.
     const trafficHits = this._drawTraffic(ctx, P, w, h, placed);
-    const trafficEdgeHits = settings.showTrafficEdges !== false ? this._drawTrafficEdges(ctx, basis, focal, w, h) : [];
+    // Side notes come last and give way: they slide along the edge rather
+    // than cover a summit's name, and drop out when there is no room.
+    const trafficEdgeHits = settings.showTrafficEdges !== false ? this._drawTrafficEdges(ctx, basis, focal, w, h, placed) : [];
     this._drawCrosshair(ctx, w, h);
 
     return { center, peakHits, poiHits, trafficHits, trafficEdgeHits, heading, pitch, hfov };
@@ -1044,7 +1046,7 @@ export class Renderer {
    * edge. Because it is projected like everything else, it tilts with roll
    * and tells you how high above the horizontal you are actually aiming.
    */
-  _drawLadder(ctx, w, h, P, heading, pitch, hfov) {
+  _drawLadder(ctx, w, h, P, heading, pitch, hfov, placed = []) {
     const azLad = heading - hfov * 0.39;
     const lo = Math.max(-80, Math.round((pitch - 24) / 5) * 5);
     const hi = Math.min(85, Math.round((pitch + 24) / 5) * 5);
@@ -1071,8 +1073,11 @@ export class Renderer {
 
       if (!major) continue;
       if (base.y > h - this.insets.bottom - 6) continue;   // under the chrome
+      // A summit's name outranks a scale figure: skip the figure under it.
+      const tx = base.x + sx * (len + 5), ty = base.y + sy * (len + 5);
+      if (placed.some(o => tx < o.x + o.w && tx + 34 > o.x && ty - 7 < o.y + o.h && ty + 7 > o.y)) continue;
       ctx.save();
-      ctx.translate(base.x + sx * (len + 5), base.y + sy * (len + 5));
+      ctx.translate(tx, ty);
       ctx.rotate(Math.atan2(sy, sx));
       setFont(ctx, 600, 9.5, F_MONO, 'condensed');
       haloText(ctx, `${e > 0 ? '+' : e < 0 ? '−' : ''}${Math.abs(e)}°`, 0, 0,
@@ -1141,11 +1146,13 @@ export class Renderer {
    * each, aimed the way to turn, carrying its icon, name and distance — so
    * what the map shows around you can be found through the camera too. The
    * chosen one first, then what can be seen before what is hidden, nearest
-   * first; at most six, never two on top of each other. Kept clear of the
-   * readout, the buttons on the right, the compass map and the dock.
+   * first; at most six, never two on top of each other, and never over a
+   * label already placed (`placed`: summit names, your points, traffic in
+   * the frame) — except the chosen one. Kept clear of the readout, the
+   * buttons on the right, the compass map and the dock.
    * Returns tap targets: { item, x, y, rect }.
    */
-  _drawTrafficEdges(ctx, basis, focal, w, h) {
+  _drawTrafficEdges(ctx, basis, focal, w, h, placed = []) {
     const hits = [];
     if (!this.traffic.length) return hits;
     const box = { left: 12, right: w - 66, top: 96, bottom: h - 206 };
@@ -1165,12 +1172,15 @@ export class Renderer {
     out.sort((a, b) => (b.it.id === sel) - (a.it.id === sel) || a.it.hidden - b.it.hidden || a.it.dist - b.it.dist);
 
     const taken = [];
-    const overlaps = (r) => taken.some(q => r.x < q.x + q.w + 4 && q.x < r.x + r.w + 4 && r.y < q.y + q.h + 4 && q.y < r.y + r.h + 4);
+    const hitsAny = (list, r, pad) => list.some(q => r.x < q.x + q.w + pad && q.x < r.x + r.w + pad && r.y < q.y + q.h + pad && q.y < r.y + r.h + pad);
+    let mine = false;          // the chosen one may sit over a label
+    const overlaps = (r) => hitsAny(taken, r, 4) || (!mine && hitsAny(placed, r, 2));
     ctx.save();
     ctx.textBaseline = 'middle';
     for (const o of out) {
       if (hits.length >= 6) break;
       const it = o.it, isSel = it.id === sel;
+      mine = isSel;
       const spot = edgeSpot(o.cx, o.cy, o.cz, box, w, h);
       const title = trafficTitle(it);
       const name = title.length > 11 ? `${title.slice(0, 10)}…` : title;
@@ -1192,15 +1202,15 @@ export class Renderer {
       if (overlaps(rect)) {
         // Slide along the edge for room; give up after a few tries.
         const along = side === 'r' || side === 'l';
-        let placed = null;
+        let slot = null;
         for (const k of [1, -1, 2, -2, 3, -3]) {
           const r = along
             ? { ...rect, y: clamp(y + k * (ch + 6), box.top, box.bottom - ch) }
             : { ...rect, x: clamp(x + k * (cw + 6), box.left, box.right - cw) };
-          if (!overlaps(r)) { placed = r; break; }
+          if (!overlaps(r)) { slot = r; break; }
         }
-        if (!placed) continue;
-        rect = placed;
+        if (!slot) continue;
+        rect = slot;
       }
       taken.push(rect);
 

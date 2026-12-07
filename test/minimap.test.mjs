@@ -137,6 +137,21 @@ console.log('minimap.js — survives the states it will actually hit');
   ];
   map.render({ store, horizon, peaks: [], heading: 0, hfov: 62, pos: { lat: LAT, lon: LON }, eyeHeight: 0, traffic });
   ok(true, 'aircraft and ships, moving and still, on and off the face, with their trails');
+
+  // The one whose card is open: ringed on the face, or a pip on the rim.
+  const withIds = traffic.map((t, i) => ({ ...t, id: `t${i}` }));
+  const arcs = [];
+  const fills = [];
+  const origArc = ctx.arc, origFill = ctx.fill, origStroke = ctx.strokeStyle;
+  ctx.arc = (x, y, r, ...rest) => { arcs.push({ x, y, r }); return origArc(x, y, r, ...rest); };
+  ctx.fill = () => fills.push(ctx.fillStyle);
+  map.render({ store, horizon, peaks: [], heading: 0, hfov: 62, pos: { lat: LAT, lon: LON }, eyeHeight: 0, traffic: withIds, selectedTrafficId: 't0' });
+  const at = map.project(withIds[0].pos.lat, withIds[0].pos.lon, canvas.clientWidth, canvas.clientHeight);
+  ok(arcs.some(a => Math.abs(a.x - at.x) < 1e-6 && Math.abs(a.y - at.y) < 1e-6 && a.r > 7), 'the chosen aircraft is ringed where it is');
+  fills.length = 0;
+  map.render({ store, horizon, peaks: [], heading: 0, hfov: 62, pos: { lat: LAT, lon: LON }, eyeHeight: 0, traffic: withIds, selectedTrafficId: 't5' });
+  ok(fills.includes('rgba(255,143,163,1)'), 'one beyond the face gets a pip on the rim, in alpenglow');
+  ctx.arc = origArc; ctx.fill = origFill; ctx.strokeStyle = origStroke;
 }
 
 console.log('elevation.js — a map pixel finds data at whatever zoom is loaded');

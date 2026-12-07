@@ -43,7 +43,7 @@ skyline-ar/
 │   ├── geo.js              geodesy: bearings, mercator, formatting
 │   ├── elevation.js        DEM tile store (fetch, decode, LRU, sampling)
 │   ├── horizon.js          360° ray-marcher → skyline + ridge bands
-│   ├── peaks.js            Overpass peak fetch + line-of-sight tests
+│   ├── peaks.js            named summits: Overpass fetch, saved answers, visibility
 │   ├── sensors.js          device orientation → camera basis, GPS
 │   ├── camera.js           rear camera stream
 │   ├── align.js            auto-align: skyline detection + matching
@@ -71,12 +71,13 @@ skyline-ar/
     ├── sun.test.mjs          solar geometry from first principles, 31 checks
     ├── poi.test.mjs          points of interest, 40 checks
     ├── engine.test.mjs       89 checks on the horizon engine
+    ├── peaks.test.mjs        summit names: the query, fallbacks, saved answers, a Romsdalen-like valley, 66 checks
     ├── cards.test.mjs        every word and figure on the cards, 141 checks
     ├── traffic.test.mjs      traffic feed, trails, motion and visibility, 107 checks
     ├── relay.test.mjs        the relay against fake upstreams, 45 checks
-    ├── render.test.mjs       headless draw test, edge pointers too, 46 scenarios
-    ├── minimap.test.mjs      map projection + relief, 17 checks
-    ├── devmap.test.mjs       big map maths, shading, gestures, detailed map, 92 checks
+    ├── render.test.mjs       headless draw test, side notes too, 50 scenarios
+    ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
+    ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, 120 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
     └── integration.test.mjs  mocked-network data flow (npm test)
 ```
@@ -236,8 +237,11 @@ A service worker caches every elevation tile you've ever loaded (up to
 - Second visit to the same area: terrain loads near-instantly.
 - On the trail with no signal: if you loaded the area before (e.g. on the
   drive in, or via virtual mode at home), the contour still works fully
-  offline. Peak *names* need a connection once per area.
-- Settings → "Offline terrain cache" shows what's stored and can clear it.
+  offline. Peak *names* are kept too: the last 16 areas you opened are named
+  straight away on the next visit, with or without a connection, and are
+  refreshed in the background once they are two weeks old.
+- Settings → Offline → "Saved terrain and names" shows what's stored and
+  can clear it.
 
 The app itself also works offline after the first visit (add it to your
 home screen for a fullscreen experience). The battery-friendly render loop
@@ -380,6 +384,13 @@ paths, contour lines and every farm, lake and summit name (Norway only).
 - in **camera view** the marker stands in for your GPS position — handy for
   checking the overlay against somewhere far away — until you open the map
   again and choose **Back to GPS**
+- **Show on map** on an aircraft's or ship's card opens the map framed on
+  you and it together: it is ringed in rose with its name, height (or
+  speed) and distance beside it, and a dotted line of sight runs to it
+  from where you stand. The map follows it, zooming out as it flies away;
+  drag the map and following stops, and the plane (or ship) button in the
+  column on the right picks it up again. Closing the map takes you back to
+  its card.
 - on a keyboard: arrows pan, **+ / −** zoom, **Esc** closes
 
 The map library (about 1.6 MB) is part of the app and only loads the first
@@ -403,18 +414,26 @@ actually are — over the camera, in the 3D view and on the map:
 Aim at one, or tap it, for its card: what it is ("Airbus Helicopters H135"),
 where it is in words ("In the air 26.4 km to the north-east, heading
 south-west"), height, speed and climb, or for a ship its speed, course,
-status and destination, plus a link to follow it on a live map. The card
-keeps itself up to date while it is open. Between updates — every 10 s for
+status and destination. **Show on map** opens the big map on it (see
+above); **Live tracker** (or **MarineTraffic** for a ship) follows it on the
+feed's own website. The card keeps itself up to date while it is open, and
+while it is open the compass map rings it in rose — or, if it is further
+out than the compass map reaches, puts a rose pip on the rim in its
+direction. Between updates — every 10 s for
 aircraft, every 30 s for ships — each one is carried along its course, so
 the icons glide instead of jumping. Two switches in **Settings → Live
 traffic** turn each kind on and off.
 
-Anything **out of the frame** gets a pointer on the screen's edge, aimed
-the way to turn, with its icon, name and distance — six at most, nearest
-first, so the traffic the map shows around you can be found through the
-camera too. Tap a pointer for its card; in the 3D view the view swings
-round to it. **Pointers to those out of view** in the same settings turns
-them off.
+Anything **out of the frame** gets a **side note** on the screen's edge:
+an arrow aimed the way to turn, with its icon, name and distance — six at
+most, nearest first, so the traffic the map shows around you can be found
+through the camera too. Tap one for its card; in the 3D view the view
+swings round to it. Side notes give way to summit names: they slide along
+the edge rather than cover one, and leave out what will not fit. The
+**side notes button** at the bottom of the column on the right (two
+labels with arrows; it appears while live traffic is on) turns them off
+and on in one tap, and **Side notes for those out of view** in the same
+settings does the same.
 
 Behind each one runs a thin **trail**: where it has been since you opened
 the view, fading towards its tail — about two minutes behind an aircraft, a
@@ -545,9 +564,23 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
    azimuths into one contour per mountain, and kept only when the next
    visible ground lies meaningfully further behind), and the **visible
    profile** per ray, which is what the 3D view draws.
-3. **Peaks** — `natural=peak` nodes from OpenStreetMap via Overpass.
-   Each candidate gets a line-of-sight ray test against the DEM so summits
-   hidden behind a nearer ridge aren't falsely labelled onto it.
+3. **Peaks** — every *named* `natural=peak` and `natural=volcano` node
+   within the view distance plus 10 km, from OpenStreetMap via Overpass
+   (overpass-api.de, then overpass.private.coffee, 15 s each). There is no
+   cap on the answer: Overpass returns elements in id or tile order, not by
+   height or distance, so a capped answer is an arbitrary slice of the map —
+   and in Møre og Romsdal a 50 km circle holds well over a thousand named
+   tops. An answer that carries a server-side error is refused (Overpass
+   sends what it had when it ran out of time). Answers are kept in the
+   browser (Cache API, 16 areas), and a failed request is retried by
+   itself after 15 s, 45 s and 2 min.
+   **Every** summit is then tested, not just the highest — from a valley
+   floor the tops in view are the near walls' own, often lower than the
+   distant giants they hide. Three steps, cheapest first: at the computed
+   skyline it *is* the skyline; below it and beyond the ridge that forms the
+   skyline on both neighbouring rays it is hidden; anything else (a top in
+   front of the skyline) gets a line-of-sight march through the DEM, nearest
+   first, so summits behind a nearer ridge aren't labelled onto it.
 4. **Projection** — device orientation (W3C Euler angles → rotation matrix,
    iOS compass correction via `webkitCompassHeading`) yields a true camera
    basis; every terrain point is projected through a pinhole model, so
@@ -638,7 +671,7 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~640 checks: maths, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~740 checks: maths, summit names, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 ```
 
 ## Troubleshooting
@@ -654,7 +687,9 @@ npm test        # ~640 checks: maths, cards, traffic + trails + relay, big map +
 | Stuck on the loading screen | Tap **Cancel**. Every request has a timeout, so it should never hang, but Cancel always gets you out. |
 | Screen dims while I'm using it | Wake lock isn't supported in that browser — add the app to your home screen, or raise the screen timeout. |
 | Mountains wider/narrower than the drawing | Pinch to calibrate FOV once. |
-| No peak names | Overpass mirror busy — contour still works; retry with ⟳ later. |
+| No peak names | Settings → On screen says where names came from, or why they did not. If the peak service is busy the app retries by itself three times; after that, ⟳. Names from an earlier visit to the area show at once, even offline. |
+| Names are there but off the screen | In camera view on a laptop (no motion sensors) the view now opens level on the skyline; drag to look around. |
+| Side notes cover the view | The side notes button (bottom of the right-hand column) hides them; they also never cover a summit's name. |
 | Works at home, blank in the mountains | No signal and the area wasn't cached yet — open the area once while online (virtual mode counts). |
 | Blocky far ridges | Expected: far terrain uses ~70 m/pixel data. |
 | Stair-stepping on a slope edge in the 3D view | The view is computed on a 0.3° grid of rays; the step is that grid. The contour line itself is smoothed. |

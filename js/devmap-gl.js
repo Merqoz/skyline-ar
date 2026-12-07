@@ -16,7 +16,7 @@
 // counts one less (its tiles are 512 px), converted at the edges here.
 // ---------------------------------------------------------------------------
 
-import { drawOverlay, drawScaleBar, metresPerPx, zoomToFit, MIN_ZOOM } from './devmap.js';
+import { drawOverlay, drawScaleBar, frameView, metresPerPx, zoomToFit, MIN_ZOOM } from './devmap.js';
 import { zoomFor } from './places.js';
 
 export const BASEMAPS = {
@@ -109,6 +109,7 @@ export class GlDevMap {
     this.getScene = () => ({});
     this.onMarker = null;
     this.onNotice = null;          // (text) when a base map could not be had
+    this.onUserMove = null;        // the person dragged the map (stops following)
     this.coveredBelow = () => 0;   // px of the map's bottom hidden under the card
     this.dirty = true;
     this.raf = 0;
@@ -124,10 +125,15 @@ export class GlDevMap {
     return { center: { lat: c.lat, lon: c.lng }, zoom: this.map.getZoom() + 1 };
   }
 
-  open({ center, fitRadius }) {
+  open({ center, fitRadius, frame }) {
     const w = this.container.clientWidth || 390, h = this.container.clientHeight || 700;
-    const zoom = this.lastView?.zoom ?? zoomToFit(center.lat, (fitRadius ?? 50000) * 1.15, Math.min(w, h));
-    const at = this.marker ?? center;
+    let zoom = this.lastView?.zoom ?? zoomToFit(center.lat, (fitRadius ?? 50000) * 1.15, Math.min(w, h));
+    let at = this.marker ?? center;
+    if (frame?.points?.length) {
+      const v = frameView(frame.points, w, h, { pad: frame.pad, maxZoom: frame.maxZoom, slack: frame.slack });
+      at = v.center;
+      zoom = v.zoom;
+    }
     this.isOpen = true;
     if (!this.map) this._create(at, zoom);
     else {
@@ -167,6 +173,7 @@ export class GlDevMap {
     });
     this.map.touchZoomRotate.disableRotation();
     this.map.on('move', () => this.invalidate());
+    this.map.on('dragstart', () => this.onUserMove?.());
     this.map.on('resize', () => this.invalidate());
     this.map.on('click', (e) => this.placeMarker({ lat: e.lngLat.lat, lon: e.lngLat.lng }));
     this.map.on('error', (e) => this._onError(e));
@@ -297,8 +304,23 @@ export class GlDevMap {
     else if (k === 'ArrowLeft') this.map.panBy([-step, 0], { duration: 120 });
     else if (k === 'ArrowRight') this.map.panBy([step, 0], { duration: 120 });
     else return false;
+    if (k.startsWith('Arrow')) this.onUserMove?.();
     e.preventDefault();
     return true;
+  }
+
+  /** Where (lat, lon) is on screen now, in CSS px. */
+  screenOf(lat, lon) {
+    const p = this.map.project([lon, lat]);
+    return { x: p.x, y: p.y };
+  }
+
+  size() { return { w: this.container.clientWidth, h: this.container.clientHeight }; }
+
+  /** Show all of `points` (see frameView), easing there. */
+  frameTo(points, opts = {}) {
+    const v = frameView(points, this.container.clientWidth, this.container.clientHeight, opts);
+    this.map.easeTo({ center: [v.center.lon, v.center.lat], zoom: v.zoom - 1, duration: 700 });
   }
 
   // ---- the overlay ----

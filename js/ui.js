@@ -277,7 +277,7 @@ export class UI {
     this.el.peek.onclick = () => this.onPeekOpen?.();
     $('btnDetailClose').onclick = () => this.closeDetail();
     $('btnDtPrimary').onclick = () => this.onDetailAction?.(this._primaryId);
-    $('btnDtGo').onclick = () => this.onDetailAction?.('go');
+    $('btnDtGo').onclick = () => this.onDetailAction?.(this._goId ?? 'go');
     $('btnDtShare').onclick = () => this.onDetailAction?.('share');
     $('btnCopyCoords').onclick = () => this.onDetailAction?.('copy');
 
@@ -389,6 +389,7 @@ export class UI {
     this._primaryId = v.actions.primary.id;
     this._setButton($('btnDtPrimary'), v.actions.primary);
     $('btnDtGo').classList.toggle('hidden', !v.actions.go);
+    this._goId = v.actions.go?.id ?? 'go';
     if (v.actions.go) this._setButton($('btnDtGo'), v.actions.go);
 
     // The slower parts arrive by themselves (setDetailProfile/Light).
@@ -765,6 +766,7 @@ export class UI {
   }
 
   setCacheInfo(text) { $('cacheInfo').textContent = text; }
+  setPeakStatus(text) { $('peakStatus').textContent = text; }
 
   /** Show the correction actually being applied, so it can be checked. */
   setDeclination(deg, note) {
