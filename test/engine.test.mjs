@@ -61,6 +61,20 @@ console.log('horizon.js — synthetic cone mountain, 1000 m summit 10 km due nor
   near(horizonAngleAt(h, 359.75), expect, 0.5, 'interpolation wraps at 360°');
   // For 2 m eyes with refraction, theory says d = √(2·R′·h) ≈ 5.41 km.
   near(h.skyDist[iS], 5411, 450, 'flat-sea horizon at theoretical √(2R\'h)');
+
+  // Every ray keeps the height at every step (the photo-like view draws them).
+  ok(h.rayD[0] === 40 && h.rayD[h.nd - 1] <= 50000 && h.rayD.every((d, j) => j === 0 || d > h.rayD[j - 1]),
+    `the rays are sampled at one schedule for all (${h.nd} steps, 40 m to ${(h.rayD[h.nd - 1] / 1000).toFixed(1)} km)`);
+  ok(h.rayH.length === h.n * h.nd, 'one height per ray and step');
+  let worst = 0;
+  for (let i = 0; i < h.n; i++) {
+    let m = -90;
+    for (let j = 0; j < h.nd; j++) m = Math.max(m, apparentAngle(h.rayH[i * h.nd + j], h.obsElev, h.rayD[j]));
+    worst = Math.max(worst, Math.abs(m - h.skyline[i]));
+  }
+  ok(worst < 1e-4, `the skyline is exactly the highest the kept heights reach, ray by ray (worst ${worst.toExponential(1)}°)`);
+  const jTop = h.rayD.findIndex(d => d >= 10000);
+  near(h.rayH[jTop], 1000, 60, 'and the north ray holds the summit at 10 km');
 }
 
 console.log('sensors.js — orientation basis');

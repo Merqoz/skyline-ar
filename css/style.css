@@ -129,6 +129,16 @@ button { cursor: pointer; }
 }
 #cam.on { display: block; }
 
+/* The photo-like 3D view: drawn on the GPU under the drawn layer, shown
+   only in the 3D view while the look is on (photoview.js). */
+#photo {
+  position: fixed; inset: 0;
+  width: 100vw; height: 100vh;
+  display: none;
+  pointer-events: none;
+}
+#photo.on { display: block; }
+
 #view {
   position: fixed; inset: 0;
   width: 100vw; height: 100vh;

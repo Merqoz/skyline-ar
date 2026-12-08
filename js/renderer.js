@@ -350,6 +350,8 @@ export class Renderer {
     this.places = [];
     this.selectedPlaceId = null;
     this.viewLayer = null;      // fn(ctx, P, w, h, mode), drawn over the contour
+    this.photo = null;          // PhotoView (photoview.js), set by the app when it can draw
+    this.skyDate = null;        // the moment the sky shows (the sun slider's)
     this.traffic = [];            // placed aircraft and ships (traffic.js)
     this.selectedTrafficId = null;
     this.placing = false;     // crosshair is armed to drop a new point
@@ -393,12 +395,16 @@ export class Renderer {
     const P = (d) => projectDir(d, basis, focal, w, h);
     this.atmo = atmosphereFor(this.skySun ?? this.sun?.position ?? null);
 
-    if (mode === 'virtual') this._drawSky(ctx, w, h, P, heading);
+    // The 3D view, photo-like: the GPU layer underneath draws the sky and
+    // the terrain, and this layer keeps only the stars, lines and names.
+    const photo = this._drawPhoto(mode, settings, basis, focal, w, h);
+    if (mode === 'virtual' && !photo) this._drawSky(ctx, w, h, P, heading);
+    else if (photo && this.atmo.stars > 0.01) this._drawStars(ctx, P, w, h, this.atmo.stars);
 
     let center = null;
     if (this.horizon) {
-      if (mode === 'virtual') this._fillTerrain(ctx, w, h, basis, focal);
-      if (mode === 'virtual') this._shadeForeground(ctx, w, h, P, heading);
+      if (mode === 'virtual' && !photo) this._fillTerrain(ctx, w, h, basis, focal);
+      if (mode === 'virtual' && !photo) this._shadeForeground(ctx, w, h, P, heading);
       if (settings.showRidges) this._drawRidges(ctx, basis, focal, w, h, mode);
       this._drawSkyline(ctx, projectSkylinePoints(this.horizon, basis, focal, w, h), mode, h);
       center = { type: 'ridge', az: heading, ...sampleHorizon(this.horizon, heading) };
@@ -526,6 +532,24 @@ export class Renderer {
   }
 
   // ----- virtual panorama --------------------------------------------------------
+
+  /**
+   * The photo-like layer (photoview.js), when it applies: the 3D view, the
+   * look switched on, and a GPU that can draw it. Shows or hides its canvas
+   * and says whether it drew.
+   */
+  _drawPhoto(mode, settings, basis, focal, w, h) {
+    const pv = this.photo;
+    if (!pv) return false;
+    let drew = false;
+    if (mode === 'virtual' && settings.photoTerrain !== false && pv.ready && this.horizon) {
+      pv.setHorizon(this.horizon);
+      drew = pv.draw({ basis, focal, w, h, dpr: Math.min(2, globalThis.devicePixelRatio || 1),
+        sun: this.skySun ?? this.sun?.position ?? null, atmo: this.atmo, date: this.skyDate ?? new Date() });
+    }
+    pv.canvas.classList.toggle('on', drew);
+    return drew;
+  }
 
   _drawSky(ctx, w, h, P, heading) {
     const A = this.atmo;

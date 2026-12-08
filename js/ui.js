@@ -653,6 +653,7 @@ export class UI {
     this.syncEye();
     e.chkUnnamed.checked = settings.includeUnnamed;
     $('chkHills').checked = settings.showHills !== false;
+    $('chkPhoto').checked = settings.photoTerrain !== false;
     $('chkTowns').checked = settings.showTowns !== false;
     $('chkIslands').checked = settings.showIslands !== false;
     this._syncNameSwitches();
@@ -675,6 +676,11 @@ export class UI {
       settings.showLabels = e.chkLabels.checked;
       saveSettings();
       this._syncNameSwitches();
+      this.onSettingsChanged?.();
+    };
+    $('chkPhoto').onchange = () => {
+      settings.photoTerrain = $('chkPhoto').checked;
+      saveSettings();
       this.onSettingsChanged?.();
     };
     $('chkHills').onchange = () => {

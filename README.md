@@ -45,6 +45,7 @@ skyline-ar/
 │   ├── horizon.js          360° ray-marcher → skyline + ridge bands
 │   ├── peaks.js            named summits and small tops: Overpass fetch, saved answers, visibility
 │   ├── placenames.js       towns, islands, fjords, sounds: the question, reading it, visibility
+│   ├── photoview.js        the photo-like 3D view: a WebGL2 shader over the horizon's own ray samples
 │   ├── sensors.js          device orientation → camera basis, GPS
 │   ├── camera.js           rear camera stream
 │   ├── align.js            auto-align: skyline detection + matching
@@ -75,9 +76,10 @@ skyline-ar/
     ├── geomagnetic.test.mjs  official NOAA WMM test values, 21 checks
     ├── sun.test.mjs          solar geometry from first principles, 31 checks
     ├── poi.test.mjs          points of interest, 40 checks
-    ├── engine.test.mjs       89 checks on the horizon engine
+    ├── engine.test.mjs       93 checks on the horizon engine
     ├── peaks.test.mjs        summit names: the query, fallbacks, saved answers, small tops, a Romsdalen-like valley, 81 checks
     ├── placenames.test.mjs   towns, islands and fjords: the question, the answer, a boat in a fjord, 45 checks
+    ├── photoview.test.mjs    the photo-like view without a GPU: snow line, ray schedule, the per-pixel lookup, 23 checks
     ├── cards.test.mjs        every word and figure on the cards, places too, 154 checks
     ├── traffic.test.mjs      traffic feed, trails, motion and visibility, 107 checks
     ├── relay.test.mjs        the relay against fake upstreams, 45 checks
@@ -372,9 +374,24 @@ mountains in front of you. Flying is reset when you start the camera.
 ### Virtual panorama mode
 
 Works on any device, no sensors needed: enter coordinates (or use GPS) and
-the terrain is drawn as a shaded 3D landscape from that point — lit by the
-real sun, hazed by distance, with the near ridges overlapping the far ones
+the terrain is drawn as a 3D landscape from that point — lit by the real
+sun, hazed by distance, with the near ridges overlapping the far ones
 exactly as they would in life.
+
+**Photo-like.** Where the browser has WebGL2 (practically every phone and
+computer of the last few years), the 3D view is drawn the way a photograph
+of the place would look: rock and grass textured on the ground itself, snow
+on the tops, cliffs left bare, water that takes the sky's light and
+darkens toward you, far ridges fading into the haze. The sun lights it from
+where it really stands at the time on the slider, with cast shadows — at a
+low sun the valleys fill with shadow while the summits keep the rose light
+of evening. The snow line follows the latitude and the season (about
+1300 m in a Norwegian late summer, some 600 m lower in late winter; about
+2900 m in the Alps). It is drawn from the very terrain samples the contour
+comes from, so the picture's skyline and the contour line agree to a
+fraction of a pixel. **Settings → On screen → Photo-like 3D view** switches
+back to the drawn look; without WebGL2 the drawn look is used by itself. The
+camera view is unchanged — there, the picture is the camera's.
 
 **The sky keeps time.** Its colour follows the sun's actual elevation for
 your position and the time on the slider: blue at midday, warm toward the
@@ -674,11 +691,24 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
    iOS compass correction via `webkitCompassHeading`) yields a true camera
    basis; every terrain point is projected through a pinhole model, so
    pitch, yaw *and roll* behave exactly like the real camera.
-5. **3D terrain** — the virtual view draws each ray's visible profile as a
-   stack of quads shaded by distance and by the slope along the ray. There is
-   no depth buffer and no hidden-surface pass: occlusion was already resolved
-   by the march, so nothing behind a mountain can be drawn, and nothing is
-   sampled from the DEM at render time.
+5. **3D terrain** — the march keeps the height it found at every step of
+   every ray. The photo-like view (`photoview.js`) uploads them to the GPU
+   as one texture — a ray per row, with each step's height and the highest
+   angle reached so far along the ray — and for every pixel a fragment
+   shader blends the two rays either side of its azimuth and searches for
+   the first step whose terrain reaches the pixel's line of sight (a binary
+   search: the highest-so-far angles only ever rise). The hit is placed
+   between that step and the one before, the slope comes from the grid
+   around it (along the ray, and across from rays about a step apart), and
+   the colour from height, slope and a value-noise texture fixed to the
+   ground. A second pass, run when the sun or the place moves, marches from
+   every ray step towards the sun over the same grid for the cast shadows.
+   Because the search is the march's own visibility test on the march's own
+   samples, the picture's skyline is the contour line; in a browser the two
+   agree to a median of 0.2 px. The drawn look (the fallback) stacks each
+   ray's visible profile as quads shaded by distance and by the slope along
+   the ray. Neither has a depth buffer or samples the DEM at render time:
+   occlusion was resolved by the march.
 6. **Instruments** — compass ticks and ladder rungs are projected through
    the same pinhole camera as the terrain, each on the meridian of its own
    azimuth, so they track the landscape through pitch, yaw and roll. Heading
@@ -771,7 +801,7 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~900 checks: maths, summit and place names, tracking without GPS, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~930 checks: maths, summit and place names, the photo-like view, tracking without GPS, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 ```
 
 ## Troubleshooting

@@ -99,6 +99,7 @@ const DEFAULTS = {
   trafficRelay: '',        // address of your own relay (relay/worker.js)
   noGps: false,            // Track without GPS (js/nogps/): loaded only while on
   includeUnnamed: false,
+  photoTerrain: true,      // the 3D view drawn photo-like on the GPU (photoview.js)
   showHills: true,         // small tops (natural=hill), with the summit names
   showTowns: true,         // towns and villages (placenames.js)
   showIslands: true,       // islands, fjords, sounds and headlands (placenames.js)

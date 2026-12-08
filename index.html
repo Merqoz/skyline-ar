@@ -58,6 +58,8 @@
 
 <!-- Camera feed (AR mode) -->
 <video id="cam" autoplay muted playsinline></video>
+<!-- The photo-like 3D view (photoview.js), under the drawn layer. -->
+<canvas id="photo" aria-hidden="true"></canvas>
 
 <!-- Render canvas: skyline, ridges, peaks, instruments -->
 <canvas id="view" aria-label="Live view of the terrain"></canvas>
@@ -364,6 +366,7 @@
       <label class="row sw"><span>Compass and pitch scale</span><input id="chkInstruments" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Toposcope map</span><input id="chkMap" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Sun path and real sunset</span><input id="chkSun" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Photo-like 3D view</span><input id="chkPhoto" type="checkbox" role="switch" checked /></label>
     </section>
 
     <section class="group">

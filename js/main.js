@@ -13,6 +13,7 @@ import { TileStore } from './elevation.js';
 import { computeHorizon, horizonAngleAt, planTiles, pickPoint } from './horizon.js';
 import { fetchPeaks, annotatePeaks, PeakCache, dropOldPeakCaches } from './peaks.js';
 import { fetchPlaces, annotatePlaces, PLACE_MARGIN_M } from './placenames.js';
+import { PhotoView } from './photoview.js';
 import { OrientationTracker, VirtualOrientation, LocationTracker } from './sensors.js';
 import { Camera } from './camera.js';
 import { Renderer, projectSkylinePoints } from './renderer.js';
@@ -982,6 +983,7 @@ function updateSun({ full = false } = {}) {
   // The sky takes its colour from the sun whether or not the sun's track is
   // being drawn — switching the layer off should not turn dusk into noon.
   renderer.skySun = sunPosition(when, lat, lon);
+  renderer.skyDate = when;
   if (!settings.showSun) {
     renderer.setSun(null);
     ui.setSunState({ visible: false });
@@ -1153,6 +1155,20 @@ function focalPx() {
 
 let lastPill = 0;
 
+// The photo-like 3D view (photoview.js): made the first time the 3D view is
+// drawn with the look on, if the GPU can draw it at all. Until then — and
+// on a GPU that cannot — the drawn look stays.
+let photoTried = false;
+function ensurePhoto(mode) {
+  if (photoTried || mode !== 'virtual' || settings.photoTerrain === false) return;
+  photoTried = true;
+  const el = document.getElementById('photo');
+  if (!el) return;
+  const pv = new PhotoView(el);
+  pv.onRedraw = invalidate;
+  if (pv.ready) renderer.photo = pv;
+}
+
 // The view counts as "moved" past ~0.03° of rotation — under that, sensor
 // smoothing has converged and redrawing identical pixels just burns battery.
 const COS_STILL = Math.cos(0.03 * DEG);
@@ -1180,6 +1196,7 @@ function startLoop() {
     if (needsRedraw) {
       needsRedraw = false;
       sig = { f: basis.f, u: basis.u, focal, w, h, mode };
+      ensurePhoto(mode);
       renderer.insets.bottom = bottomInset();
       app.trafficAt = t;
       renderer.traffic = live

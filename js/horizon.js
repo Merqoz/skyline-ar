@@ -107,10 +107,22 @@ export function apparentAngle(h, obsElev, d) {
   return Math.atan2(h - obsElev - drop, d) * RAD;
 }
 
+// The march's distance schedule: 26 m steps, then growing 1.4% a step, then
+// 260 m steps. Exported so the photo-like view (photoview.js) can turn a
+// distance back into a step index in closed form.
+export const RAY = { start: 40, minStep: 26, growth: 0.014, maxStep: 260 };
+
 function stepAt(d) {
   // Growing step: dense nearby where detail matters, capped far out so thin
   // ridges at DEM resolution aren't stepped over.
-  return Math.min(260, Math.max(26, d * 0.014));
+  return Math.min(RAY.maxStep, Math.max(RAY.minStep, d * RAY.growth));
+}
+
+/** The distances every ray is sampled at, out to maxDist. */
+export function raySchedule(maxDist) {
+  const ds = [];
+  for (let d = RAY.start; d <= maxDist; d += stepAt(d)) ds.push(d);
+  return new Float32Array(ds);
 }
 
 /**
@@ -135,6 +147,12 @@ export async function computeHorizon(store, lat, lon, maxDist, opts = {}) {
   }
   const obsElev = obsGround + eyeHeight;
   const n = Math.round(360 / azStep);
+  // Every ray is walked at the same distances; the height found at each
+  // step is kept (rayH), so a view drawn from them (photoview.js) shows the
+  // very terrain the contour was worked out from.
+  const rayD = raySchedule(maxDist);
+  const nd = rayD.length;
+  const rayH = new Float32Array(n * nd);
 
   const skyline = new Float32Array(n).fill(-90);
   const skyDist = new Float32Array(n);
@@ -163,7 +181,8 @@ export async function computeHorizon(store, lat, lon, maxDist, opts = {}) {
       const crests = [];        // triples: angle, distance, distance-behind
       let pending = -1;
 
-      for (let d = 40; d <= maxDist; d += stepAt(d)) {
+      for (let j = 0; j < nd; j++) {
+        const d = rayD[j];
         const p = destPoint(lat, lon, d, az);
         const z = zoomForDistance(d, bands);
         let h = store.trySample(p.lat, p.lon, z);
@@ -171,6 +190,7 @@ export async function computeHorizon(store, lat, lon, maxDist, opts = {}) {
           await store.ensure(p.lat, p.lon, z);
           h = store.trySample(p.lat, p.lon, z) ?? 0;
         }
+        rayH[i * nd + j] = h;
         const ang = apparentAngle(h, obsElev, d);
 
         if (ang > maxAng) {
@@ -225,6 +245,7 @@ export async function computeHorizon(store, lat, lon, maxDist, opts = {}) {
   const horizon = {
     n, azStep, skyline, skyDist, skyElev,
     profAng: new Float32Array(pAng), profDist: new Float32Array(pDist), profStart,
+    rayD, rayH, nd,
     obsElev, obsGround, eyeHeight, lat, lon, maxDist,
   };
   horizon.ridges = linkCrests(crestsPerRay, skyline, n, azStep);
