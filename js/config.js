@@ -19,26 +19,26 @@ export const FALLBACK_TILE_HOST = TILE_HOSTS[TILE_HOSTS.length - 1];
 // Nothing may hang forever: every network call gets a deadline.
 export const TILE_TIMEOUT_MS = 15000;
 export const PROBE_TIMEOUT_MS = 6000;
-// Per Overpass instance, for the whole answer. A named-summit question takes
-// a second or two; a busy instance either refuses at once (429/504) or
-// hangs, and waiting longer than this for one only delays the next.
-export const OVERPASS_TIMEOUT_MS = 15000;
 export const TILE_CONCURRENCY = 10;   // parallel tile downloads
 
-// Peak database: OpenStreetMap via Overpass, tried in this order. Both are
-// public full-planet instances that answer browsers (CORS). The second was
+// Names (summits, towns, islands): OpenStreetMap via Overpass, tried in this
+// order, through overpass.js — which keeps to the operators' rules (one
+// question at a time, waits after "busy", a daily cap). Both are public
+// full-planet instances that answer browsers (CORS). The second was
 // previously known as overpass.kumi.systems; the old name is not used.
 export const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
 ];
 
-// The last few peak answers are kept in the browser (Cache API): a place
+// The last few name answers are kept in the browser (Cache API): a place
 // seen before is named at once and offline. Younger than this, an answer is
-// used as it is; older, it is shown while a fresh one is fetched.
+// used as it is; older, it is shown while a fresh one is fetched. Names on
+// a map change slowly and the servers are stretched: two months.
 // v2: answers carry small tops (natural=hill) as well; v1 answers lack them.
 export const PEAK_CACHE_NAME = 'skylinear-peaks-v2';
-export const PEAK_FRESH_MS = 14 * 24 * 3600 * 1000;
+export const PEAK_FRESH_MS = 60 * 24 * 3600 * 1000;
+export const PEAK_CACHE_AREAS = 32;
 
 // Cache API bucket for offline terrain tiles. Keep in sync with sw.js
 // (the service worker is a classic script and can't import this module).

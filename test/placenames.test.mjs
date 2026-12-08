@@ -1,13 +1,13 @@
-// SkylineAR place-name tests — the Overpass question for towns, islands and
-// the names on the water, reading the answer, and which of them can be seen
-// from a boat in a (synthetic) fjord.
+// SkylineAR place-name tests — towns, islands and the names on the water:
+// reading them, and which of them can be seen from a boat in a (synthetic)
+// fjord. (The question that asks for them: names.test.mjs.)
 // Run from the project root:  node test/placenames.test.mjs
 import assert from 'node:assert';
 
 const geo = await import('../js/geo.js');
 const { computeHorizon } = await import('../js/horizon.js');
 const N = await import('../js/placenames.js');
-const { PLACE_KINDS, PLACE_MARGIN_M, placeKindOf, placeQuery, parsePlaces, fetchPlaces, dedupePlaces, annotatePlaces } = N;
+const { PLACE_KINDS, PLACE_MARGIN_M, placeKindOf, parsePlaces, dedupePlaces, annotatePlaces } = N;
 
 let pass = 0;
 const ok = (cond, msg) => { assert(cond, msg); pass++; console.log('  ✓', msg); };
@@ -27,26 +27,6 @@ console.log('placeKindOf — which tags are which kind');
   eq(PLACE_KINDS.strait.label, 'Sound', 'natural=strait is called a sound on the card');
 }
 
-console.log('placeQuery — each kind only as far out as it is shown');
-{
-  const q = placeQuery(62.6, 7.2, 60000);
-  const radiusIn = (query, sel) => {
-    const line = query.split('\n').find(l => l.trim().startsWith(sel));
-    return Number(/around:(\d+),/.exec(line ?? '')?.[1]);
-  };
-  const r = (sel) => radiusIn(q, sel);
-  eq(r('node["place"="town"]'), 60000, 'towns: the whole circle');
-  eq(r('node["place"="village"]'), PLACE_KINDS.village.showM + PLACE_MARGIN_M, 'villages: shown to 25 km, asked for to 35 km');
-  eq(r('node["place"="hamlet"]'), PLACE_KINDS.hamlet.showM + PLACE_MARGIN_M, 'hamlets: 8 km plus the margin');
-  eq(r('node["place"="islet"]'), PLACE_KINDS.islet.showM + PLACE_MARGIN_M, 'islets: 8 km plus the margin');
-  eq(r('way["place"="island"]'), 60000, 'islands mapped as areas: the whole circle');
-  ok(q.includes('relation["natural"="bay"]') && q.includes('way["natural"="strait"]'), 'fjords and sounds as areas too');
-  ok(/\.n out body qt;\s*\.wr out tags center qt;\s*$/.test(q), 'nodes with positions, areas with their middle');
-  eq(Number(/around:(\d+)/.exec(placeQuery(62, 7, 250000))[1]), 100000, 'the circle is capped at 100 km');
-  const small = placeQuery(62.6, 7.2, 20000);
-  eq(radiusIn(small, 'node["place"="village"]'), 20000, 'a small kind’s circle is never larger than the big one');
-}
-
 console.log('parsePlaces — reading the answer');
 {
   const list = parsePlaces({ elements: [
@@ -63,20 +43,6 @@ console.log('parsePlaces — reading the answer');
   eq([list[1].lat, list[1].lon, list[1].area], [62.7, 7.1, true], "an area's middle is its position");
   eq(list[2].tags['name:en'], 'Romsdal Fjord', 'other names kept for the card');
   eq(list[0].tags.wikipedia, 'no:Åndalsnes', 'and the Wikipedia link');
-}
-
-console.log('fetchPlaces');
-{
-  let body = '';
-  const impl = async (url, o) => {
-    body = decodeURIComponent(o.body.slice(5));
-    if (url.includes('a.test')) return { ok: false, status: 429, json: async () => ({}) };
-    return { ok: true, status: 200, json: async () => ({ elements: [{ type: 'node', id: 9, lat: 62.6, lon: 7.2, tags: { place: 'hamlet', name: 'Tunet' } }] }) };
-  };
-  const ans = await fetchPlaces(62.6, 7.2, 40000, undefined,
-    { endpoints: ['https://a.test/api/interpreter', 'https://b.test/api/interpreter'], fetchImpl: impl });
-  eq([ans.places.length, ans.source, ans.radius, ans.unnamed], [1, 'b.test', 40000, false], 'a busy instance is passed over for the next');
-  ok(body.includes('node["place"="hamlet"]'), 'the place question is what is sent');
 }
 
 console.log('dedupePlaces');

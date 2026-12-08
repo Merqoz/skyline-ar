@@ -7,12 +7,14 @@
 //   virtual — synthetic panorama, drag/pinch drives the view
 // ---------------------------------------------------------------------------
 
-import { EYE_HEIGHT_M, FALLBACK_TILE_HOST, TILE_CACHE_NAME, settings, saveSettings, zoomForDistance } from './config.js';
+import { EYE_HEIGHT_M, FALLBACK_TILE_HOST, PEAK_CACHE_AREAS, TILE_CACHE_NAME, settings, saveSettings, zoomForDistance } from './config.js';
 import { DEG, RAD, bearing, cardinal, clamp, destPoint, fmtDist, fmtElev, haversine, wrap360 } from './geo.js';
 import { TileStore } from './elevation.js';
 import { computeHorizon, horizonAngleAt, planTiles, pickPoint } from './horizon.js';
-import { fetchPeaks, annotatePeaks, PeakCache, dropOldPeakCaches } from './peaks.js';
-import { fetchPlaces, annotatePlaces, PLACE_MARGIN_M } from './placenames.js';
+import { annotatePeaks, PeakCache, dropOldPeakCaches } from './peaks.js';
+import { OverpassClient } from './overpass.js';
+import { fetchNames } from './names.js';
+import { annotatePlaces, PLACE_MARGIN_M } from './placenames.js';
 import { PhotoView } from './photoview.js';
 import { OrientationTracker, VirtualOrientation, LocationTracker } from './sensors.js';
 import { Camera } from './camera.js';
@@ -80,10 +82,14 @@ const app = {
   wakeLock: null,
   peakArea: null,        // { lat, lon, radius, unnamed } the peak list covers
   peakInfo: null,        // where the names came from, for Settings
-  peakRetries: 0,        // automatic retries after the peak service failed
+  namesAttempts: 0,      // requests the name servers turned away since names last came (or ⟳)
+  namesNext: null,       // the area to ask about next (one waits; the newest wins)
+  namesAsking: null,     // the area being asked about now
+  namesTrouble: null,    // { error, kind, retryAt, saved } when they did not answer
+  namesTold: false,      // a toast about it has been shown (once per round)
+  namesRetryTimer: 0,
   rawPlaces: null,       // towns and water names for the circle in placeArea
   placeGen: 0,           // newest place re-test; older ones give way
-  peakRetryTimer: 0,
   noGpsHold: false,      // tracking without GPS: GPS positions no longer move the view
   busy: false,           // a recompute is running
   moveKeys: new Set(),
@@ -191,12 +197,12 @@ ui.onSettingsChanged = (what) => {
   if (what === 'peaks' && app.horizon && app.pos) {
     // Unnamed tops are only fetched when asked for.
     if (peaksCover(app.pos.lat, app.pos.lon)) reAnnotatePeaks();
-    else loadPeaks(app.pos.lat, app.pos.lon).catch(() => {});
+    else loadNames(app.pos.lat, app.pos.lon, { settle: true });
   }
   if (what === 'places' && app.horizon && app.pos) {
     if (!placesWanted()) { renderer.setPlaces([]); invalidate(); }
     else if (placesCover(app.pos.lat, app.pos.lon)) reAnnotatePlaces().catch(() => {});
-    else loadPlaces(app.pos.lat, app.pos.lon).catch(() => {});
+    else loadNames(app.pos.lat, app.pos.lon, { settle: true });
     showPeakStatus();
   }
 };
@@ -354,20 +360,17 @@ function stopSession() {
   app.horizon = null;
   app.rawPeaks = null;
   app.peakArea = null;
-  app.peakAbort?.abort(new DOMException('session ended', 'AbortError'));
-  app.peakAbort = null;
-  app.peakLoading = null;
+  // A question already sent is left to finish (its answer is saved for
+  // next time): giving up on it would not stop the server, only waste it.
+  app.namesNext = null;
+  clearTimeout(app.namesRetryTimer);
+  app.namesTrouble = null;
+  app.namesTold = false;
   app.rawPlaces = null;
   app.placeArea = null;
-  app.placeAbort?.abort(new DOMException('session ended', 'AbortError'));
-  app.placeAbort = null;
-  app.placeLoading = null;
-  clearTimeout(app.placeRetryTimer);
-  app.placeRetried = false;
   renderer.setPlaces([]);
   renderer.selectedPlaceId = null;
-  clearTimeout(app.peakRetryTimer);
-  app.peakRetries = 0;
+  app.namesAttempts = 0;
   renderer.setHorizon(null);
   renderer.setPeaks([]);
   renderer.setSun(null);
@@ -524,11 +527,12 @@ async function loadTerrain(lat, lon) {
     ui.setCancelVisible(false);
     if (wasRunning) ui.showHUD();
 
-    // Peak names load in the background — the contour never waits for them.
-    // A fresh start (or ⟳) also restarts the automatic retries.
-    app.peakRetries = 0;
-    loadPeaks(lat, lon).catch(() => {});
-    loadPlaces(lat, lon).catch(() => {});
+    // Names load in the background — the contour never waits for them.
+    // A fresh start (or ⟳) also starts the count of tries again.
+    loadNames(lat, lon, { user: true });
+    // Names already in hand (⟳ where you stand) are tested from the new contour.
+    if (app.rawPeaks) reAnnotatePeaks().catch(() => {});
+    if (app.rawPlaces && placesWanted()) reAnnotatePlaces().catch(() => {});
     return horizon;
   } catch (e) {
     if (e?.name === 'AbortError' || stale()) return null;
@@ -536,16 +540,27 @@ async function loadTerrain(lat, lon) {
   }
 }
 
-// ---- summit names --------------------------------------------------------------
+// ---- names: summits, small tops, towns and the names on the water --------------
 //
-// Saved answers first (instant, and offline), then the peak service. A
-// saved answer younger than two weeks is used as it is; an older one is
-// shown while a fresh one loads. If the service fails, it is asked again by
-// itself a few times, so names turn up without anyone pressing a button.
+// One question per area to the Overpass servers, through overpass.js, which
+// keeps it polite: one at a time, at least 30 s of quiet after a server
+// says it is busy, waits that survive a reload, a daily cap. Saved answers
+// come first (instant, and offline): one younger than two months is used as
+// it is; an older one is shown while a fresh one is asked for.
+//
+// While you move, the list in hand is re-tested from where you are
+// (recomputeView); a new question goes only when you leave the circle it
+// covers — and then only after you have settled for a moment, so jumping
+// about the map asks once, for where you stop.
 
-const peakCache = new PeakCache();
+const overpass = new OverpassClient();
+const peakCache = new PeakCache({ max: PEAK_CACHE_AREAS });           // up to 1.15: summits alone
+const placeCache = new PeakCache({ kind: 'places', max: PEAK_CACHE_AREAS });
+const namesCache = new PeakCache({ kind: 'names', max: PEAK_CACHE_AREAS });     // summits, asked without places
+const namesPCache = new PeakCache({ kind: 'namesp', max: PEAK_CACHE_AREAS });   // summits and places, one answer
 dropOldPeakCaches().catch(() => {});
-const PEAK_RETRY_MS = [15000, 45000, 120000];
+const NAMES_SETTLE_MS = 1500;    // after a move, wait this long for the next one
+const NAMES_ATTEMPTS = 6;        // requests turned away (about 3 per server, at their pace) before only a move or ⟳ asks
 
 /** The circle the names are fetched for: a margin past the view, to walk in. */
 const peakRadius = () => Math.min(100000, settings.maxDist + 10000);
@@ -563,94 +578,151 @@ function usePeakAnswer(ans, { saved }) {
   showPeakStatus();
 }
 
-/** Does an answer (or a load under way) for this circle cover the view from (lat, lon)? */
+/** Does an answer (or a question under way) for this circle cover the view from (lat, lon)? */
 function circleCovers(c, lat, lon) {
   return !!c && (c.unnamed || !settings.includeUnnamed) &&
     haversine(c.lat, c.lon, lat, lon) + settings.maxDist <= c.radius + 250;
 }
 
-/**
- * Fetch the names for the circle around (lat, lon).
- *
- * The request runs on its own, apart from the terrain: a walk step, a GPS
- * follow or an eye-height change recomputes the view (and cancels the old
- * terrain work) every few seconds, and when the names request was tied to
- * that, it was cancelled or its answer thrown away each time, so the list
- * from the old place stayed up. Now a request only gives way to one for a
- * circle it does not cover, and whatever arrives is tested from wherever you
- * are by then.
- */
-function loadPeaks(lat, lon, { fresh = false } = {}) {
-  const want = { lat, lon, radius: peakRadius(), unnamed: !!settings.includeUnnamed };
-  const pending = app.peakLoading;
-  if (!fresh && pending && circleCovers(pending, lat, lon)) return pending.promise;
+/** Everything wanted for the view from (lat, lon) is in hand. */
+const namesCover = (lat, lon) => peaksCover(lat, lon) && (!placesWanted() || placesCover(lat, lon));
 
-  clearTimeout(app.peakRetryTimer);
-  app.peakAbort?.abort(new DOMException('superseded', 'AbortError'));
-  const ac = new AbortController();
-  app.peakAbort = ac;
-  const job = { ...want, promise: null };
-  app.peakLoading = job;
-  job.promise = fetchPeakCircle(want, ac.signal, fresh)
-    .finally(() => { if (app.peakLoading === job) app.peakLoading = null; });
-  return job.promise;
+/** A question (asked or about to be) answers the view from (lat, lon). */
+const askCovers = (w, lat, lon) => !!w && circleCovers(w, lat, lon) &&
+  (!placesWanted() || (w.places && placeCircleCovers(w, lat, lon)));
+
+/**
+ * Ask for the names around (lat, lon) — unless what is in hand, or a
+ * question already on its way, covers the view from there.
+ *   settle  wait NAMES_SETTLE_MS first: a move may be followed by another
+ *   user    a tap (⟳, a fresh start): the count of tries starts again
+ */
+function loadNames(lat, lon, { settle = false, user = false } = {}) {
+  if (user) { app.namesAttempts = 0; app.namesTold = false; }
+  if (namesCover(lat, lon)) return;
+  if (askCovers(app.namesAsking, lat, lon) || askCovers(app.namesNext, lat, lon)) return;
+  app.namesNext = {
+    lat, lon, radius: peakRadius(), unnamed: !!settings.includeUnnamed, places: placesWanted(),
+    notBefore: settle ? Date.now() + NAMES_SETTLE_MS : 0,
+  };
+  pumpNames();
 }
 
-/** Is an answer for this circle still of use where the view now is? */
-const answerWanted = (ans) => app.running && app.pos && circleCovers(ans, app.pos.lat, app.pos.lon);
-
-async function fetchPeakCircle(want, signal, fresh) {
-  let saved = null;
-  if (!fresh) {
-    try { saved = await peakCache.find(want); } catch { saved = null; }
-    if (signal.aborted) return;
-    if (saved && answerWanted(saved)) {
-      usePeakAnswer(saved, { saved: true });
-      await reAnnotatePeaks();
-      if (saved.fresh) { app.peakRetries = 0; return; }
+/** One question at a time; while one is out, only the newest wish waits behind it. */
+async function pumpNames() {
+  if (app.namesPumping) return;
+  app.namesPumping = true;
+  try {
+    while (app.namesNext) {
+      const w = app.namesNext;
+      const wait = w.notBefore - Date.now();
+      if (wait > 0) {
+        await new Promise(r => setTimeout(r, wait));
+        if (app.namesNext !== w) continue;             // moved again meanwhile
+      }
+      app.namesNext = null;
+      // (The view may still be starting: only a move away drops the question.)
+      if (app.pos && !askCovers(w, app.pos.lat, app.pos.lon)) continue;
+      app.namesAsking = w;
+      try { await namesFor(w); } finally { app.namesAsking = null; }
     }
+  } finally {
+    app.namesPumping = false;
+  }
+}
+
+/** The saved answer for a question, if one covers it — from 1.16 on one per area, before that two. */
+async function savedNames(w) {
+  const shift = { maxShift: PLACE_MARGIN_M - 250 };
+  const tries = w.places ? [[namesPCache, shift]] : [[namesCache, {}], [namesPCache, {}]];
+  for (const [cache, extra] of tries) {
+    const a = await cache.find({ ...w, ...extra }).catch(() => null);
+    if (a) return { ...a, withPlaces: cache === namesPCache };
+  }
+  const pk = await peakCache.find(w).catch(() => null);
+  if (!pk) return null;
+  if (!w.places) return { ...pk, places: [], withPlaces: false };
+  const pl = await placeCache.find({ ...w, unnamed: false, ...shift }).catch(() => null);
+  if (!pl) return null;
+  return { ...pk, places: pl.places, withPlaces: true, fresh: pk.fresh && pl.fresh,
+    radius: Math.min(pk.radius, pl.radius), at: Math.min(pk.at, pl.at) };
+}
+
+/** Is an answer still of use where the view now is? */
+const answerUseful = (ans) => app.running && app.pos && circleCovers(ans, app.pos.lat, app.pos.lon);
+
+async function useNames(ans, { saved }) {
+  usePeakAnswer(ans, { saved });
+  if (ans.withPlaces) usePlaceAnswer(ans, { saved });
+  await Promise.all([reAnnotatePeaks(), reAnnotatePlaces()]);
+}
+
+async function namesFor(w) {
+  clearTimeout(app.namesRetryTimer);
+  const saved = await savedNames(w);
+  if (saved && answerUseful(saved)) {
+    if (saved.fresh) { app.namesAttempts = 0; app.namesTrouble = null; app.namesTold = false; }
+    await useNames(saved, { saved: true });
+    if (saved.fresh) return;                 // nothing to ask: the servers are not troubled at all
   }
   let ans;
   try {
-    ans = await fetchPeaks(want.lat, want.lon, want.radius, signal, {
-      includeUnnamed: want.unnamed,
-      // A bigger circle, or unnamed tops too, is a bigger answer: more time.
-      timeoutMs: want.radius > 60000 || want.unnamed ? 25000 : undefined,
-    });
+    ans = await fetchNames(overpass, w);
   } catch (e) {
-    if (e?.name === 'AbortError' || signal.aborted) return;
-    console.warn('[SkylineAR] peak names:', e?.message ?? e);
-    const reason = e?.failures?.length ? e.failures.join('; ') : (e?.message ?? String(e));
-    app.peakInfo = { ...(app.peakInfo ?? {}), error: reason, retrying: app.peakRetries < PEAK_RETRY_MS.length };
-    showPeakStatus();
-    if (saved) return;                     // names from the saved answer stay up
-    const first = app.peakRetries === 0;
-    if (app.peakRetries < PEAK_RETRY_MS.length) {
-      const wait = PEAK_RETRY_MS[app.peakRetries++];
-      app.peakRetryTimer = setTimeout(() => {
-        if (!app.running || !app.pos || peaksCover(app.pos.lat, app.pos.lon)) return;
-        loadPeaks(app.pos.lat, app.pos.lon).catch(() => {});
-      }, wait);
-      if (first) {
-        ui.toast('Peak names didn’t load — the peak service is busy. Trying again by itself; the contour still works.',
-          { error: true, ttl: 6000 });
-      }
-    } else {
-      ui.toast('Peak names are still unavailable. Tap ⟳ to try again.', { error: true, ttl: 6000 });
-    }
+    if (e?.name === 'AbortError') return;
+    namesTrouble(e, { saved: !!saved });
     return;
   }
-  app.peakRetries = 0;
+  app.namesAttempts = 0;
+  app.namesTrouble = null;
+  app.namesTold = false;
   // Saved either way: a later visit, or a walk back, finds it at once.
-  peakCache.put(ans).catch(() => {});
-  if (signal.aborted || !answerWanted(ans)) return;
-  usePeakAnswer(ans, { saved: false });
-  await reAnnotatePeaks();
+  (ans.withPlaces ? namesPCache : namesCache).put(ans).catch(() => {});
+  if (!answerUseful(ans)) return;
+  await useNames(ans, { saved: false });
+}
+
+/** "14:05", or "01:00 tomorrow" — when the next question may go. */
+const clock = (t) => {
+  const d = new Date(t);
+  const hm = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? hm : `${hm} tomorrow`;
+};
+
+/**
+ * The servers would not answer, or asked for a pause: say so, and ask again
+ * when they allow it — until NAMES_ATTEMPTS requests in a row were turned
+ * away. A question held back here (a pause still running, or the day's
+ * questions used up) cost the servers nothing and is not counted.
+ */
+function namesTrouble(e, { saved }) {
+  console.warn('[SkylineAR] names:', e?.message ?? e);
+  const kind = e?.kind ?? 'failed';                 // 'failed' | 'resting' | 'cap'
+  const retryAt = e?.retryAt ?? Date.now() + 60000;
+  if (kind === 'failed') app.namesAttempts = (app.namesAttempts ?? 0) + Math.max(1, e?.asked ?? 1);
+  const more = !saved && app.namesAttempts < NAMES_ATTEMPTS;
+  app.namesTrouble = { error: e?.message ?? String(e), kind, retryAt: more ? retryAt : null, saved };
+  showPeakStatus();
+  if (saved) return;                       // the saved names stay up; no hurry
+  const tell = (msg, ttl) => { ui.toast(msg, { error: true, ttl }); app.namesTold = true; };
+  if (kind === 'cap') {
+    if (!app.namesTold) tell(`Today’s questions to the name servers are used up — new places get names from ${clock(retryAt)}. Places you have seen before keep theirs.`, 7000);
+  } else if (!more) {
+    tell('Names are still unavailable — the name servers are busy. Tap ⟳ later; places you have seen before keep their names.', 7000);
+    return;
+  } else if (!app.namesTold) {
+    tell(`Names didn’t load — the name servers are busy. Asking again at ${clock(retryAt)}; the contour works meanwhile.`, 6000);
+  }
+  clearTimeout(app.namesRetryTimer);
+  app.namesRetryTimer = setTimeout(() => {
+    if (app.running && app.pos && !namesCover(app.pos.lat, app.pos.lon)) loadNames(app.pos.lat, app.pos.lon);
+  }, Math.max(1000, retryAt - Date.now() + 500));
 }
 
 /** One line in Settings on where the names came from (or why they did not). */
 function showPeakStatus() {
   const i = app.peakInfo;
+  const T = app.namesTrouble;
   let text = '';
   if (i?.source) {
     const when = new Date(i.at);
@@ -660,31 +732,35 @@ function showPeakStatus() {
       : when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
     text = `${i.named.toLocaleString('en-US').replace(/,/g, ' ')} named summits within ${Math.round((app.peakArea?.radius ?? 0) / 1000)} km, ` +
       `from OpenStreetMap via ${i.source}${i.saved ? `, saved ${stamp}` : ` at ${stamp}`}.`;
-    if (i.error) text += ' A fresh copy could not be had just now.';
-  } else if (i?.error) {
-    text = `The peak service did not answer (${i.error}).${i.retrying ? ' Trying again by itself.' : ' Tap ⟳ to try again.'}`;
+    if (T?.saved) text += ' A fresh copy could not be had just now.';
   }
   const pl = app.placeInfo;
-  if (placesWanted() && pl) {
-    if (pl.source) text += ` ${pl.count.toLocaleString('en-US').replace(/,/g, ' ')} names of towns, islands and fjords around.`;
-    else if (pl.error) text += ' Town and island names did not load; they are asked for again by themselves.';
+  if (placesWanted() && pl?.count != null && i?.source) {
+    text += pl.count === 0 ? ' No towns, islands or fjords named around.'
+      : ` ${pl.count.toLocaleString('en-US').replace(/,/g, ' ')} ${pl.count === 1 ? 'name' : 'names'} of towns, islands and fjords around.`;
   }
+  if (T && !T.saved) {
+    text += T.kind === 'cap' ? ` Today’s questions to the name servers are used up.`
+      : T.kind === 'resting' ? ' The name servers asked for a pause.'
+      : ` The name servers did not answer (${T.error}).`;
+    text += T.retryAt ? ` Asking again at ${clock(T.retryAt)}.` : ' Tap ⟳ to try again later.';
+  }
+  const st = overpass.state();
+  text += ` ${st.count} of ${st.cap} questions to the name servers today (one per new area; answers are kept for two months).`;
   ui.setPeakStatus(text.trim());
 }
 
 // ---- town and water names --------------------------------------------------------
 //
-// Same pattern as the summits, in a request of their own that waits for the
-// summits' to finish (Overpass allows few at a time, and the summits come
-// first). Fetched once for both switches, so turning one on is instant.
+// Asked for with the summits, in the same question (names.js); fetched once
+// for both switches, so turning one on is instant.
 
-const placeCache = new PeakCache({ kind: 'places' });
 const placesWanted = () => settings.showTowns !== false || settings.showIslands !== false;
 
 /**
- * Does a place answer (or a load under way) for this circle cover the view
- * from (lat, lon)? The small kinds — villages, islets — were asked for only
- * PLACE_MARGIN_M past where they are shown, so that is as far as the
+ * Does a place answer (or a question under way) for this circle cover the
+ * view from (lat, lon)? The small kinds — villages, islets — were asked for
+ * only PLACE_MARGIN_M past where they are shown, so that is as far as the
  * centre may have moved.
  */
 function placeCircleCovers(c, lat, lon) {
@@ -695,62 +771,6 @@ function placeCircleCovers(c, lat, lon) {
 
 function placesCover(lat, lon) {
   return !!app.rawPlaces && placeCircleCovers(app.placeArea, lat, lon);
-}
-
-function loadPlaces(lat, lon) {
-  if (!placesWanted()) return Promise.resolve();
-  const pending = app.placeLoading;
-  if (pending && placeCircleCovers(pending, lat, lon)) return pending.promise;
-  clearTimeout(app.placeRetryTimer);
-  app.placeAbort?.abort(new DOMException('superseded', 'AbortError'));
-  const ac = new AbortController();
-  app.placeAbort = ac;
-  const want = { lat, lon, radius: peakRadius() };
-  const job = { ...want, promise: null };
-  app.placeLoading = job;
-  job.promise = fetchPlaceCircle(want, ac.signal)
-    .finally(() => { if (app.placeLoading === job) app.placeLoading = null; });
-  return job.promise;
-}
-
-const placeAnswerWanted = (ans) => app.running && app.pos && placeCircleCovers(ans, app.pos.lat, app.pos.lon);
-
-async function fetchPlaceCircle(want, signal) {
-  let saved = null;
-  try { saved = await placeCache.find({ ...want, maxShift: PLACE_MARGIN_M - 250 }); } catch { saved = null; }
-  if (signal.aborted) return;
-  if (saved && placeAnswerWanted(saved)) {
-    usePlaceAnswer(saved, { saved: true });
-    await reAnnotatePlaces();
-    if (saved.fresh) return;
-  }
-  // The summits' own request first.
-  await app.peakLoading?.promise?.catch(() => {});
-  if (signal.aborted) return;
-  let ans;
-  try {
-    ans = await fetchPlaces(want.lat, want.lon, want.radius, signal, { timeoutMs: 25000 });
-  } catch (e) {
-    if (e?.name === 'AbortError' || signal.aborted) return;
-    console.warn('[SkylineAR] place names:', e?.message ?? e);
-    app.placeInfo = { ...(app.placeInfo ?? {}), error: e?.failures?.length ? e.failures.join('; ') : (e?.message ?? String(e)) };
-    showPeakStatus();
-    if (saved) return;
-    // One more try a minute on: place names are a help, not the point.
-    if (!app.placeRetried) {
-      app.placeRetried = true;
-      app.placeRetryTimer = setTimeout(() => {
-        if (!app.running || !app.pos || placesCover(app.pos.lat, app.pos.lon)) return;
-        loadPlaces(app.pos.lat, app.pos.lon).catch(() => {});
-      }, 60000);
-    }
-    return;
-  }
-  app.placeRetried = false;
-  placeCache.put(ans).catch(() => {});
-  if (signal.aborted || !placeAnswerWanted(ans)) return;
-  usePlaceAnswer(ans, { saved: false });
-  await reAnnotatePlaces();
 }
 
 function usePlaceAnswer(ans, { saved }) {
@@ -1107,15 +1127,10 @@ async function recomputeView({ lat, lon, eye, why } = {}) {
     // good, if the peak service is down) — and the new area is fetched.
     // Towns and water names likewise: re-tested from here at once, and
     // asked for again when the list in hand stops short of the new view.
-    if (placesWanted()) {
-      reAnnotatePlaces().catch(() => {});
-      if (!placesCover(target.lat, target.lon)) loadPlaces(target.lat, target.lon).catch(() => {});
-    }
+    if (placesWanted()) reAnnotatePlaces().catch(() => {});
+    if (!namesCover(target.lat, target.lon)) loadNames(target.lat, target.lon, { settle: true });
     if (peaksCover(target.lat, target.lon)) await reAnnotatePeaks(myEpoch);
-    else {
-      reAnnotatePeaks(myEpoch, { quiet: true }).catch(() => {});
-      loadPeaks(target.lat, target.lon).catch(() => {});
-    }
+    else reAnnotatePeaks(myEpoch, { quiet: true }).catch(() => {});
   } catch (e) {
     if (e?.name !== 'AbortError' && myEpoch === app.epoch) {
       ui.toast(`Could not recompute from there: ${e.message ?? e}`, { error: true });
@@ -2733,7 +2748,8 @@ ui.onSettingsOpened = async () => {
   try {
     const c = await caches.open(TILE_CACHE_NAME);
     const tiles = (await c.keys()).length;
-    const areas = await peakCache.count().catch(() => 0);
+    const counts = await Promise.all([namesCache, namesPCache, peakCache].map(c => c.count().catch(() => 0)));
+    const areas = counts.reduce((a, b) => a + b, 0);
     ui.setCacheInfo(`${tiles} tiles, ${savedAreas(areas)}`);
   } catch { ui.setCacheInfo('unavailable'); }
 };
@@ -2741,7 +2757,7 @@ ui.onSettingsOpened = async () => {
 ui.onClearCache = async () => {
   try {
     await caches.delete(TILE_CACHE_NAME);
-    await peakCache.clear();
+    await peakCache.clear();      // one store holds every kind of name answer
     ui.setCacheInfo(`0 tiles, ${savedAreas(0)}`);
     ui.toast('Saved terrain and peak names cleared.', { ttl: 2500 });
   } catch {

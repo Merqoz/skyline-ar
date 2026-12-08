@@ -43,8 +43,10 @@ skyline-ar/
 │   ├── geo.js              geodesy: bearings, mercator, formatting
 │   ├── elevation.js        DEM tile store (fetch, decode, LRU, sampling)
 │   ├── horizon.js          360° ray-marcher → skyline + ridge bands
-│   ├── peaks.js            named summits and small tops: Overpass fetch, saved answers, visibility
-│   ├── placenames.js       towns, islands, fjords, sounds: the question, reading it, visibility
+│   ├── overpass.js         the one door to the name servers: one question at a time, waits, daily cap
+│   ├── names.js            the one question for an area's names (summits and places), and its answer
+│   ├── peaks.js            named summits and small tops: reading them, saved answers, visibility
+│   ├── placenames.js       towns, islands, fjords, sounds: reading them, visibility
 │   ├── photoview.js        the photo-like 3D view: a WebGL2 shader over the horizon's own ray samples
 │   ├── sensors.js          device orientation → camera basis, GPS
 │   ├── camera.js           rear camera stream
@@ -273,10 +275,10 @@ A service worker caches every elevation tile you've ever loaded (up to
 - Second visit to the same area: terrain loads near-instantly.
 - On the trail with no signal: if you loaded the area before (e.g. on the
   drive in, or via virtual mode at home), the contour still works fully
-  offline. *Names* are kept too — summits, towns and islands: the last 16
+  offline. *Names* are kept too — summits, towns and islands: the last 32
   areas you opened are named straight away on the next visit, with or
   without a connection, and are refreshed in the background once they are
-  two weeks old.
+  two months old.
 - Settings → Offline → "Saved terrain and names" shows what's stored and
   can clear it.
 
@@ -659,15 +661,14 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
    profile** per ray, which is what the 3D view draws.
 3. **Peaks** — every *named* `natural=peak`, `natural=volcano` and
    `natural=hill` node within the view distance plus 10 km, from
-   OpenStreetMap via Overpass
-   (overpass-api.de, then overpass.private.coffee, 15 s each). There is no
-   cap on the answer: Overpass returns elements in id or tile order, not by
-   height or distance, so a capped answer is an arbitrary slice of the map —
-   and in Møre og Romsdal a 50 km circle holds well over a thousand named
-   tops. An answer that carries a server-side error is refused (Overpass
-   sends what it had when it ran out of time). Answers are kept in the
-   browser (Cache API, 16 areas), and a failed request is retried by
-   itself after 15 s, 45 s and 2 min.
+   OpenStreetMap via Overpass, in **one question per area** together with
+   the places below (see [Asking the name servers](#asking-the-name-servers)).
+   There is no cap on the answer: Overpass returns elements in id or tile
+   order, not by height or distance, so a capped answer is an arbitrary
+   slice of the map — and in Møre og Romsdal a 50 km circle holds well over
+   a thousand named tops. An answer that carries a server-side error is
+   refused (Overpass sends what it had when it ran out of time). Answers are
+   kept in the browser (Cache API, 32 areas, fresh for two months).
    **Every** summit is then tested, not just the highest — from a valley
    floor the tops in view are the near walls' own, often lower than the
    distant giants they hide. Three steps, cheapest first: at the computed
@@ -675,18 +676,21 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
    skyline on both neighbouring rays it is hidden; anything else (a top in
    front of the skyline) gets a line-of-sight march through the DEM, nearest
    first, so summits behind a nearer ridge aren't labelled onto it.
-   **Places** come in a second request once the summits' is done: towns
-   and villages, islands and islets, fjords, bays, sounds and headlands,
-   each kind only as far out as it is shown (a hamlet is not named 40 km
-   off) plus the 10 km margin. Areas — an island's coastline, a fjord's
-   polygon — come as the middle of their outline; a fjord whose middle
+   **Places** come in the same answer: towns and villages, islands and
+   islets, fjords, bays, sounds and headlands, each kind only as far out as
+   it is shown (a hamlet is not named 40 km off) plus the 10 km margin.
+   Areas — an island's coastline, a fjord's polygon, asked for to 40 km at
+   most, as they are the costly part — come as the middle of their
+   outline; a fjord whose middle
    lands on a mountainside is left out rather than lettered there. Each is
    anchored on its ground (sea level for water) and counts as seen when a
    line of sight reaches a little above it — a town's roofs, an islet's
    rocks, a mast on the fjord. When you move, the list in hand is re-tested
-   from the new spot at once; a new list is fetched when the old circle no
-   longer covers the view, and that request runs on its own, so the
-   constant recomputes of walking or following GPS cannot cancel it.
+   from the new spot at once; a new list is asked for when the old circle
+   no longer covers the view — once you have stopped for a moment, so
+   jumping about the map asks once, for where you stop — and that question
+   runs on its own, so the constant recomputes of walking or following GPS
+   cannot cancel it.
 4. **Projection** — device orientation (W3C Euler angles → rotation matrix,
    iOS compass correction via `webkitCompassHeading`) yields a true camera
    basis; every terrain point is projected through a pinhole model, so
@@ -795,13 +799,49 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
    fast the fit worsens around the best place; second-best places elsewhere
    and improbable jumps are refused.
 
+### Asking the name servers
+
+The names come from the public Overpass servers, which volunteers run for
+everyone and which have been at capacity since 2026. Their operators meter
+each IP address and each *app* — an app's use is the sum of all its users'
+— ask for at least 30 seconds of quiet after a "busy" answer (HTTP 429),
+put a fair share at about 50 questions a day for a whole app, and ban apps
+that keep running into the limit. SkylineAR asks only through
+`js/overpass.js`, which keeps to that:
+
+- **One question per area**, for summits and places together (before 1.16
+  it was two, back to back, and the second was often turned away).
+- **One at a time**, and at least 8 s between two questions.
+- **After "busy" (429)**, that server is left alone until its own status
+  page says a slot is free — never less than 30 s, doubling with each
+  refusal in a row up to 15 min. A server that does not answer, or answers
+  with an error, rests 45 s, doubling likewise; one that refuses the app
+  outright (403/406) rests six hours. While one server rests, the other is
+  asked.
+- **No giving up early.** The question declares a 25 s run time (and half
+  the default memory, so a busy server admits it sooner); the app waits
+  45 s for the answer — the run time, plus the 15 s a server may hold a
+  question waiting for a free slot. Giving up sooner would leave the
+  question running on the server and the slot taken against the next one.
+- **The waits survive a reload**, and two tabs share them: reloading after
+  "Names didn't load" does not knock again at once.
+- **Six requests on its own** at most (about three to each server), at the
+  times the servers allow; after that only a move to a new area, or ⟳,
+  asks again.
+- **At most 50 questions a day** from one device. Saved answers come first
+  and cost nothing: 32 areas, fresh for two months.
+
+Settings → Names shows where the names came from, whether the servers asked
+for a pause and when the app will ask again, and how many of the day's 50
+questions it has used.
+
 ## Development
 
 No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~930 checks: maths, summit and place names, the photo-like view, tracking without GPS, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~1000 checks: maths, summit and place names, the polite name-server client, the photo-like view, tracking without GPS, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 ```
 
 ## Troubleshooting
@@ -817,14 +857,16 @@ npm test        # ~930 checks: maths, summit and place names, the photo-like vie
 | Stuck on the loading screen | Tap **Cancel**. Every request has a timeout, so it should never hang, but Cancel always gets you out. |
 | Screen dims while I'm using it | Wake lock isn't supported in that browser — add the app to your home screen, or raise the screen timeout. |
 | Mountains wider/narrower than the drawing | Pinch to calibrate FOV once. |
-| No peak names | Settings → Names says where names came from, or why they did not. If the peak service is busy the app retries by itself three times; after that, ⟳. Names from an earlier visit to the area show at once, even offline. |
+| No peak names | Settings → Names says where names came from, or why they did not. If the name servers are busy the app asks again by itself, at the times they allow (at least 30 s later, then longer), about three times each; after that, ⟳. Names from an earlier visit to the area show at once, even offline. |
+| "Names didn't load — the name servers are busy" | The public Overpass servers are at capacity, and on a mobile network many people share one address, so their limit can be reached by others' apps too. The contour works meanwhile; the app waits as the servers ask and tries again. See [Asking the name servers](#asking-the-name-servers). |
+| "Today's questions to the name servers are used up" | This device has asked 50 times today (each new area is one question). Places you have seen keep their names; new places get theirs after midnight UTC. |
 | Names are there but off the screen | In camera view on a laptop (no motion sensors) the view now opens level on the skyline; drag to look around. |
 | Side notes cover the view | The side notes button (bottom of the right-hand column) hides them; they also never cover a summit's name. |
 | Track without GPS: "No skyline in the picture" | Point the camera at the mountains, clear of cloud; the ridge needs to stand against the sky across at least a third of the picture. |
 | Track without GPS: "Two places fit about equally well" | The skyline in that direction looks alike from several places. Face another way (a gap between ridges, a distinctive peak) and fix again. |
 | Track without GPS: the speed jumps about | The speed comes from the fixes; it settles after a minute or two of them. Keep the camera on the skyline, and hold the phone steadily — a waving hand is motion too. |
 | Track without GPS: the green line sits under a summit | A cloud or a white sky behind the top: the detector needs a clear sky above the ridge. Fixes ignore a stretch like that, but too much of it and there is no fix. |
-| Names from where I was a moment ago | They are re-tested from the new spot at once; names for a new area follow when the peak service answers (Settings → Names says if it did not). |
+| Names from where I was a moment ago | They are re-tested from the new spot at once; names for a new area follow when the name servers answer — a few seconds after you stop moving (Settings → Names says if they did not). |
 | Works at home, blank in the mountains | No signal and the area wasn't cached yet — open the area once while online (virtual mode counts). |
 | Blocky far ridges | Expected: far terrain uses ~70 m/pixel data. |
 | Stair-stepping on a slope edge in the 3D view | The view is computed on a 0.3° grid of rays; the step is that grid. The contour line itself is smoothed. |

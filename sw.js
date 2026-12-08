@@ -17,7 +17,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v11';  // bumped with the photo-like 3D view
+const SHELL_CACHE = 'skylinear-shell-v12';  // bumped with the polite name-server client (1.16)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 

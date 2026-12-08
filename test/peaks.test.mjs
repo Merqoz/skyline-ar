@@ -1,34 +1,18 @@
-// SkylineAR peak tests — the Overpass question, falling back between
-// instances, keeping answers, and which summits are named from where.
+// SkylineAR peak tests — reading summits, keeping answers, and which
+// summits are named from where. (The question itself: names.test.mjs; the
+// servers and how politely they are asked: overpass.test.mjs.)
 // Run from the project root:  node test/peaks.test.mjs
 import assert from 'node:assert';
 
 const geo = await import('../js/geo.js');
 const { computeHorizon, apparentAngle } = await import('../js/horizon.js');
 const P = await import('../js/peaks.js');
-const { peakQuery, fetchPeaks, displayName, parseEle, PeakCache, annotatePeaks, behindSkyline, dedupeNearby } = P;
+const { displayName, parseEle, PeakCache, annotatePeaks, behindSkyline, dedupeNearby, toPeak } = P;
 
 let pass = 0;
 const ok = (cond, msg) => { assert(cond, msg); pass++; console.log('  ✓', msg); };
 const eq = (a, b, msg) => ok(JSON.stringify(a) === JSON.stringify(b), `${msg} (got ${JSON.stringify(a)})`);
 const near = (a, b, tol, msg) => ok(Math.abs(a - b) <= tol, `${msg} (got ${a}, want ${b}±${tol})`);
-
-console.log('peakQuery — what is asked for');
-{
-  const q = peakQuery(62.5671, 7.6866, 60000);
-  ok(q.includes('node["natural"="peak"][~"^name(:[A-Za-z_-]+)?$"~"."](around:60000,62.56710,7.68660)'),
-    'named summits only, by any name key, within the radius');
-  ok(q.includes('node["natural"="volcano"]'), 'volcanoes too');
-  ok(/out body qt;\s*$/.test(q), 'no cap on the answer: every named summit comes back');
-  ok(!/out body\s+\d/.test(q) && !/qt\s+\d/.test(q), 'no number after out');
-  ok(peakQuery(62, 7, 250000).includes('around:100000,'), 'radius capped at 100 km');
-
-  const u = peakQuery(62, 7, 50000, { includeUnnamed: true, unnamedCap: 3000 });
-  ok(u.includes('->.all;') && u.includes('node.all[~"^name'), 'with unnamed: all tops, then the named among them');
-  ok(u.includes('(.all; - .named;)->.unnamed;'), 'unnamed = all minus named');
-  ok(/\.named out body qt;/.test(u), 'the named come back complete');
-  ok(/\.unnamed out body qt 3000;/.test(u), 'only the unnamed are capped');
-}
 
 console.log('displayName and parseEle');
 {
@@ -44,95 +28,14 @@ console.log('displayName and parseEle');
   eq(parseEle('12000'), null, 'nothing on Earth is that high');
 }
 
-// A fake fetch: each endpoint gets a script of what it does.
-function fakeFetch(plan) {
-  const calls = [];
-  const impl = async (url, opts) => {
-    calls.push({ url, opts });
-    const host = new URL(url).host;
-    const step = plan[host];
-    if (typeof step === 'function') return step(opts);
-    throw new TypeError('Failed to fetch');
-  };
-  return { impl, calls };
-}
-const json = (obj, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => obj });
-const ELEMENTS = [
-  { type: 'node', id: 1, lat: 62.55, lon: 7.75, tags: { natural: 'peak', name: 'Romsdalshornet', ele: '1550', wikidata: 'Q1' } },
-  { type: 'node', id: 2, lat: 62.50, lon: 7.80, tags: { natural: 'peak', 'name:en': 'Troll Wall', ele: '1 700 m' } },
-  { type: 'node', id: 3, lat: 62.40, lon: 7.90 },                                   // no tags at all
-  { type: 'way', id: 9, tags: { name: 'not a node' } },
-];
-const EP = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
-
-console.log('fetchPeaks — falling back between instances');
+console.log('toPeak — one node as a summit');
 {
-  {
-    const f = fakeFetch({
-      'overpass-api.de': async () => json({ remark: 'busy' }, 504),
-      'overpass.private.coffee': async () => json({ elements: ELEMENTS }),
-    });
-    const r = await fetchPeaks(62.56, 7.69, 60000, null, { endpoints: EP, fetchImpl: f.impl });
-    eq(f.calls.map(c => new URL(c.url).host), ['overpass-api.de', 'overpass.private.coffee'], 'a 504 moves on to the next instance');
-    eq(r.source, 'overpass.private.coffee', 'the answer says which instance gave it');
-    eq(r.peaks.map(p => p.name), ['Romsdalshornet', 'Troll Wall', null], 'nodes only, names read (any language)');
-    eq(r.peaks[1].ele, 1700, 'heights parsed');
-    eq(r.peaks[0].tags.wikidata, 'Q1', 'card tags kept');
-    eq([r.radius, r.unnamed], [60000, false], 'the circle and kind asked for are recorded');
-    ok(f.calls[0].opts.method === 'POST' && f.calls[0].opts.body.startsWith('data='), 'POSTed as a form, as Overpass expects');
-    ok(decodeURIComponent(f.calls[0].opts.body.slice(5)).includes('out body qt;'), 'the uncapped question is sent');
-  }
-  {
-    // Overpass answers 200 with whatever it had when it ran out of time.
-    const f = fakeFetch({
-      'overpass-api.de': async () => json({ remark: 'runtime error: Query timed out in "query" at line 3 after 26 seconds.', elements: ELEMENTS.slice(0, 1) }),
-      'overpass.private.coffee': async () => json({ elements: ELEMENTS }),
-    });
-    const r = await fetchPeaks(62.56, 7.69, 60000, null, { endpoints: EP, fetchImpl: f.impl });
-    eq(r.peaks.length, 3, 'a partial answer with a runtime error is not used: the full one from the next instance is');
-  }
-  {
-    // The first instance never answers; the deadline moves on.
-    const f = fakeFetch({
-      'overpass-api.de': (opts) => new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason))),
-      'overpass.private.coffee': async () => json({ elements: ELEMENTS }),
-    });
-    const t0 = Date.now();
-    const r = await fetchPeaks(62.56, 7.69, 60000, null, { endpoints: EP, fetchImpl: f.impl, timeoutMs: 80 });
-    ok(r.peaks.length === 3 && Date.now() - t0 < 1500, 'a hanging instance is given up after its deadline');
-  }
-  {
-    // The deadline covers reading the answer, not just its headers.
-    const f = fakeFetch({
-      'overpass-api.de': async (opts) => ({ ok: true, status: 200,
-        json: () => new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason))) }),
-      'overpass.private.coffee': async () => json({ elements: ELEMENTS }),
-    });
-    const r = await fetchPeaks(62.56, 7.69, 60000, null, { endpoints: EP, fetchImpl: f.impl, timeoutMs: 80 });
-    eq(r.source, 'overpass.private.coffee', 'a body that never finishes also times out');
-  }
-  {
-    const f = fakeFetch({
-      'overpass-api.de': async () => json({}, 429),
-      'overpass.private.coffee': async () => { throw new TypeError('Failed to fetch'); },
-    });
-    let err = null;
-    try { await fetchPeaks(62.56, 7.69, 60000, null, { endpoints: EP, fetchImpl: f.impl }); } catch (e) { err = e; }
-    ok(err && err.failures.length === 2, 'all instances failing rejects, with each failure listed');
-    ok(/overpass-api\.de: busy \(HTTP 429\)/.test(err.message) && /private\.coffee: Failed to fetch/.test(err.message),
-      `the reasons are readable (${err.message})`);
-  }
-  {
-    const ac = new AbortController();
-    const f = fakeFetch({
-      'overpass-api.de': (opts) => new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason))),
-      'overpass.private.coffee': async () => json({ elements: ELEMENTS }),
-    });
-    setTimeout(() => ac.abort(), 20);
-    let err = null;
-    try { await fetchPeaks(62.56, 7.69, 60000, ac.signal, { endpoints: EP, fetchImpl: f.impl, timeoutMs: 5000 }); } catch (e) { err = e; }
-    ok(err?.name === 'AbortError' && f.calls.length === 1, 'cancelling stops at once, without trying the next instance');
-  }
+  const a = toPeak({ type: 'node', id: 1, lat: 62.55, lon: 7.75, tags: { natural: 'peak', name: 'Romsdalshornet', ele: '1550', wikidata: 'Q1' } });
+  eq([a.id, a.kind, a.name, a.ele, a.tags.wikidata], [1, 'peak', 'Romsdalshornet', 1550, 'Q1'], 'name, height and card tags read');
+  const b = toPeak({ type: 'node', id: 2, lat: 62.5, lon: 7.8, tags: { natural: 'peak', 'name:en': 'Troll Wall', ele: '1 700 m' } });
+  eq([b.name, b.ele], ['Troll Wall', 1700], 'any language-tagged name; spaced height');
+  eq(toPeak({ type: 'node', id: 3, lat: 62.51, lon: 7.71, tags: { natural: 'hill', name: 'Knaus' } }).kind, 'hill', 'a small top says so');
+  eq(toPeak({ type: 'node', id: 4, lat: 62.4, lon: 7.9 }).name, null, 'a node with no tags is a nameless summit');
 }
 
 // A stand-in for the browser's CacheStorage.
@@ -392,19 +295,6 @@ console.log('annotatePeaks — a wide-open view names more than 140 summits');
 
 console.log('small tops (natural=hill)');
 {
-  const q = peakQuery(62.5, 7.7, 50000);
-  ok(q.includes('node["natural"="hill"][~"^name'), 'named hills are asked for with the summits');
-  const u = peakQuery(62.5, 7.7, 50000, { includeUnnamed: true });
-  ok(u.includes('node["natural"="hill"][~"^name') && u.includes('.hills out body qt;'), 'with unnamed peaks: hills still named only');
-  ok(!/natural"~"\^\(peak\|volcano\|hill/.test(u), 'unnamed hills are never asked for');
-
-  const { impl } = fakeFetch({ 'a.test': async () => json({ elements: [
-    { type: 'node', id: 1, lat: 62.5, lon: 7.7, tags: { natural: 'peak', name: 'Top' } },
-    { type: 'node', id: 2, lat: 62.51, lon: 7.71, tags: { natural: 'hill', name: 'Knaus' } },
-  ] }) });
-  const ans = await fetchPeaks(62.5, 7.7, 30000, undefined, { endpoints: ['https://a.test/api/interpreter'], fetchImpl: impl });
-  eq(ans.peaks.map(p => p.kind), ['peak', 'hill'], 'each answer says which is a summit and which a small top');
-
   // Two tops seen alike from a plain: the hill can be switched off, and
   // yields to the summit for a label.
   const O = { lat: 61, lon: 9 };

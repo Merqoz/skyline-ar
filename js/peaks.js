@@ -1,18 +1,21 @@
 // ---------------------------------------------------------------------------
 // Named summits from OpenStreetMap (natural=peak / volcano, and the small
-// tops mapped as natural=hill) via the Overpass API. Peaks are annotated with distance, bearing and apparent
-// elevation angle from the observer, then tested for line-of-sight against
-// the DEM so hidden summits don't get labelled onto the ridge in front.
+// tops mapped as natural=hill). Peaks are annotated with distance, bearing
+// and apparent elevation angle from the observer, then tested for
+// line-of-sight against the DEM so hidden summits don't get labelled onto
+// the ridge in front.
 //
-// Every named summit in the area is asked for, with no cap: a capped answer
-// is an arbitrary slice of the map (Overpass returns elements in id or
-// quadtile order, not by height or distance), and in a mountain region such
-// as Møre og Romsdal a 50 km circle holds thousands of mapped tops. The last
-// answers are kept in the browser, so a place visited before is named at
-// once, and still named when the peak service is busy or the phone offline.
+// They are asked for in one question with the place names (names.js),
+// through the one polite door to the Overpass servers (overpass.js). Every
+// named summit in the area is asked for, with no cap: a capped answer is an
+// arbitrary slice of the map (Overpass returns elements in id or quadtile
+// order, not by height or distance), and in a mountain region such as Møre
+// og Romsdal a 50 km circle holds thousands of mapped tops. The answers are
+// kept in the browser (PeakCache), so a place visited before is named at
+// once, and still named when the name servers are busy or the phone offline.
 // ---------------------------------------------------------------------------
 
-import { OVERPASS_ENDPOINTS, OVERPASS_TIMEOUT_MS, PEAK_CACHE_NAME, PEAK_FRESH_MS } from './config.js';
+import { PEAK_CACHE_NAME, PEAK_FRESH_MS } from './config.js';
 import { bearing, haversine, wrap360 } from './geo.js';
 import { apparentAngle, horizonAngleAt, isPeakVisible } from './horizon.js';
 
@@ -21,110 +24,8 @@ export const MAX_PEAK_RADIUS = 100000;
 
 export const NAME_KEY = '^name(:[A-Za-z_-]+)?$';
 
-/**
- * The Overpass question. Named summits: all of them, and the named small
- * tops (natural=hill — a knoll above a village, a hump on a ridge) with
- * them. With unnamed ones too, the named still come first and complete, and
- * at most `unnamedCap` unnamed summits are added, so a cap can never cost a
- * name. Unnamed hills are never asked for: they would bury the view.
- */
-export function peakQuery(lat, lon, radiusM, { includeUnnamed = false, unnamedCap = 4000 } = {}) {
-  const r = Math.min(Math.round(radiusM), MAX_PEAK_RADIUS);
-  const at = `(around:${r},${lat.toFixed(5)},${lon.toFixed(5)})`;
-  const named = `[~"${NAME_KEY}"~"."]`;
-  if (!includeUnnamed) {
-    return `[out:json][timeout:25];
-(
-  node["natural"="peak"]${named}${at};
-  node["natural"="volcano"]${named}${at};
-  node["natural"="hill"]${named}${at};
-);
-out body qt;`;
-  }
-  return `[out:json][timeout:40];
-node["natural"~"^(peak|volcano)$"]${at}->.all;
-node.all${named}->.named;
-(.all; - .named;)->.unnamed;
-node["natural"="hill"]${named}${at}->.hills;
-.named out body qt;
-.hills out body qt;
-.unnamed out body qt ${unnamedCap};`;
-}
-
-const hostOf = (url) => { try { return new URL(url).host; } catch { return String(url); } };
-const abortError = (signal) => (signal?.reason?.name === 'AbortError' ? signal.reason : new DOMException('cancelled', 'AbortError'));
-
-/**
- * Ask Overpass a question. Tries each instance in turn, each with its own
- * deadline (covering the whole answer, not just the headers). An answer
- * that reports a server-side error is treated as a failure, because
- * Overpass sends whatever it had gathered when it ran out of time — a
- * partial list would quietly lose names. Resolves to { json, source }; the
- * error it throws when every instance failed carries `failures`.
- */
-export async function askOverpass(query, signal, {
-  endpoints = OVERPASS_ENDPOINTS,
-  timeoutMs = OVERPASS_TIMEOUT_MS,
-  fetchImpl = (u, o) => fetch(u, o),
-} = {}) {
-  const body = 'data=' + encodeURIComponent(query);
-  const failures = [];
-
-  for (const url of endpoints) {
-    if (signal?.aborted) throw abortError(signal);
-    const ac = new AbortController();
-    const onAbort = () => ac.abort(abortError(signal));
-    signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => ac.abort(new Error(`no answer in ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
-    try {
-      const res = await fetchImpl(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body,
-        signal: ac.signal,
-      });
-      if (!res.ok) throw new Error(res.status === 429 ? 'busy (HTTP 429)' : `HTTP ${res.status}`);
-      const json = await res.json();
-      if (typeof json?.remark === 'string' && /error|timed out|memory|too many|abort/i.test(json.remark)) {
-        throw new Error(json.remark.replace(/\s+/g, ' ').trim().slice(0, 140));
-      }
-      return { json, source: hostOf(url) };
-    } catch (e) {
-      if (signal?.aborted) throw abortError(signal);
-      failures.push(`${hostOf(url)}: ${e?.message ?? e}`);
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-    }
-  }
-  const err = new Error(failures.join('; ') || 'No peak service configured');
-  err.failures = failures;
-  throw err;
-}
-
-/**
- * Fetch the summits within `radiusM` of a point.
- * Resolves to { peaks, source, lat, lon, radius, unnamed, at }.
- */
-export async function fetchPeaks(lat, lon, radiusM, signal, {
-  includeUnnamed = false,
-  endpoints = OVERPASS_ENDPOINTS,
-  timeoutMs = OVERPASS_TIMEOUT_MS,
-  fetchImpl = (u, o) => fetch(u, o),
-} = {}) {
-  const radius = Math.min(Math.round(radiusM), MAX_PEAK_RADIUS);
-  const { json, source } = await askOverpass(peakQuery(lat, lon, radius, { includeUnnamed }), signal,
-    { endpoints, timeoutMs, fetchImpl });
-  const peaks = [];
-  for (const el of json?.elements ?? []) {
-    if (el?.type && el.type !== 'node') continue;
-    if (!Number.isFinite(el?.lat) || !Number.isFinite(el?.lon)) continue;
-    peaks.push(toPeak(el));
-  }
-  return { peaks, source, lat, lon, radius, unnamed: includeUnnamed, at: Date.now() };
-}
-
-function toPeak(el) {
+/** One OSM node as a summit (or small top). */
+export function toPeak(el) {
   const t = el.tags ?? {};
   return {
     id: el.id,
@@ -212,12 +113,20 @@ export function parseEle(v) {
  * Cache API (old browsers, tests) it keeps nothing and finds nothing.
  */
 export class PeakCache {
-  constructor({ name = PEAK_CACHE_NAME, storage = globalThis.caches, max = 16, freshMs = PEAK_FRESH_MS, kind = 'peaks' } = {}) {
+  /**
+   * kind    what the answers are: "peaks", "places" (each saved apart up to
+   *         1.15), "names" (summits only) or "namesp" (summits and places,
+   *         one answer, names.js)
+   * fields  the lists an answer of this kind must carry
+   */
+  constructor({ name = PEAK_CACHE_NAME, storage = globalThis.caches, max = 16, freshMs = PEAK_FRESH_MS, kind = 'peaks',
+    fields = kind === 'names' ? ['peaks'] : kind === 'namesp' ? ['peaks', 'places'] : [kind] } = {}) {
     this.name = name;
     this.storage = storage;
     this.max = max;
     this.freshMs = freshMs;
     this.kind = kind;
+    this.fields = fields;
   }
 
   static keyOf(e, kind = 'peaks') {
@@ -260,7 +169,7 @@ export class PeakCache {
       if (!res) continue;
       try {
         const data = await res.json();
-        if (!Array.isArray(data?.[this.kind])) continue;
+        if (!this.fields.every(f => Array.isArray(data?.[f]))) continue;
         return { ...data, ...meta, fresh: Date.now() - meta.at < this.freshMs };
       } catch { /* a damaged entry: try the next */ }
     }
@@ -277,7 +186,7 @@ export class PeakCache {
       if (meta.unnamed === !!answer.unnamed && meta.radius === Math.round(answer.radius) &&
           haversine(meta.lat, meta.lon, answer.lat, answer.lon) < 50) await cache.delete(req);
     }
-    const body = JSON.stringify({ source: answer.source, [this.kind]: answer[this.kind] });
+    const body = JSON.stringify({ source: answer.source, ...Object.fromEntries(this.fields.map(f => [f, answer[f]])) });
     await cache.put(key, new Response(body, { headers: { 'Content-Type': 'application/json' } }));
     const after = (await this._entries()).list.sort((a, b) => b.meta.at - a.meta.at);
     for (const { req } of after.slice(this.max)) await cache.delete(req);

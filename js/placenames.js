@@ -13,15 +13,15 @@
 // asked for again). That keeps the answer small on a coast like Møre og
 // Romsdal's, where a 60 km circle holds thousands of named skerries.
 //
-// Names come with the summits' request pattern: one answer per circle, kept
-// in the browser with the summits' (PeakCache, kind "places"), so a place
-// visited before is named at once and offline.
+// They are asked for in the same question as the summits (names.js: each
+// kind only as far out as PLACE_KINDS shows it, plus PLACE_MARGIN_M), and
+// the answer is kept in the browser with them, so a place visited before is
+// named at once and offline.
 // ---------------------------------------------------------------------------
 
-import { OVERPASS_ENDPOINTS, OVERPASS_TIMEOUT_MS } from './config.js';
 import { bearing, haversine } from './geo.js';
 import { apparentAngle, horizonAngleAt, isPeakVisible } from './horizon.js';
-import { MAX_PEAK_RADIUS, NAME_KEY, askOverpass, behindSkyline, displayName, pickTags } from './peaks.js';
+import { behindSkyline, displayName, pickTags } from './peaks.js';
 
 /** How far you can move before the names are asked for again (main.js keeps to it). */
 export const PLACE_MARGIN_M = 10000;
@@ -56,84 +56,36 @@ export function placeKindOf(t = {}) {
   return null;
 }
 
-/**
- * The Overpass question: every kind out to where it is shown, plus the
- * margin. Nodes come with their position; ways and relations (islands and
- * fjords are often mapped as areas) with the middle of their outline.
- */
-export function placeQuery(lat, lon, radiusM, { margin = PLACE_MARGIN_M } = {}) {
-  const R = Math.min(Math.round(radiusM), MAX_PEAK_RADIUS);
-  const at = (showM) => `(around:${Math.round(Math.min(R, showM + margin))},${lat.toFixed(5)},${lon.toFixed(5)})`;
-  const all = at(Infinity);
-  const named = `[~"${NAME_KEY}"~"."]`;
-  return `[out:json][timeout:40];
-(
-  node["place"="city"]${named}${all};
-  node["place"="town"]${named}${all};
-  node["place"="village"]${named}${at(PLACE_KINDS.village.showM)};
-  node["place"="hamlet"]${named}${at(PLACE_KINDS.hamlet.showM)};
-  node["place"="island"]${named}${all};
-  node["place"="islet"]${named}${at(PLACE_KINDS.islet.showM)};
-  node["natural"="bay"]${named}${all};
-  node["natural"="fjord"]${named}${all};
-  node["natural"="strait"]${named}${all};
-  node["natural"="cape"]${named}${at(PLACE_KINDS.cape.showM)};
-)->.n;
-(
-  way["place"="island"]${named}${all};
-  relation["place"="island"]${named}${all};
-  way["place"="islet"]${named}${at(PLACE_KINDS.islet.showM)};
-  way["natural"="bay"]${named}${all};
-  relation["natural"="bay"]${named}${all};
-  way["natural"="fjord"]${named}${all};
-  relation["natural"="fjord"]${named}${all};
-  way["natural"="strait"]${named}${all};
-  relation["natural"="strait"]${named}${all};
-)->.wr;
-.n out body qt;
-.wr out tags center qt;`;
+/** One OSM element as a place, or null if it is none of ours. */
+export function toPlace(el) {
+  const lat = el?.lat ?? el?.center?.lat, lon = el?.lon ?? el?.center?.lon;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const t = el.tags ?? {};
+  const kind = placeKindOf(t);
+  const name = displayName(t);
+  if (!kind || !name) return null;
+  const pop = parseInt(String(t.population ?? '').replace(/[\s ,.]/g, ''), 10);
+  return {
+    id: `${String(el.type ?? 'node')[0]}${el.id}`,
+    osmType: el.type ?? 'node',
+    osmId: el.id,
+    kind,
+    lat, lon,
+    name,
+    area: (el.type ?? 'node') !== 'node',
+    population: Number.isFinite(pop) && pop > 0 ? pop : null,
+    tags: pickTags(t),
+  };
 }
 
 /** Turn an Overpass answer into a flat list of places. */
 export function parsePlaces(json) {
   const out = [];
   for (const el of json?.elements ?? []) {
-    const lat = el?.lat ?? el?.center?.lat, lon = el?.lon ?? el?.center?.lon;
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-    const t = el.tags ?? {};
-    const kind = placeKindOf(t);
-    const name = displayName(t);
-    if (!kind || !name) continue;
-    const pop = parseInt(String(t.population ?? '').replace(/[\s ,.]/g, ''), 10);
-    out.push({
-      id: `${String(el.type ?? 'node')[0]}${el.id}`,
-      osmType: el.type ?? 'node',
-      osmId: el.id,
-      kind,
-      lat, lon,
-      name,
-      area: (el.type ?? 'node') !== 'node',
-      population: Number.isFinite(pop) && pop > 0 ? pop : null,
-      tags: pickTags(t),
-    });
+    const p = toPlace(el);
+    if (p) out.push(p);
   }
   return out;
-}
-
-/**
- * Fetch the places within `radiusM` of a point.
- * Resolves to { places, source, lat, lon, radius, unnamed: false, at }.
- */
-export async function fetchPlaces(lat, lon, radiusM, signal, {
-  margin = PLACE_MARGIN_M,
-  endpoints = OVERPASS_ENDPOINTS,
-  timeoutMs = OVERPASS_TIMEOUT_MS,
-  fetchImpl = (u, o) => fetch(u, o),
-} = {}) {
-  const radius = Math.min(Math.round(radiusM), MAX_PEAK_RADIUS);
-  const { json, source } = await askOverpass(placeQuery(lat, lon, radius, { margin }), signal,
-    { endpoints, timeoutMs, fetchImpl });
-  return { places: parsePlaces(json), source, lat, lon, radius, unnamed: false, at: Date.now() };
 }
 
 // ---- what can be seen ------------------------------------------------------------
