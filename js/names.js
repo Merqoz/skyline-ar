@@ -5,7 +5,9 @@
 // the water (placenames.js) used to be two questions per area. The Overpass
 // servers meter every question and turn away the second when it follows the
 // first too closely, so they are now one: the same parts, joined, asked
-// once through the polite client (overpass.js).
+// once through the polite client (overpass.js). With a summit pack
+// (peakpack.js) the named summits come from it, and the question asks only
+// for the rest.
 //
 // The question declares a short run time and a modest memory size: when a
 // server is busy it admits small declared questions sooner, and it stops a
@@ -31,20 +33,34 @@ export const NAMES_MAXSIZE = 256 * 1024 * 1024;     // half Overpass's default
 const PEAK_NATURAL = new Set(['peak', 'volcano', 'hill']);
 
 /**
- * The question for every name within `radiusM` of a point.
- *   unnamed  unnamed peaks too (at most `unnamedCap`), after all the named
+ * The question for the names within `radiusM` of a point.
+ *   summits  'named'   every named summit and small top (the default)
+ *            'all'     those, and unnamed peaks too (at most `unnamedCap`)
+ *            'unnamed' only the unnamed peaks (the named come from the summit pack)
+ *            'none'    no summits (they come from the summit pack)
+ *   unnamed  the older way to say 'all' (true) or 'named' (false)
  *   places   towns, islands and water names too (each kind only as far
  *            out as it is shown, plus the margin)
  */
-export function namesQuery(lat, lon, radiusM, { unnamed = false, places = true, margin = PLACE_MARGIN_M, unnamedCap = 4000 } = {}) {
+export function namesQuery(lat, lon, radiusM, { summits = 'named', unnamed, places = true, margin = PLACE_MARGIN_M, unnamedCap = 4000 } = {}) {
+  if (unnamed !== undefined) summits = unnamed ? 'all' : 'named';
+  const wantNamed = summits === 'named' || summits === 'all';
+  const wantUnnamed = summits === 'all' || summits === 'unnamed';
+  if (!wantNamed && !wantUnnamed && !places) throw new Error('namesQuery: nothing to ask for');
   const R = Math.min(Math.round(radiusM), MAX_PEAK_RADIUS);
   const ll = `${lat.toFixed(5)},${lon.toFixed(5)}`;
   const at = (reach = Infinity) => `(around:${Math.round(Math.min(R, reach))},${ll})`;
   const near = (showM) => at(showM + margin);
   const named = `[~"${NAME_KEY}"~"."]`;
-  const timeout = unnamed ? NAMES_TIMEOUT_UNNAMED_S : NAMES_TIMEOUT_S;
+  const timeout = wantUnnamed ? NAMES_TIMEOUT_UNNAMED_S : NAMES_TIMEOUT_S;
   const head = `[out:json][timeout:${timeout}][maxsize:${NAMES_MAXSIZE}];`;
 
+  const summitNodes = !wantNamed ? '' : wantUnnamed ? `
+  .named;
+  node["natural"="hill"]${named}${at()};` : `
+  node["natural"="peak"]${named}${at()};
+  node["natural"="volcano"]${named}${at()};
+  node["natural"="hill"]${named}${at()};`;
   const placeNodes = places ? `
   node["place"="city"]${named}${at()};
   node["place"="town"]${named}${at()};
@@ -70,26 +86,17 @@ export function namesQuery(lat, lon, radiusM, { unnamed = false, places = true, 
   relation["natural"="strait"]${named}${A};
 )->.wr;
 .wr out tags center qt;` : '';
-
-  if (!unnamed) {
-    return `${head}
-(
-  node["natural"="peak"]${named}${at()};
-  node["natural"="volcano"]${named}${at()};
-  node["natural"="hill"]${named}${at()};${placeNodes}
-)->.n;
-.n out body qt;${areas}`;
-  }
-  return `${head}
+  const sets = wantUnnamed ? `
 node["natural"~"^(peak|volcano)$"]${at()}->.all;
 node.all${named}->.named;
-(.all; - .named;)->.unnamed;
-(
-  .named;
-  node["natural"="hill"]${named}${at()};${placeNodes}
+(.all; - .named;)->.unnamed;` : '';
+  const nodes = summitNodes || placeNodes ? `
+(${summitNodes}${placeNodes}
 )->.n;
-.n out body qt;${areas}
-.unnamed out body qt ${unnamedCap};`;
+.n out body qt;` : '';
+  const tail = wantUnnamed ? `
+.unnamed out body qt ${unnamedCap};` : '';
+  return `${head}${sets}${nodes}${areas}${tail}`;
 }
 
 /** Split an answer into summits and places. */
@@ -109,15 +116,17 @@ export function parseNames(json) {
 
 /**
  * Ask for the names around a point. `want` is { lat, lon, radius, unnamed,
- * places }. Resolves to { peaks, places, withPlaces, source, lat, lon,
- * radius, unnamed, at }; throws what the client throws (a BusyError with
- * retryAt when it may not ask now).
+ * places, summits? } — `summits` as in namesQuery (by default 'all' or
+ * 'named', after `unnamed`). Resolves to { peaks, places, withPlaces,
+ * source, lat, lon, radius, unnamed, at }; throws what the client throws (a
+ * BusyError with retryAt when it may not ask now).
  */
 export async function fetchNames(client, want, { signal } = {}) {
   const radius = Math.min(Math.round(want.radius), MAX_PEAK_RADIUS);
-  const query = namesQuery(want.lat, want.lon, radius, { unnamed: !!want.unnamed, places: !!want.places });
+  const summits = want.summits ?? (want.unnamed ? 'all' : 'named');
+  const query = namesQuery(want.lat, want.lon, radius, { summits, places: !!want.places });
   const { json, source } = await client.ask(query, { signal });
   const { peaks, places } = parseNames(json);
   return { peaks, places, withPlaces: !!want.places, source, lat: want.lat, lon: want.lon, radius,
-    unnamed: !!want.unnamed, at: Date.now() };
+    unnamed: summits === 'all' || summits === 'unnamed', summits, at: Date.now() };
 }

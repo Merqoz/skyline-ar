@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkylineAR summit pack</title>
+<style>
+  body { font: 16px/1.55 system-ui, sans-serif; max-width: 38rem; margin: 3rem auto; padding: 0 1.25rem; color: #1d2a33; }
+  code { font-size: .92em; }
+  #facts { color: #4c5e6b; }
+</style>
+</head>
+<body>
+<h1>SkylineAR summit pack</h1>
+<p>Every named summit, small top and volcano in OpenStreetMap, in 1° tiles, for the
+SkylineAR app. Rebuilt once a month from the planet file.</p>
+<p id="facts">Reading <code>peaks/v1/index.json</code>…</p>
+<p>The app reads <code>peaks/v1/</code> at this address: put it in <code>PEAK_PACK_URL</code> in the app's <code>js/config.js</code>.</p>
+<p>Data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.
+This pack is a database derived from OpenStreetMap and is available under the
+<a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database License 1.0</a>.</p>
+<script>
+  fetch('peaks/v1/index.json').then(r => r.json()).then(ix => {
+    const n = (x) => x.toLocaleString('en-US').replace(/,/g, ' ');
+    document.getElementById('facts').textContent =
+      `${n(ix.count)} summits in ${n(ix.tiles)} tiles (${(ix.bytes / 1e6).toFixed(1)} MB), ` +
+      `built ${ix.built.slice(0, 10)} from ${ix.source}.`;
+  }).catch(() => { document.getElementById('facts').textContent = 'No pack has been built here yet.'; });
+</script>
+</body>
+</html>

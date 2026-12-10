@@ -56,6 +56,26 @@ console.log('namesQuery — without places, and with unnamed summits');
   ok(u.includes('node["place"="town"]'), 'places in the same question');
 }
 
+console.log('namesQuery — with a summit pack: only what it lacks');
+{
+  const q = namesQuery(62.6, 7.2, 60000, { summits: 'none' });
+  ok(!q.includes('"natural"="peak"') && !q.includes('"natural"="hill"') && !q.includes('.unnamed'), 'places only: no summits asked for');
+  ok(q.includes('node["place"="town"]') && q.includes('->.wr;'), 'towns and outlines as before');
+  eq(declaredTimeoutMs(q), NAMES_TIMEOUT_S * 1000, 'the short run time');
+
+  const u = namesQuery(62.6, 7.2, 60000, { summits: 'unnamed' });
+  ok(u.includes('(.all; - .named;)->.unnamed;') && /\.unnamed out body qt 4000;\s*$/.test(u), 'unnamed tops only, capped');
+  ok(!u.includes('  .named;') && !u.includes('node["natural"="hill"]'), 'not the named ones (the pack has them)');
+  ok(u.includes('node["place"="town"]'), 'places with them');
+  const uo = namesQuery(62.6, 7.2, 60000, { summits: 'unnamed', places: false });
+  ok(!uo.includes('->.n;') && /\.unnamed out body qt 4000;\s*$/.test(uo), 'unnamed tops alone');
+  let threw = false;
+  try { namesQuery(62.6, 7.2, 60000, { summits: 'none', places: false }); } catch { threw = true; }
+  ok(threw, 'nothing to ask for: no question');
+  eq(namesQuery(62.6, 7.2, 60000, { summits: 'all' }), namesQuery(62.6, 7.2, 60000, { unnamed: true }), "'all' is the old unnamed: true");
+  eq(namesQuery(62.6, 7.2, 60000, { summits: 'named' }), namesQuery(62.6, 7.2, 60000), "'named' is the default");
+}
+
 console.log('parseNames — one answer, split into summits and places');
 {
   const { peaks, places } = parseNames({ elements: [
@@ -91,6 +111,11 @@ console.log('fetchNames — asked once, through the polite client');
   ok(Number.isFinite(ans.at), 'and when it came');
   const noPlaces = await fetchNames(fake, { lat: 62.6, lon: 7.2, radius: 60000, places: false });
   ok(!sent[1].includes('"place"') && noPlaces.withPlaces === false, 'with places off, the answer says it has none');
+
+  const placesOnly = await fetchNames(fake, { lat: 62.6, lon: 7.2, radius: 60000, places: true, summits: 'none' });
+  ok(!sent[2].includes('"natural"="peak"') && placesOnly.summits === 'none' && placesOnly.unnamed === false, 'a places-only question when the pack has the summits');
+  const unnamedOnly = await fetchNames(fake, { lat: 62.6, lon: 7.2, radius: 60000, places: false, summits: 'unnamed' });
+  ok(sent[3].includes('.unnamed out') && unnamedOnly.unnamed === true, 'an unnamed-tops question says it holds unnamed tops');
 
   const busy = { ask: async () => { throw new BusyError('waiting, as the name servers asked', 12345, { kind: 'resting' }); } };
   let e = null;

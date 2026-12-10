@@ -31,6 +31,16 @@ export const OVERPASS_ENDPOINTS = [
   'https://overpass.private.coffee/api/interpreter',
 ];
 
+// Your own summit pack (see summit-pack/README.md): every named summit in
+// OpenStreetMap as static files, rebuilt monthly by a GitHub workflow and
+// published with GitHub Pages. With an address here, summits come from the
+// pack and Overpass is asked only for town and island names (and unnamed
+// tops, if they are switched on); if the pack cannot be read, Overpass is
+// asked for everything, as without one. The address ends in peaks/v1/, e.g.
+//   'https://<your-name>.github.io/skyline-ar-summits/peaks/v1/'
+// Empty: no pack.
+export const PEAK_PACK_URL = '';
+
 // The last few name answers are kept in the browser (Cache API): a place
 // seen before is named at once and offline. Younger than this, an answer is
 // used as it is; older, it is shown while a fresh one is fetched. Names on

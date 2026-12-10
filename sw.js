@@ -6,9 +6,11 @@
 //    Second visit to the same valley loads instantly and works offline.
 //  * App shell (same-origin html/css/js) — network-first so code updates land
 //    immediately, with the cached copy as the offline fallback.
-//  * Everything else (Overpass POSTs etc.) — untouched, straight to network.
-//    (The page keeps its own saved peak and place answers in
-//    'skylinear-peaks-v2'; this worker never touches that cache.)
+//  * Everything else (Overpass POSTs, the summit pack's tiles etc.) —
+//    untouched, straight to network. (The page keeps its own saved peak and
+//    place answers in 'skylinear-peaks-v2'; this worker never touches that
+//    cache. A summit pack published on this same site is passed through too,
+//    so its tiles never pile up in the shell cache.)
 //  * Anything the page fetched with cache: 'no-store' — live aircraft and
 //    ships, even from a relay on this same site — is never cached: a stale
 //    copy would draw a plane where it was, not where it is.
@@ -17,7 +19,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v12';  // bumped with the polite name-server client (1.16)
+const SHELL_CACHE = 'skylinear-shell-v13';  // bumped with the summit pack (1.17)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 
@@ -44,7 +46,7 @@ self.addEventListener('fetch', (e) => {
   if (url.pathname.includes('/terrarium/') &&
       (url.hostname.includes('elevation-tiles-prod') || url.hostname.endsWith('amazonaws.com'))) {
     e.respondWith(tileCacheFirst(req));
-  } else if (url.origin === self.location.origin) {
+  } else if (url.origin === self.location.origin && !url.pathname.includes('/peaks/v')) {
     e.respondWith(shellNetworkFirst(req));
   }
 });

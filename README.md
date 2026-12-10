@@ -43,6 +43,7 @@ skyline-ar/
 │   ├── geo.js              geodesy: bearings, mercator, formatting
 │   ├── elevation.js        DEM tile store (fetch, decode, LRU, sampling)
 │   ├── horizon.js          360° ray-marcher → skyline + ridge bands
+│   ├── peakpack.js         your own summit pack: static 1° tiles of every named summit, read first
 │   ├── overpass.js         the one door to the name servers: one question at a time, waits, daily cap
 │   ├── names.js            the one question for an area's names (summits and places), and its answer
 │   ├── peaks.js            named summits and small tops: reading them, saved answers, visibility
@@ -72,6 +73,8 @@ skyline-ar/
 │                           map drawing, tunables
 ├── relay/
 │   └── worker.js           the optional traffic relay (one Cloudflare Worker)
+├── summit-pack/            the optional summit pack — its own repository: builder,
+│                           monthly GitHub workflow, its own README.md
 ├── vendor/
 │   └── maplibre/           MapLibre GL JS 6.21 (BSD-3), loaded with the big map
 └── test/
@@ -79,8 +82,11 @@ skyline-ar/
     ├── sun.test.mjs          solar geometry from first principles, 31 checks
     ├── poi.test.mjs          points of interest, 40 checks
     ├── engine.test.mjs       93 checks on the horizon engine
-    ├── peaks.test.mjs        summit names: the query, fallbacks, saved answers, small tops, a Romsdalen-like valley, 81 checks
-    ├── placenames.test.mjs   towns, islands and fjords: the question, the answer, a boat in a fjord, 45 checks
+    ├── peaks.test.mjs        summit names: reading them, saved answers, small tops, a Romsdalen-like valley, 58 checks
+    ├── overpass.test.mjs     the polite name-server client: spacing, waits, status page, daily cap, 70 checks
+    ├── names.test.mjs        the one question per area, with and without a summit pack, 48 checks
+    ├── peakpack.test.mjs     the summit pack: index, tiles a circle needs, gzip, stale and missing packs, 44 checks
+    ├── placenames.test.mjs   towns, islands and fjords: the answer, a boat in a fjord, 34 checks
     ├── photoview.test.mjs    the photo-like view without a GPU: snow line, ray schedule, the per-pixel lookup, 23 checks
     ├── cards.test.mjs        every word and figure on the cards, places too, 154 checks
     ├── traffic.test.mjs      traffic feed, trails, motion and visibility, 107 checks
@@ -661,7 +667,8 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
    profile** per ray, which is what the 3D view draws.
 3. **Peaks** — every *named* `natural=peak`, `natural=volcano` and
    `natural=hill` node within the view distance plus 10 km, from
-   OpenStreetMap via Overpass, in **one question per area** together with
+   OpenStreetMap: from [your own summit pack](#your-own-summit-pack) if one
+   is set up, else via Overpass in **one question per area** together with
    the places below (see [Asking the name servers](#asking-the-name-servers)).
    There is no cap on the answer: Overpass returns elements in id or tile
    order, not by height or distance, so a capped answer is an arbitrary
@@ -835,13 +842,49 @@ Settings → Names shows where the names came from, whether the servers asked
 for a pause and when the app will ask again, and how many of the day's 50
 questions it has used.
 
+### Your own summit pack
+
+Politeness keeps the app out of trouble, but it cannot make a busy server
+answer. The lasting fix is not to need one for the summits: the summit pack
+is every named summit, small top and volcano in OpenStreetMap as static
+files, cut into 1° tiles, rebuilt once a month by a GitHub workflow and
+published with GitHub Pages. With its address in `PEAK_PACK_URL`
+(`js/config.js`):
+
+- **Summits come from the pack**: no rate limits, no busy hours, and an
+  area's tiles are usually 0.2–1 MB, gzip-compressed — less than the same
+  names from Overpass.
+- **Overpass is asked only for the rest**: town and island names, and
+  unnamed tops if they are switched on. If it is busy, the summits are on
+  screen anyway, and only the town and island names wait.
+- **If the pack cannot be read**, Overpass is asked for everything, as
+  without one, and Settings → Names says why.
+
+The pack holds summits only, roughly 20–40 MB for the world in
+10 000–20 000 files. Towns, villages and islands would take several times
+that, and outlines (islands and fjords mapped as areas) would need the whole
+planet's geometry, so those stay with Overpass. The folder `summit-pack/` is
+a ready repository: copy it, turn on Pages, run the workflow once. Its
+[README](summit-pack/README.md) has the steps, and the app's tests read a
+pack written by the same builder.
+
+Why not a second live service instead? Each candidate, as of December
+2026, has a catch. The Wikidata Query Service is moving to a new backend
+right now, with new addresses and query changes. The vector tiles the big
+map already uses (OpenFreeMap) hold only summits with a height, at most
+five per grid cell below the most detailed zoom, inside megabytes of other
+map data per area. Kartverket's place-name API covers only Norway and
+searches at most 5 km around a point. GeoNames needs a registered account
+and meters each app as a whole. A pack of your own avoids all of that.
+
 ## Development
 
 No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1000 checks: maths, summit and place names, the polite name-server client, the photo-like view, tracking without GPS, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~1050 checks: maths, summit and place names, the polite name-server client, the summit pack, the photo-like view, tracking without GPS, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm run test:pack   # the summit-pack builder (needs Python with pyosmium: pip install osmium)
 ```
 
 ## Troubleshooting
@@ -857,7 +900,9 @@ npm test        # ~1000 checks: maths, summit and place names, the polite name-s
 | Stuck on the loading screen | Tap **Cancel**. Every request has a timeout, so it should never hang, but Cancel always gets you out. |
 | Screen dims while I'm using it | Wake lock isn't supported in that browser — add the app to your home screen, or raise the screen timeout. |
 | Mountains wider/narrower than the drawing | Pinch to calibrate FOV once. |
-| No peak names | Settings → Names says where names came from, or why they did not. If the name servers are busy the app asks again by itself, at the times they allow (at least 30 s later, then longer), about three times each; after that, ⟳. Names from an earlier visit to the area show at once, even offline. |
+| No peak names | Settings → Names says where names came from, or why they did not. If the name servers are busy the app asks again by itself, at the times they allow (at least 30 s later, then longer), about three times each; after that, ⟳. Names from an earlier visit to the area show at once, even offline. A [summit pack](#your-own-summit-pack) takes the summits off the name servers altogether. |
+| "The summit pack at … could not be read" | The address in `PEAK_PACK_URL` has no pack yet (run the workflow in the pack's repository, and check Pages is on), or the site is down. Meanwhile the app asks the name servers for the summits too. |
+| "Town and island names didn't load" | The summits came from your pack; only the place names wait for the name servers, which are busy. They are asked again at the time shown. |
 | "Names didn't load — the name servers are busy" | The public Overpass servers are at capacity, and on a mobile network many people share one address, so their limit can be reached by others' apps too. The contour works meanwhile; the app waits as the servers ask and tries again. See [Asking the name servers](#asking-the-name-servers). |
 | "Today's questions to the name servers are used up" | This device has asked 50 times today (each new area is one question). Places you have seen keep their names; new places get theirs after midnight UTC. |
 | Names are there but off the screen | In camera view on a laptop (no motion sensors) the view now opens level on the skyline; drag to look around. |
