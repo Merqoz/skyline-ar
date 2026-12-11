@@ -3,29 +3,41 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SkylineAR summit pack</title>
+<title>SkylineAR summit and place packs</title>
 <style>
   body { font: 16px/1.55 system-ui, sans-serif; max-width: 38rem; margin: 3rem auto; padding: 0 1.25rem; color: #1d2a33; }
   code { font-size: .92em; }
-  #facts { color: #4c5e6b; }
+  .facts { color: #4c5e6b; }
 </style>
 </head>
 <body>
-<h1>SkylineAR summit pack</h1>
-<p>Every named summit, small top and volcano in OpenStreetMap, in 1° tiles, for the
-SkylineAR app. Rebuilt once a month from the planet file.</p>
-<p id="facts">Reading <code>peaks/v1/index.json</code>…</p>
-<p>The app reads <code>peaks/v1/</code> at this address: put it in <code>PEAK_PACK_URL</code> in the app's <code>js/config.js</code>.</p>
-<p>Data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.
-This pack is a database derived from OpenStreetMap and is available under the
-<a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database License 1.0</a>.</p>
+<h1>SkylineAR summit and place packs</h1>
+<p>The names the SkylineAR app shows, as static files in 1° tiles, rebuilt once a month.</p>
+
+<h2>Summits — <code>peaks/v1/</code></h2>
+<p>Every named summit, small top and volcano in OpenStreetMap.</p>
+<p class="facts" id="peaks">Reading <code>peaks/v1/index.json</code>…</p>
+
+<h2>Places — <code>places/v1/</code></h2>
+<p>Towns, villages, islands, fjords, bays, sounds and headlands from GeoNames.</p>
+<p class="facts" id="places">Reading <code>places/v1/index.json</code>…</p>
+
+<p>The app reads them at this address: put <code>…/peaks/v1/</code> in <code>PEAK_PACK_URL</code> in the
+app's <code>js/config.js</code>; it finds <code>places/v1/</code> beside it.</p>
+
+<p>Summits © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>: a database
+derived from OpenStreetMap, available under the
+<a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database License 1.0</a>.
+Places from <a href="https://www.geonames.org/">GeoNames</a>, under a
+<a href="https://creativecommons.org/licenses/by/4.0/">Creative Commons Attribution 4.0 License</a>.</p>
 <script>
-  fetch('peaks/v1/index.json').then(r => r.json()).then(ix => {
-    const n = (x) => x.toLocaleString('en-US').replace(/,/g, ' ');
-    document.getElementById('facts').textContent =
-      `${n(ix.count)} summits in ${n(ix.tiles)} tiles (${(ix.bytes / 1e6).toFixed(1)} MB), ` +
-      `built ${ix.built.slice(0, 10)} from ${ix.source}.`;
-  }).catch(() => { document.getElementById('facts').textContent = 'No pack has been built here yet.'; });
+  const n = (x) => Number(x).toLocaleString('en-US').replace(/,/g, ' ');
+  const show = (id, what) => fetch(`${id}/v1/index.json`).then(r => r.json()).then(ix => {
+    document.getElementById(id).textContent =
+      `${n(ix.count)} ${what} in ${n(ix.tiles)} tiles (${(ix.bytes / 1e6).toFixed(1)} MB), built ${ix.built.slice(0, 10)} from ${ix.source}.`;
+  }).catch(() => { document.getElementById(id).textContent = 'Not built here yet.'; });
+  show('peaks', 'summits');
+  show('places', 'places');
 </script>
 </body>
 </html>

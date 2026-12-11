@@ -59,6 +59,7 @@ export function placeSubject(p) {
     visible: p.visible !== false,
     population: p.population ?? null,
     osmType: p.osmType ?? null, osmId: p.osmId ?? null,
+    source: p.source ?? 'osm', geonamesId: p.geonamesId ?? null,
     tags: p.tags ?? {},
   };
 }
@@ -351,6 +352,12 @@ export function wikipediaUrl(tag) {
   if (!m) return null;
   const title = m[2].trim().replace(/ /g, '_');
   return `https://${m[1].toLowerCase()}.wikipedia.org/wiki/${encodeURIComponent(title)}`;
+}
+
+/** The GeoNames page of a place that came from GeoNames (the place pack), else null. */
+export function geonamesUrl(s) {
+  return s.kind === 'place' && s.source === 'geonames' && Number.isInteger(s.geonamesId)
+    ? `https://www.geonames.org/${s.geonamesId}` : null;
 }
 
 export function osmUrl(s) {

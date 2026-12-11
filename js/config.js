@@ -41,6 +41,12 @@ export const OVERPASS_ENDPOINTS = [
 // Empty: no pack.
 export const PEAK_PACK_URL = '';
 
+// Your own place pack, built by the same workflow from GeoNames: towns,
+// villages, islands, fjords, bays, sounds and headlands. With it, Overpass
+// is not asked for places at all. Empty: beside the summit pack (the same
+// address with places/v1/ for peaks/v1/), if one is set.
+export const PLACE_PACK_URL = '';
+
 // The last few name answers are kept in the browser (Cache API): a place
 // seen before is named at once and offline. Younger than this, an answer is
 // used as it is; older, it is shown while a fresh one is fetched. Names on
