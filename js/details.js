@@ -220,6 +220,23 @@ export function peekLine(s) {
   return `${away}, on the skyline`;
 }
 
+/**
+ * The peek's short line, small enough to sit beside the crosshair: what
+ * kind of thing it is (your points, places), else its height (a ship: its
+ * speed), then how far. "1 430 m · 21.3 km", "≈604 m · 2.9 km", "Camp ·
+ * 2.0 km". The sea horizon has no height worth saying: just the distance.
+ * `ele`/`approx`/`unit` as the card's main figure (a ship's is a string).
+ */
+export function peekFigures(s, { ele = s.ele, approx = false, unit = 'm' } = {}) {
+  const parts = [];
+  if (s.kind === 'poi') parts.push(kindOf(s.poiKind).label);
+  else if (s.kind === 'place') parts.push(s.what);
+  else if (typeof ele === 'string') parts.push(`${ele} ${unit}`);
+  else if (Number.isFinite(ele) && !s.sea) parts.push(`${approx ? '≈' : ''}${fmtHeight(ele)}`);
+  parts.push(s.dist < 60 ? 'right here' : fmtKm(s.dist));
+  return parts.join(' · ');
+}
+
 /** "1 420 m above you" — measured from your eye, so it holds when flying. */
 export function relativeHeight(ele, eyeElev) {
   if (ele == null || eyeElev == null) return '';

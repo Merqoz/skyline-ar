@@ -125,7 +125,7 @@ export async function fetchNames(client, want, { signal } = {}) {
   const radius = Math.min(Math.round(want.radius), MAX_PEAK_RADIUS);
   const summits = want.summits ?? (want.unnamed ? 'all' : 'named');
   const query = namesQuery(want.lat, want.lon, radius, { summits, places: !!want.places });
-  const { json, source } = await client.ask(query, { signal });
+  const { json, source } = await client.ask(query, { signal, area: { lat: want.lat, lon: want.lon, radius } });
   const { peaks, places } = parseNames(json);
   return { peaks, places, withPlaces: !!want.places, source, lat: want.lat, lon: want.lon, radius,
     unnamed: summits === 'all' || summits === 'unnamed', summits, at: Date.now() };

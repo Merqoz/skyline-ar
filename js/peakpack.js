@@ -17,7 +17,7 @@
 import { PEAK_PACK_URL } from './config.js';
 import { haversine } from './geo.js';
 import { MAX_PEAK_RADIUS, toPeak } from './peaks.js';
-import { PackError, StaticPack, builtDate, cellsForCircle, checkGrid, gridBits, hasCell, tileText } from './packs.js';
+import { PackError, StaticPack, builtDate, cellsForCircle, checkGrid, gridBits, hasCell, tileText, packAddress } from './packs.js';
 
 export { PackError, cellsForCircle, hasCell, tileText };
 export const PACK_FORMAT = 'skylinear-summits';
@@ -43,10 +43,14 @@ export function tilePeaks(json, { lat, lon, radius }) {
   return out;
 }
 
+/** The summit pack's address: as set in PEAK_PACK_URL, or beside the app. */
+export const summitPackAddress = (url = PEAK_PACK_URL, here) => packAddress(url, 'peaks/v1/', here);
+
 export class SummitPack extends StaticPack {
-  /** base: the pack's address, ending in peaks/v1/ (PEAK_PACK_URL); empty = no pack. */
-  constructor({ base = PEAK_PACK_URL, fetchImpl, now } = {}) {
-    super({ base, what: 'summit pack', fetchImpl, now });
+  /** base: the pack's address, ending in peaks/v1/; by default as config.js says (PEAK_PACK_URL). */
+  constructor({ base, beside = false, fetchImpl, now } = {}) {
+    const at = base === undefined ? summitPackAddress() : { base, beside };
+    super({ base: at.base, beside: at.beside, what: 'summit pack', fetchImpl, now });
   }
 
   readIndexJson(json) { return readIndex(json); }

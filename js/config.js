@@ -21,30 +21,52 @@ export const TILE_TIMEOUT_MS = 15000;
 export const PROBE_TIMEOUT_MS = 6000;
 export const TILE_CONCURRENCY = 10;   // parallel tile downloads
 
-// Names (summits, towns, islands): OpenStreetMap via Overpass, tried in this
-// order, through overpass.js — which keeps to the operators' rules (one
-// question at a time, waits after "busy", a daily cap). Both are public
-// full-planet instances that answer browsers (CORS). The second was
-// previously known as overpass.kumi.systems; the old name is not used.
+// Names (summits, towns, islands) that your own packs cannot give:
+// OpenStreetMap via public Overpass servers whose published rules welcome
+// apps, asked in this order through overpass.js (one question at a time,
+// waits after "busy", a daily cap):
+//
+//   · ovp.dresel.systems — free, no key, up to 4 questions at a time per
+//     address; asks apps to identify themselves, which a browser does by
+//     sending the page's address. One database per continent, rebuilt
+//     nightly: its European one is asked only for circles inside Europe.
+//   · overpass.private.coffee — free for any project, with no rate limit
+//     (once called overpass.kumi.systems).
+//
+// overpass-api.de, the main instance, is not asked. Its usage policy keeps
+// it for the OpenStreetMap community's one-off queries and checking scripts
+// and discourages apps; since August 2026 it has banned many quick-deploy
+// platforms for AI-generated apps (netlify.app, lovable.app, …); and it
+// often answers "at capacity". Its operators advise working from a
+// downloaded extract instead, which is what your summit and place packs are. A server is a plain address, or
+// { url, region } for one that holds a single continent (see REGIONS in
+// overpass.js).
 export const OVERPASS_ENDPOINTS = [
-  'https://overpass-api.de/api/interpreter',
+  { url: 'https://ovp.dresel.systems/api/interpreter', region: 'europe' },
   'https://overpass.private.coffee/api/interpreter',
 ];
 
 // Your own summit pack (see summit-pack/README.md): every named summit in
-// OpenStreetMap as static files, rebuilt monthly by a GitHub workflow and
-// published with GitHub Pages. With an address here, summits come from the
-// pack and Overpass is asked only for town and island names (and unnamed
-// tops, if they are switched on); if the pack cannot be read, Overpass is
-// asked for everything, as without one. The address ends in peaks/v1/, e.g.
+// OpenStreetMap as static files, rebuilt monthly by a GitHub workflow from
+// a downloaded extract — the way Overpass's operators ask apps to work. With
+// a pack, summits come from it and the servers are asked only for what it
+// cannot give (unnamed tops, if they are switched on); if it cannot be read,
+// the servers are asked for everything, as without one.
+//
+//   ''     (the default) look beside the app: <the app's address>peaks/v1/,
+//          which is where the one-repository GitHub setup publishes it
+//          (README → "Publish the app and its names together"). A site with
+//          no pack there just answers "not found", and nothing is said.
 //   'https://<your-name>.github.io/skyline-ar-summits/peaks/v1/'
-// Empty: no pack.
+//          a pack published somewhere else (the summit-pack/ folder as a
+//          repository of its own), for an app hosted elsewhere.
+//   'off'  no pack.
 export const PEAK_PACK_URL = '';
 
 // Your own place pack, built by the same workflow from GeoNames: towns,
-// villages, islands, fjords, bays, sounds and headlands. With it, Overpass
-// is not asked for places at all. Empty: beside the summit pack (the same
-// address with places/v1/ for peaks/v1/), if one is set.
+// villages, islands, fjords, bays, sounds and headlands. With it, the
+// servers are not asked for places at all. '' (the default): beside the
+// summit pack (the same address with places/v1/ for peaks/v1/); 'off': none.
 export const PLACE_PACK_URL = '';
 
 // The last few name answers are kept in the browser (Cache API): a place

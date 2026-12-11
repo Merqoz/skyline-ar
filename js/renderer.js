@@ -355,6 +355,7 @@ export class Renderer {
     this.traffic = [];            // placed aircraft and ships (traffic.js)
     this.selectedTrafficId = null;
     this.placing = false;     // crosshair is armed to drop a new point
+    this.aimTone = null;      // what the crosshair is locked on to: 'peak' | 'poi' | 'ridge' | 'water' | 'place' | 'aircraft' | 'vessel'
     this.focus = null;        // { az, angle, kind }: the subject of an open card
     // How much of the bottom of the screen the map and sun bar cover, so
     // labels are never written underneath them.
@@ -1578,13 +1579,24 @@ export class Renderer {
     }
 
     // A ring broken at the four points of the compass, like a sighting
-    // reticle; it takes the colour of whatever it has locked on to.
-    const onPeak = this.selectedId !== null && this.selectedId !== undefined;
-    const onPoi = !!this.selectedPoiId;
-    const col = onPoi ? POI + '1)' : onPeak ? ALPEN + '1)' : SNOW + '0.9)';
-    const r = onPeak || onPoi ? 10.5 : 8.5;
+    // reticle; it takes the colour of whatever it has locked on to: a summit
+    // alpenglow, your own point lichen, the skyline and the sea horizon
+    // glacier blue, a town lamplight. (The tag beside it says what it is.)
+    const tone = this.aimTone ?? (this.selectedPoiId ? 'poi' : this.selectedId != null ? 'peak' : null);
+    const toneCol = { peak: ALPEN, poi: POI, ridge: GLACIER, water: GLACIER, place: LAMP, vessel: GLACIER, aircraft: SNOW }[tone];
+    const locked = !!toneCol;
+    const col = locked ? toneCol + '1)' : SNOW + '0.9)';
+    const r = locked ? 10.5 : 8.5;
     const gap = 0.36;
-    for (const [c, lw] of [[INK + '0.4)', 3.2], [col, onPeak || onPoi ? 1.8 : 1.3]]) {
+    if (tone === 'ridge' || tone === 'water') {
+      // On bare skyline the ring is the only sign of the lock, so it is filled
+      // faintly too: blue reads as blue even against a pale sky.
+      ctx.fillStyle = GLACIER + '0.24)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const [c, lw] of [[INK + '0.4)', 3.2], [col, locked ? 1.9 : 1.3]]) {
       ctx.strokeStyle = c;
       ctx.lineWidth = lw;
       for (let k = 0; k < 4; k++) {

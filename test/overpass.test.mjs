@@ -5,7 +5,8 @@
 // Run from the project root:  node test/overpass.test.mjs
 import assert from 'node:assert';
 
-const { OverpassClient, BusyError, OVERPASS_POLICY, parseStatus, declaredTimeoutMs } = await import('../js/overpass.js');
+const { OverpassClient, BusyError, OVERPASS_POLICY, parseStatus, declaredTimeoutMs, regionCovers, circleBox } = await import('../js/overpass.js');
+const { OVERPASS_ENDPOINTS } = await import('../js/config.js');
 
 let pass = 0;
 const ok = (cond, msg) => { assert(cond, msg); pass++; console.log('  ✓', msg); };
@@ -301,6 +302,54 @@ console.log('reset');
   r.client.reset();
   const st = r.client.state();
   eq([st.count, st.resting, st.lastError], [0, {}, null], 'forgets the waits and the count');
+}
+
+console.log('regions — a continent-sized server is asked only for circles it holds');
+{
+  const at = (lat, lon, km) => ({ lat, lon, radius: km * 1000 });
+  const yes = [
+    ['Oslo, 100 km', at(59.91, 10.75, 100)], ['Bergen, 150 km', at(60.39, 5.32, 150)], ['Ålesund, 150 km', at(62.47, 6.15, 150)],
+    ['Lofoten, 150 km', at(68.2, 13.6, 150)], ['Tromsø, 150 km', at(69.65, 18.96, 150)], ['Nordkapp, 100 km', at(71.17, 25.78, 100)],
+    ['Copenhagen, 100 km (across two boxes)', at(55.68, 12.57, 100)], ['Vilnius, 100 km (three boxes)', at(54.69, 25.28, 100)],
+    ['Reykjavík, 150 km', at(64.15, -21.94, 150)], ['the Alps, 150 km', at(46.5, 9.8, 150)], ['Rome, 100 km', at(41.9, 12.5, 100)],
+    ['Madrid, 150 km', at(40.4, -3.7, 150)], ['Athens, 100 km', at(37.98, 23.73, 100)], ['Lviv, 100 km', at(49.84, 24.03, 100)],
+  ];
+  for (const [what, a] of yes) ok(regionCovers('europe', a), `Europe holds ${what}`);
+  const no = [
+    ['Kirkenes (Russia is next door)', at(69.73, 30.05, 100)], ['Kaliningrad', at(54.71, 20.51, 50)], ['Gdańsk, 100 km (reaches Kaliningrad)', at(54.35, 18.65, 100)],
+    ['Tunis', at(36.8, 10.18, 50)], ['Algiers', at(36.75, 3.06, 50)], ['Málaga, 100 km (reaches Morocco)', at(36.72, -4.42, 100)],
+    ['Svalbard', at(78.22, 15.65, 100)], ['Istanbul', at(41.01, 28.98, 50)], ['Moscow', at(55.75, 37.62, 100)], ['New York', at(40.71, -74.0, 50)],
+    ['a circle over the date line', at(65, 179.5, 100)],
+  ];
+  for (const [what, a] of no) ok(!regionCovers('europe', a), `but not ${what}`);
+  ok(regionCovers(null, at(40.71, -74.0, 50)) && regionCovers('europe', null), 'no region is the world; no circle, any server');
+  ok(!regionCovers('atlantis', at(59.91, 10.75, 10)), 'an unknown region holds nothing');
+  const [s, w, n, e] = circleBox(at(60, 10, 111.32));
+  within(n - s, 1.999, 2.001, 'the box is the circle’s height');
+  within(e - w, 4.0, 4.3, 'and its width at its wider edge');
+
+  const EU = { url: 'https://eu.test/api/interpreter', region: 'europe' };
+  const r = rig({ endpoints: [EU, A], plan: { 'eu.test': answer({ elements: [] }), 'a.test': answer({ elements: [] }) } });
+  eq((await r.client.ask(Q, { area: at(59.91, 10.75, 100) })).source, 'eu.test', 'in Europe the European server is asked first');
+  r.clock.t += 60 * S;
+  eq((await r.client.ask(Q, { area: at(40.71, -74.0, 50) })).source, 'a.test', 'elsewhere only the world-wide one');
+  eq(r.asks().map(c => c.host), ['eu.test', 'a.test'], 'and the European one is not even asked');
+  const r2 = rig({ endpoints: [EU], plan: { 'eu.test': answer({ elements: [] }) } });
+  const e2 = await caught(r2.client.ask(Q, { area: at(40.71, -74.0, 50) }));
+  ok(e2 instanceof BusyError && r2.calls.length === 0, `with no server for the place, nothing is asked (${e2?.message})`);
+  eq(r.asks()[0].opts.referrerPolicy, 'strict-origin-when-cross-origin', 'every question carries the page’s address as Referer');
+  const r3 = rig({ endpoints: [A], plan: { 'a.test ask': answer({}, 406) } });
+  const e3 = await caught(r3.client.ask(Q));
+  ok(/refuses this app \(HTTP 406\)/.test(e3?.message), `a refusal says so (${e3?.message})`);
+  const r4 = rig({ endpoints: [A], plan: { 'a.test ask': answer({}, 502) } });
+  ok(/at capacity \(HTTP 502\)/.test((await caught(r4.client.ask(Q)))?.message), 'and "at capacity" too');
+}
+
+console.log('the servers the app asks');
+{
+  const hosts = OVERPASS_ENDPOINTS.map(e => new URL(typeof e === 'string' ? e : e.url).host);
+  ok(!hosts.includes('overpass-api.de'), `not the main instance, whose rules exclude apps (${hosts.join(', ')})`);
+  ok(OVERPASS_ENDPOINTS.some(e => typeof e === 'string' || !e.region), 'at least one holds the whole world');
 }
 
 console.log(`\nOVERPASS CLIENT: ${pass} checks passed`);

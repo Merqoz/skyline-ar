@@ -75,8 +75,11 @@ skyline-ar/
 │                           map drawing, tunables
 ├── relay/
 │   └── worker.js           the optional traffic relay (one Cloudflare Worker)
-├── summit-pack/            the optional summit and place packs — their own repository:
-│                           builders, monthly GitHub workflow, its own README.md
+├── .github/workflows/
+│   └── publish.yml         publishes the app and its name packs with GitHub Pages
+├── summit-pack/            the summit and place packs: builders, build.sh (the build both
+│                           workflows run), a workflow for packs in a repository of their
+│                           own, its own README.md
 ├── vendor/
 │   └── maplibre/           MapLibre GL JS 6.21 (BSD-3), loaded with the big map
 └── test/
@@ -85,13 +88,13 @@ skyline-ar/
     ├── poi.test.mjs          points of interest, 40 checks
     ├── engine.test.mjs       93 checks on the horizon engine
     ├── peaks.test.mjs        summit names: reading them, saved answers, small tops, a Romsdalen-like valley, 58 checks
-    ├── overpass.test.mjs     the polite name-server client: spacing, waits, status page, daily cap, 70 checks
+    ├── overpass.test.mjs     the polite name-server client: spacing, waits, status page, daily cap, which server holds which region, 108 checks
     ├── names.test.mjs        the one question per area, with and without a summit pack, 48 checks
     ├── peakpack.test.mjs     the summit pack: index, tiles a circle needs, gzip, stale and missing packs, 44 checks
-    ├── placepack.test.mjs    the place pack: two layers, each kind's reach, GeoNames credit on cards, 38 checks
+    ├── placepack.test.mjs    the place pack: two layers, each kind's reach, GeoNames credit on cards, packs beside the app, 53 checks
     ├── placenames.test.mjs   towns, islands and fjords: the answer, a boat in a fjord, 34 checks
     ├── photoview.test.mjs    the photo-like view without a GPU: snow line, ray schedule, the per-pixel lookup, 23 checks
-    ├── cards.test.mjs        every word and figure on the cards, places too, 154 checks
+    ├── cards.test.mjs        every word and figure on the cards and the tag beside the crosshair, 163 checks
     ├── traffic.test.mjs      traffic feed, trails, motion and visibility, 107 checks
     ├── relay.test.mjs        the relay against fake upstreams, 45 checks
     ├── render.test.mjs       headless draw test, side notes too, 50 scenarios
@@ -107,17 +110,36 @@ skyline-ar/
 The camera, GPS and compass APIs only work on **HTTPS** (or `localhost`), so
 the app must be hosted — any static host works:
 
-**Option A — GitHub Pages (recommended, free, permanent)**
-1. Create a repository and upload this folder's contents (drag & drop works
-   on github.com — `index.html`, `manifest.webmanifest`, `sw.js` and the
-   `css/`, `fonts/`, `js/` and `vendor/` folders are the app; `relay/` and
-   `test/` are optional).
-2. Repo → Settings → Pages → Source: *Deploy from a branch* → `main` / root.
-3. Open `https://<you>.github.io/<repo>/` on your phone. Done.
+**Option A — GitHub Pages, with the names (recommended, free, permanent)**
+
+One repository holds the app and its own name packs, and a workflow
+publishes both: names then come from your own site, not from the busy
+public servers (see [Your own summit and place packs](#your-own-summit-and-place-packs)).
+
+1. Create a **public** repository and put this whole folder in it,
+   including the hidden `.github` folder (with git: `git push`; on
+   github.com, *Add file → Upload files* may skip hidden folders, so check
+   that `.github/workflows/publish.yml` is there).
+2. Repo → Settings → Pages → Build and deployment → Source: **GitHub
+   Actions**.
+3. Push to `main` (or Actions → *Publish SkylineAR* → *Run workflow*). The
+   first run builds the packs for **Norway** — a few minutes — and
+   publishes the app with them.
+4. For everywhere else, run the workflow once more with *packs* set to
+   **world** (about an hour). From then on it rebuilds them by itself on the
+   4th of each month, and every push publishes the app with the packs last
+   built.
+5. Open `https://<you>.github.io/<repo>/` on your phone. Settings → Names
+   says "via your summit pack".
+
+Nothing needs setting: the app looks for its packs beside itself.
 
 **Option B — Netlify Drop**
 Go to https://app.netlify.com/drop and drag the `skyline-ar` folder in.
-You get an HTTPS URL immediately.
+You get an HTTPS URL immediately. Names then come from the public servers
+only, unless you publish the packs from a repository of their own
+([summit-pack/README.md](summit-pack/README.md)) and set `PEAK_PACK_URL` in
+`js/config.js`.
 
 **Option C — local development**
 ```bash
@@ -168,9 +190,13 @@ horizon. The pitch ladder down the left side reads your aim in degrees above
 or below horizontal, with 0° marked in pink. Both can be turned off in
 Settings.
 
-**Aim the crosshair** at anything — a summit, one of your points, or bare
-skyline — and a one-line card follows it: what it is, how high, how far.
-Tap that line, or any label in the view, for the full card (next section).
+**Aim the crosshair** at anything — a summit, one of your points, a town,
+or bare skyline — and its ring takes that thing's colour: pink on a
+summit, green on your own point, **blue on the skyline and the sea
+horizon**. A tag beside the ring says what it is, how high and how far.
+Tap the tag, or any label in the view, for the full card (next section); a
+drag that starts on the tag still turns the view. The tag sits right of
+the ring, or left of it when the 3D height buttons are in the way.
 
 ### Names
 
@@ -330,7 +356,7 @@ After that the point lives on the landscape:
 
 - it appears as a lichen chip wherever that ground is on screen, with a dot
   on the chip when there is a note to read
-- aim at it to see its note in the peek; tap it for its full card (note,
+- aim at it to see its note in the tag beside the crosshair; tap it for its full card (note,
   line of sight, light) with an **Edit** button — double-tap still edits
 - it shows on the plan view as a small lichen diamond
 - **it is only drawn when the ground it marks can actually be seen from where
@@ -813,23 +839,45 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
 
 ### Asking the name servers
 
-The names come from the public Overpass servers, which volunteers run for
-everyone and which have been at capacity since 2026. Their operators meter
-each IP address and each *app* — an app's use is the sum of all its users'
-— ask for at least 30 seconds of quiet after a "busy" answer (HTTP 429),
-put a fair share at about 50 questions a day for a whole app, and ban apps
-that keep running into the limit. SkylineAR asks only through
-`js/overpass.js`, which keeps to that:
+Without packs, the names come from public Overpass servers, which
+volunteers run for everyone. The app asks two whose published rules welcome
+apps:
 
-- **One question per area**, for summits and places together (before 1.16
-  it was two, back to back, and the second was often turned away).
+- **ovp.dresel.systems** — free, no key, up to four questions at a time per
+  address; it asks apps to identify themselves, which a browser does by
+  sending the page's address (the Referer). It keeps one database per
+  continent, rebuilt nightly, so the app asks its European one only for an
+  area that lies inside Europe; near Russia or North Africa it goes to the
+  next server.
+- **overpass.private.coffee** — free for any project, with no rate limit;
+  the whole world.
+
+**overpass-api.de, the main instance, is not asked any more.** Its usage
+policy keeps it for the OpenStreetMap community — one-off manual queries and
+regular checking scripts — and discourages its use in apps. Since August
+2026 its operators have banned many platforms for quick deployment of
+AI-generated apps, such as netlify.app and lovable.app, to make their
+authors aware of the load they cause; and it often answers "at capacity".
+Their advice for anyone who needs a lot from it is to download an extract
+and work with that, which is what the packs are. SkylineAR does not try to
+slip past the block (by hiding where it is hosted, or relaying through a
+server): that breaks the rules these servers set, and gets an app banned
+faster.
+
+Every server meters each IP address and each *app* — an app's use is the
+sum of all its users' — and asks for quiet after a "busy" answer. SkylineAR
+asks only through `js/overpass.js`, which keeps to that:
+
+- **One question per area**, for summits and places together.
 - **One at a time**, and at least 8 s between two questions.
+- **Only servers that hold the area** are asked (the regional one only for
+  its region).
 - **After "busy" (429)**, that server is left alone until its own status
   page says a slot is free — never less than 30 s, doubling with each
   refusal in a row up to 15 min. A server that does not answer, or answers
-  with an error, rests 45 s, doubling likewise; one that refuses the app
-  outright (403/406) rests six hours. While one server rests, the other is
-  asked.
+  with an error or "at capacity" (502), rests 45 s, doubling likewise; one
+  that refuses the app outright (403/406) rests six hours. While one server
+  rests, the other is asked.
 - **No giving up early.** The question declares a 25 s run time (and half
   the default memory, so a busy server admits it sooner); the app waits
   45 s for the answer — the run time, plus the 15 s a server may hold a
@@ -845,14 +893,16 @@ that keep running into the limit. SkylineAR asks only through
 
 Settings → Names shows where the names came from, whether the servers asked
 for a pause and when the app will ask again, and how many of the day's 50
-questions it has used.
+questions it has used. The servers are listed in `js/config.js`
+(`OVERPASS_ENDPOINTS`).
 
 ### Your own summit and place packs
 
 Politeness keeps the app out of trouble, but it cannot make a busy server
 answer. The lasting fix is not to need one: two packs of static files, cut
-into 1° tiles, rebuilt once a month by a GitHub workflow and published with
-GitHub Pages.
+into 1° tiles, rebuilt once a month by a GitHub workflow from the
+downloadable extracts — the way Overpass's operators ask apps to work — and
+published with GitHub Pages.
 
 - **The summit pack**: every named summit, small top and volcano in
   OpenStreetMap — roughly 20–40 MB for the world.
@@ -862,9 +912,13 @@ GitHub Pages.
   towns, islands, fjords) and what only close by (villages, hamlets,
   islets, sounds, bays, headlands), which is read for a 40 km circle only.
 
-With `PEAK_PACK_URL` in `js/config.js` set to the summit pack's address
-(the place pack is found beside it; `PLACE_PACK_URL` is only for another
-address):
+The app looks for them **beside itself**: `peaks/v1/` and `places/v1/`
+under its own address, which is where Option A under [Run it](#run-it-2-minutes)
+publishes them. A site without them answers "not found", and the app says
+nothing and asks the servers. For packs published elsewhere, set
+`PEAK_PACK_URL` in `js/config.js` to the summit pack's address (the place
+pack is found beside it; `PLACE_PACK_URL` is only for another address);
+`'off'` turns them off. With packs:
 
 - **Both come from your packs**, and Overpass is not asked at all (unless
   unnamed tops are switched on). An area's tiles are usually 0.5–1.5 MB,
@@ -884,10 +938,19 @@ anything smaller, or of unknown size, a hamlet, named only within 8 km. The
 names on the water are GeoNames' points, so a fjord is lettered where
 GeoNames puts it rather than in the middle of its outline.
 
-The folder `summit-pack/` is a ready repository: copy it, turn on Pages, run
-the workflow for Norway, then for the world. Its
-[README](summit-pack/README.md) has the steps, and the app's tests read packs
-written by the same builders.
+Two ways to publish them, with the same build (`summit-pack/build.sh`):
+
+- **With the app** (Option A under [Run it](#run-it-2-minutes)): the
+  workflow at the root, `.github/workflows/publish.yml`, publishes the app
+  and the packs together. Between monthly builds the packs wait as one file
+  (`packs.tar`) on a release named *packs* in the repository, so a push
+  publishes the app in a minute without building them again.
+- **On their own**, for an app hosted elsewhere: the folder `summit-pack/`
+  is a ready repository — copy it, turn on Pages, run its workflow for
+  Norway, then for the world, and set `PEAK_PACK_URL`. Its
+  [README](summit-pack/README.md) has the steps.
+
+The app's tests read packs written by the same builders.
 
 Why not a second live service instead? Each candidate, as of December
 2026, has a catch. The Wikidata Query Service is moving to a new backend
@@ -906,7 +969,7 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1100 checks: maths, summit and place names, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~1150 checks: maths, summit and place names, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
 ```
 
@@ -925,6 +988,8 @@ npm run test:pack   # the pack builders (needs Python with pyosmium: pip install
 | Mountains wider/narrower than the drawing | Pinch to calibrate FOV once. |
 | No peak names | Settings → Names says where names came from, or why they did not. If the name servers are busy the app asks again by itself, at the times they allow (at least 30 s later, then longer), about three times each; after that, ⟳. Names from an earlier visit to the area show at once, even offline. [Your own packs](#your-own-summit-and-place-packs) take the names off the name servers altogether. |
 | "The summit pack at … could not be read" | The address in `PEAK_PACK_URL` has no pack yet (run the workflow in the pack's repository, and check Pages is on), or the site is down. Meanwhile the app asks the name servers for the summits too. |
+| "Peak names didn't load" on a site hosted on netlify.app (or lovable.app and the like) | overpass-api.de bans apps on those platforms; SkylineAR no longer asks it (1.19), so update the app. Best of all, publish with Option A under [Run it](#run-it-2-minutes): names then come from your own site. |
+| Names come from ovp.dresel.systems at home but overpass.private.coffee abroad | Expected: the first holds Europe only, and is asked only for areas inside it. |
 | "The place pack at … could not be read" | The packs' repository has no `places/v1/` yet (run the workflow again: builds before 1.18 made summits only), or `PLACE_PACK_URL` points somewhere else. Meanwhile the app asks the name servers for the places too. |
 | "Town and island names didn't load" | The summits came from your pack, but there is no place pack, and the name servers are busy. They are asked again at the time shown. |
 | "Peak names didn't load" | The places came from your place pack, but the summit pack could not be read and the name servers are busy. |

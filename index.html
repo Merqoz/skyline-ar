@@ -208,8 +208,8 @@
   </div>
 
   <div id="hint" class="hint hidden">Tap ⌖ to snap the contour to the real ridge, or drag it by hand · pinch to match zoom</div>
-  <!-- The peek: what the crosshair is on, at a glance. Tap for the full card. -->
-  <div class="peek-wrap" aria-live="polite">
+  <!-- The peek: what the crosshair is on, in a tag beside it. Tap for the full card. -->
+  <div id="peekWrap" class="peek-wrap" aria-live="polite">
     <button id="peek" class="peek hidden" type="button" aria-haspopup="dialog" aria-controls="detailSheet">
       <svg class="ic pk-kind" aria-hidden="true"><use href="#k-summit"/></svg>
       <span class="pk-main">
@@ -217,10 +217,7 @@
         <span class="pk-line"></span>
         <span class="pk-note"></span>
       </span>
-      <span class="pk-side">
-        <span class="pk-ele"></span>
-        <span class="pk-open" aria-hidden="true"><svg class="ic"><use href="#i-chevron"/></svg></span>
-      </span>
+      <svg class="ic pk-open" aria-hidden="true"><use href="#i-chevron"/></svg>
     </button>
   </div>
 

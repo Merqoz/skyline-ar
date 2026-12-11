@@ -146,14 +146,33 @@ export function deadline(outer, ms) {
  * pack is looked for again after an hour) and its tiles. Each pack says how
  * to read its index (readIndexJson) and what its tiles hold.
  */
+/**
+ * Where to look for a pack. `url` as configured: an address, '' for beside
+ * the app (`sub`, e.g. 'peaks/v1/', under the page's own address — only on
+ * a web page), or 'off'. Returns { base, beside }; base '' means no pack.
+ */
+export function packAddress(url, sub, here = globalThis.location?.href) {
+  const u = String(url ?? '').trim();
+  if (u === 'off') return { base: '', beside: false };
+  if (u) return { base: u, beside: false };
+  try {
+    const page = new URL(here);
+    if (page.protocol !== 'https:' && page.protocol !== 'http:') return { base: '', beside: false };
+    return { base: new URL(sub, page).href, beside: true };
+  } catch { return { base: '', beside: false }; }
+}
+
 export class StaticPack {
   /**
    * base       the pack's address, ending in /v1/; empty = no pack
+   * beside     looked for beside the app rather than set: its absence is
+   *            the normal case (most sites have none) and is not reported
    * what       how it is named in messages ('summit pack', 'place pack')
    * fetchImpl  fetch, or a stand-in for tests
    */
-  constructor({ base = '', what = 'pack', fetchImpl = (u, o) => fetch(u, o), now = () => Date.now() } = {}) {
+  constructor({ base = '', beside = false, what = 'pack', fetchImpl = (u, o) => fetch(u, o), now = () => Date.now() } = {}) {
     this.base = base ? (base.endsWith('/') ? base : `${base}/`) : '';
+    this.beside = !!(this.base && beside);
     this.what = what;
     this.fetchImpl = fetchImpl;
     this.now = now;
@@ -168,9 +187,13 @@ export class StaticPack {
   /** Subclasses check their own format and decode their bitmaps here. */
   readIndexJson(json) { return json; }
 
+  /** Not there, where it was only looked for: nothing to report. */
+  quietAbsence(e) { return this.beside && !this.ix && e?.kind === 'absent'; }
+
   /** For the status line: 'off' | 'unknown' | 'ready' | 'absent' | 'failed', and what is known. */
   state() {
     if (!this.enabled) return { status: 'off' };
+    if (this.beside && !this.ix && this.fail?.error.kind === 'absent') return { status: 'off', beside: true };
     if (this.ix) return { status: 'ready', built: this.ix.built, count: this.ix.count, source: this.ix.source, host: this.host() };
     if (this.fail) return { status: this.fail.error.kind, error: this.fail.error.message, host: this.host() };
     return { status: 'unknown', host: this.host() };

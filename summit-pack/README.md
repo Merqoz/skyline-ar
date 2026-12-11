@@ -12,8 +12,16 @@ With both packs online, the app does not ask Overpass at all. The one
 exception is unnamed tops, if you switch them on. Static files have no rate
 limits and no busy hours.
 
-This folder is meant to be its own GitHub repository. A workflow in it
+**If the app itself is published with GitHub Pages, you don't need this
+folder as a repository of its own.** The workflow at the app's root
+(`.github/workflows/publish.yml`) builds these packs and publishes them
+beside the app, where the app finds them with nothing to set: see *Run it*
+in the app's README.
+
+Use this folder on its own when the app is hosted somewhere else (Netlify,
+your own server). It is then its own GitHub repository: a workflow in it
 rebuilds both packs once a month and publishes them with GitHub Pages, free.
+Both workflows run the same build, `build.sh`.
 
 ## What it costs
 
@@ -47,6 +55,8 @@ deleted.
    month.
 5. **Point the app at it.** In the app's `js/config.js`, set `PEAK_PACK_URL` to
    `https://<your-name>.github.io/<repository>/peaks/v1/` and publish the app.
+   (Without an address, the app looks for packs beside itself, which is right
+   only for the one-repository setup.)
    The app finds the place pack beside it (`places/v1/`) by itself;
    `PLACE_PACK_URL` is only needed if you host it somewhere else. Settings →
    Names in the app then says "via your summit pack" and "from GeoNames".
@@ -108,10 +118,15 @@ from 180°W to 179°W.
 
 ```
 pip install -r requirements.txt
+bash build.sh norway site       # both packs into site/, from Geofabrik and GeoNames
+# or one at a time, from files you already have:
 python3 build_pack.py --input norway-latest.osm.pbf --out site/peaks/v1
 python3 build_places.py --input NO.zip --out site/places/v1
 python3 test_build_pack.py && python3 test_build_places.py   # the builders' own checks
 ```
+
+`build.sh` takes `OSM_SOURCE` and `GEONAMES_SOURCE` from the environment for
+other files, as the workflow's *osm_source* and *geonames_source* do.
 
 ## Licences
 

@@ -28,7 +28,7 @@ import { PoiStore, annotatePois } from './poi.js';
 import { sampleProfile } from './profile.js';
 import { TrafficFeed, placeTraffic } from './traffic.js';
 import {
-  peakSubject, placeSubject, poiSubject, ridgeSubject, situation, peekLine, relativeHeight, facts,
+  peakSubject, placeSubject, poiSubject, ridgeSubject, situation, peekLine, peekFigures, relativeHeight, facts,
   sightCaption, fmtCoords, fmtHeight, otherNames, osmUrl, geonamesUrl, wikipediaUrl, shareLink, shareText, prominenceLine,
   lightAt, lightSummary, clockMinutes,
   trafficSubject, trafficDetail, trafficLinks, trafficSource, compassWords, fmtKm,
@@ -682,6 +682,8 @@ async function fromPack(pack, read, troubleKey) {
     app[troubleKey] = null;
     return ans;
   } catch (e) {
+    // Looked for beside the app and not there: the usual case, not trouble.
+    if (pack.quietAbsence(e)) { app[troubleKey] = null; return null; }
     console.warn(`[SkylineAR] ${pack.what}:`, e?.message ?? e);
     app[troubleKey] = { error: e?.message ?? String(e), kind: e?.kind ?? 'failed' };
     return null;
@@ -1466,7 +1468,12 @@ function clearPeek() {
 }
 
 /** Light up the subject in the view: its label, its point, or a ring. */
+/** The crosshair's colour for a subject (renderer.js). */
+const aimToneOf = (s) => (!s ? null : s.traffic ? s.kind : s.kind === 'ridge' ? (s.sea ? 'water' : 'ridge')
+  : s.kind === 'place' ? (s.water ? 'water' : 'place') : s.kind);
+
 function select(s) {
+  renderer.aimTone = aimToneOf(s);
   renderer.selectedId = s?.kind === 'peak' ? s.id : null;
   renderer.selectedPoiId = s?.kind === 'poi' ? s.id : null;
   renderer.selectedPlaceId = s?.kind === 'place' ? s.id : null;
@@ -1493,7 +1500,8 @@ const TRAFFIC_ICON = (s) => (s.kind === 'vessel' ? 'i-ship' : 'i-plane');
 
 function peekView(s) {
   if (s.traffic) {
-    return { kind: s.kind, icon: TRAFFIC_ICON(s), title: s.title, line: peekLine(s), note: '', ...trafficHero(s) };
+    const hero = trafficHero(s);
+    return { kind: s.kind, icon: TRAFFIC_ICON(s), title: s.title, line: peekLine(s), figures: peekFigures(s, hero), note: '', ...hero };
   }
   const mine = pointAt(s);
   return {
@@ -1502,6 +1510,7 @@ function peekView(s) {
     icon: KIND_ICON(s),
     title: s.title,
     line: peekLine(s),
+    figures: peekFigures(s, { approx: isApprox(s) }),
     note: s.kind === 'poi' ? firstLine(s.note) : mine ? firstLine(mine.note) || mine.title : '',
     ele: s.ele,
     approx: isApprox(s),

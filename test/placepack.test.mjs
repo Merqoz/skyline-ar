@@ -7,8 +7,9 @@
 import assert from 'node:assert';
 import { readFile } from 'node:fs/promises';
 
-const { PlacePack, readPlaceIndex, layerReach, tilePlaces, placePackBase, PLACES_FORMAT } = await import('../js/placepack.js');
-const { PackError } = await import('../js/packs.js');
+const { PlacePack, readPlaceIndex, layerReach, tilePlaces, placePackBase, placePackAddress, PLACES_FORMAT } = await import('../js/placepack.js');
+const { PackError, packAddress } = await import('../js/packs.js');
+const { SummitPack, summitPackAddress } = await import('../js/peakpack.js');
 const { PLACE_KINDS, PLACE_MARGIN_M } = await import('../js/placenames.js');
 const { haversine } = await import('../js/geo.js');
 
@@ -50,6 +51,37 @@ console.log('placePackBase — where the place pack is');
   eq(placePackBase('https://other.example/places/v1/', 'https://me.github.io/x/peaks/v1/'), 'https://other.example/places/v1/', 'its own address, when one is set');
   eq(placePackBase('', ''), '', 'no summit pack and no address: no place pack');
   eq(placePackBase('', 'https://me.example/elsewhere/'), '', 'a summit pack at an address of another shape: no guess');
+}
+
+console.log('beside the app — where the packs are looked for by default');
+{
+  const SITE = 'https://kari.github.io/skyline-ar/';
+  eq(summitPackAddress('', SITE), { base: `${SITE}peaks/v1/`, beside: true }, 'no address set: the summit pack beside the app');
+  eq(summitPackAddress('', `${SITE}index.html?debug=1#x`).base, `${SITE}peaks/v1/`, 'whatever page of the app is open');
+  eq(placePackAddress('', '', SITE), { base: `${SITE}places/v1/`, beside: true }, 'and the place pack beside it');
+  eq(summitPackAddress('', 'file:///home/kari/skyline-ar/index.html'), { base: '', beside: false }, 'a page opened from disk: none');
+  eq(summitPackAddress('', undefined), { base: '', beside: false }, 'no page at all (tests): none');
+  eq(summitPackAddress('off', SITE), { base: '', beside: false }, "'off': none");
+  eq(placePackAddress('', 'off', SITE).base, '', 'summit pack off: no place pack beside it either');
+  eq(placePackAddress('off', '', SITE).base, '', 'place pack off on its own');
+  eq(summitPackAddress('https://me.github.io/p/peaks/v1/', SITE), { base: 'https://me.github.io/p/peaks/v1/', beside: false }, 'an address set wins, and is not "beside"');
+  eq(packAddress('  ', 'x/v1/', SITE), { base: `${SITE}x/v1/`, beside: true }, 'blank counts as unset');
+
+  const absent = { ok: false, status: 404, json: async () => ({}) };
+  const html = { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } };
+  const failing = { ok: false, status: 500, json: async () => ({}) };
+  const mk = (res, beside) => new SummitPack({ base: `${SITE}peaks/v1/`, beside, fetchImpl: async () => res });
+  const quiet = mk(absent, true);
+  const e1 = await caught(quiet.summits({ lat: 62.5, lon: 7.5, radius: 50000 }));
+  ok(e1?.kind === 'absent' && quiet.quietAbsence(e1), 'beside the app and not there: absent, and nothing to report');
+  eq(quiet.state().status, 'off', 'the status line treats it as no pack');
+  const page = mk(html, true);
+  ok(page.quietAbsence(await caught(page.summits({ lat: 62.5, lon: 7.5, radius: 50000 }))), 'a site that answers every address with its page: the same');
+  const broken = mk(failing, true);
+  ok(!broken.quietAbsence(await caught(broken.summits({ lat: 62.5, lon: 7.5, radius: 50000 }))), 'but a server error beside the app is reported');
+  const set = mk(absent, false);
+  const e2 = await caught(set.summits({ lat: 62.5, lon: 7.5, radius: 50000 }));
+  ok(!set.quietAbsence(e2) && set.state().status === 'absent', 'an address you set that has no pack is reported');
 }
 
 console.log('readPlaceIndex — two layers');

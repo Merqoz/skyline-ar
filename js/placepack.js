@@ -22,17 +22,26 @@ import { PEAK_PACK_URL, PLACE_PACK_URL } from './config.js';
 import { haversine } from './geo.js';
 import { MAX_PEAK_RADIUS } from './peaks.js';
 import { PLACE_KINDS, PLACE_MARGIN_M } from './placenames.js';
-import { PackError, StaticPack, builtDate, checkGrid, gridBits } from './packs.js';
+import { PackError, StaticPack, builtDate, checkGrid, gridBits, packAddress } from './packs.js';
 
 export const PLACES_FORMAT = 'skylinear-places';
 export const PLACES_VERSION = 1;
 
-/** The place pack's address: as set, or beside the summit pack (…/places/v1/ next to …/peaks/v1/). */
-export function placePackBase(placeUrl = PLACE_PACK_URL, peakUrl = PEAK_PACK_URL) {
-  if (placeUrl) return placeUrl;
-  const m = /^(.*\/)peaks\/v1\/?$/.exec(peakUrl ?? '');
-  return m ? `${m[1]}places/v1/` : '';
+/**
+ * The place pack's address, as { base, beside }: as set in PLACE_PACK_URL,
+ * else beside the summit pack (…/places/v1/ next to …/peaks/v1/) — which
+ * itself may be beside the app. 'off' for either: none.
+ */
+export function placePackAddress(placeUrl = PLACE_PACK_URL, peakUrl = PEAK_PACK_URL, here) {
+  const own = String(placeUrl ?? '').trim();
+  if (own) return packAddress(own, 'places/v1/', here);
+  const peaks = packAddress(peakUrl, 'peaks/v1/', here);
+  const m = /^(.*\/)peaks\/v1\/?$/.exec(peaks.base);
+  return m ? { base: `${m[1]}places/v1/`, beside: peaks.beside } : { base: '', beside: false };
 }
+
+/** Just the address (empty: none). */
+export const placePackBase = (placeUrl, peakUrl, here) => placePackAddress(placeUrl, peakUrl, here).base;
 
 /** Check an index.json and decode each layer's bitmap; throws a PackError when it is not one we can read. */
 export function readPlaceIndex(json) {
@@ -72,9 +81,10 @@ export function tilePlaces(json, { lat, lon, radius }) {
 }
 
 export class PlacePack extends StaticPack {
-  /** base: the pack's address, ending in places/v1/; by default beside the summit pack. */
-  constructor({ base = placePackBase(), fetchImpl, now } = {}) {
-    super({ base, what: 'place pack', fetchImpl, now });
+  /** base: the pack's address, ending in places/v1/; by default as config.js says (beside the summit pack). */
+  constructor({ base, beside = false, fetchImpl, now } = {}) {
+    const at = base === undefined ? placePackAddress() : { base, beside };
+    super({ base: at.base, beside: at.beside, what: 'place pack', fetchImpl, now });
   }
 
   readIndexJson(json) { return readPlaceIndex(json); }

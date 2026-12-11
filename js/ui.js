@@ -268,13 +268,15 @@ export class UI {
 
   // ---- information cards ----------------------------------------------------
   //
-  // Two sizes. The peek is a single line that follows the crosshair: what it
-  // is, how high, how far. Tapping it (or a label in the view) opens the full
-  // card as a sheet. main.js decides what the cards say (details.js); this
-  // only puts it on the page.
+  // Two sizes. The peek is a tag beside the crosshair: what it is, how high,
+  // how far. Tapping it (or a label in the view) opens the full card as a
+  // sheet. main.js decides what the cards say (details.js); this only puts
+  // it on the page.
 
   _bindCards() {
     this.el.peek.onclick = () => this.onPeekOpen?.();
+    this._bindPeekDrag();
+    window.addEventListener('resize', () => this.placePeek());
     $('btnDetailClose').onclick = () => this.closeDetail();
     $('btnDtPrimary').onclick = () => this.onDetailAction?.(this._primaryId);
     $('btnDtGo').onclick = () => this.onDetailAction?.(this._goId ?? 'go');
@@ -331,22 +333,108 @@ export class UI {
     e.className = `peek k-${v.kind}${v.water ? ' water' : ''}`;
     e.querySelector('.pk-kind use').setAttribute('href', `#${v.icon}`);
     e.querySelector('.pk-name').textContent = v.title;
-    e.querySelector('.pk-line').textContent = v.line;
+    e.querySelector('.pk-line').textContent = v.figures ?? v.line;
     e.querySelector('.pk-note').textContent = v.note ?? '';
-    this._fillEle(e.querySelector('.pk-ele'), v.ele, v.approx, v.unit);
     const fig = v.ele == null ? '' : typeof v.ele === 'string' ? `, ${v.ele} ${v.unit}` : `, ${fmtElev(v.ele)}`;
     e.setAttribute('aria-label', `${v.title}${fig}, ${v.line}. Open the full card.`);
+    this.placePeek();
     if (replay) {
       e.style.animation = 'none';
       void e.offsetWidth;
       e.style.animation = '';
     }
-    document.body.classList.add('peek-open');
   }
 
   hidePeek() {
     this.el.peek.classList.add('hidden');
-    document.body.classList.remove('peek-open');
+  }
+
+  /**
+   * Put the peek beside the crosshair — the middle of the view — on the
+   * side of the ring with room for it: the right, unless a rail or the edge
+   * is in the way there, then the left; failing both, the roomier side, with
+   * the tag narrowed to fit. Called whenever it changes and on resize.
+   */
+  placePeek() {
+    const e = this.el.peek;
+    if (e.classList.contains('hidden')) return;
+    const view = document.getElementById('view');
+    const vr = view?.getBoundingClientRect();
+    if (!vr?.width) return;
+    const cx = vr.left + vr.width / 2, cy = vr.top + vr.height / 2;
+    // GAP: the ring (10.5 px) and the leader; LEAD: from the tag's top to the
+    // leader, which meets the ring level with the name, so the tag hangs
+    // below the ring's level and clear of the summit's own label above it.
+    const GAP = 22, LEAD = 15, EDGE = 6, MIN = 120;
+    const name = e.querySelector('.pk-name');
+    e.style.maxWidth = '';
+    name.style.fontSize = '';
+    const box = e.getBoundingClientRect();
+    const w = box.width, h = box.height;
+    const top = cy - LEAD;
+    let rightLimit = innerWidth - EDGE, leftLimit = EDGE;
+    for (const el of document.querySelectorAll('.rail, .readout, .rb.solo, .dock > *')) {
+      const b = el.getBoundingClientRect();
+      if (!b.width || !b.height || b.bottom < top || b.top > top + h) continue;
+      if (b.left >= cx) rightLimit = Math.min(rightLimit, b.left - EDGE);
+      else if (b.right <= cx) leftLimit = Math.max(leftLimit, b.right + EDGE);
+    }
+    const roomR = rightLimit - (cx + GAP), roomL = (cx - GAP) - leftLimit;
+    const side = w <= roomR ? 'r' : w <= roomL ? 'l' : roomR >= roomL ? 'r' : 'l';
+    const room = side === 'r' ? roomR : roomL;
+    const width = Math.min(w, Math.max(MIN, room));
+    if (width < w) e.style.maxWidth = `${Math.floor(width)}px`;
+    // A single long word that still does not fit is set smaller, not cut.
+    for (let px = 14; px >= 12 && name.scrollWidth > name.clientWidth + 1; px -= 1) name.style.fontSize = `${px}px`;
+    const fw = e.getBoundingClientRect().width;
+    e.dataset.side = side;
+    e.style.left = `${Math.round(side === 'r' ? cx + GAP : cx - GAP - fw)}px`;
+    e.style.top = `${Math.round(top)}px`;
+  }
+
+  /**
+   * The peek sits where drags start, in the middle of the view. A drag that
+   * begins on it still moves the view (it is handed on to the view, from
+   * where the finger went down); only a tap opens the card.
+   */
+  _bindPeekDrag() {
+    const e = this.el.peek;
+    let press = null;
+    const hand = (type, ev) => document.getElementById('view')?.dispatchEvent(new PointerEvent(type, {
+      pointerId: ev.pointerId, pointerType: ev.pointerType, isPrimary: ev.isPrimary,
+      clientX: ev.clientX, clientY: ev.clientY, screenX: ev.screenX, screenY: ev.screenY,
+      button: ev.button, buttons: ev.buttons, bubbles: true, cancelable: true,
+    }));
+    e.addEventListener('pointerdown', (ev) => {
+      this._peekDragged = false;
+      press = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, down: ev, handed: false };
+      try { e.setPointerCapture(ev.pointerId); } catch { /* pointer already gone */ }
+    });
+    e.addEventListener('pointermove', (ev) => {
+      if (!press || ev.pointerId !== press.id) return;
+      if (!press.handed) {
+        if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) < 8) return;
+        press.handed = true;
+        this._peekDragged = true;
+        hand('pointerdown', press.down);   // the view may take the pointer over from here
+      }
+      hand('pointermove', ev);
+    });
+    const end = (ev) => {
+      if (!press || ev.pointerId !== press.id) return;
+      if (press.handed) hand(ev.type, ev);
+      press = null;
+    };
+    e.addEventListener('pointerup', end);
+    e.addEventListener('pointercancel', end);
+    e.addEventListener('lostpointercapture', (ev) => { if (press && ev.pointerId === press.id && !press.handed) press = null; });
+    // a drag is not a tap: no card at the end of it
+    e.addEventListener('click', (ev) => {
+      if (!this._peekDragged) return;
+      this._peekDragged = false;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    }, true);
   }
 
   get detailOpen() { return !this.el.detail.classList.contains('hidden'); }
