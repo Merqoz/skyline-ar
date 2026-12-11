@@ -453,71 +453,74 @@ button { cursor: pointer; }
 }
 
 /* ---------- the peek: what the crosshair is on ----------
-   One glance while you aim: what it is, how high, how far. Tap for the card.
-   The rule on the left takes the subject's colour — alpenglow for summits,
-   lichen for your own points, glacier for bare skyline. */
+   A tag beside the crosshair: what it is, how high, how far. Tap it for the
+   card. A short leader ties it to the ring, and both take the subject's
+   colour — alpenglow for summits, lichen for your own points, glacier for
+   the skyline and the sea horizon, lamplight for towns. ui.js puts it on the
+   side of the ring that has room (data-side r or l). */
 .peek-wrap {
-  position: fixed; z-index: 21;
-  left: 12px; right: 12px;
-  bottom: calc(var(--dock-h) + 10px);
-  display: flex; justify-content: center;
+  position: fixed; inset: 0; z-index: 21;
   pointer-events: none;
 }
 .peek {
   --tone: var(--alpenglow);
+  --lead: 12px;
   pointer-events: auto;
-  position: relative; overflow: hidden;
-  width: 100%; max-width: 420px;
+  touch-action: none;                 /* a drag that starts here moves the view (ui.js) */
+  position: absolute; left: 0; top: 0;
+  max-width: min(66vw, 280px);
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center; gap: 11px;
-  padding: 9px 9px 10px 15px;
-  border-radius: var(--r);
+  align-items: center; gap: 8px;
+  padding: 6px 6px 7px 12px;
+  border-radius: 12px;
   border: 1px solid var(--hairline);
   background: var(--plate-solid);
-  box-shadow: 0 16px 40px -18px rgba(0,0,0,.7);
+  box-shadow: inset 3px 0 0 var(--tone), 0 12px 30px -14px rgba(0,0,0,.75);
   backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   color: var(--snow); text-align: left;
-  animation: peek-in .22s var(--ease);
+  cursor: pointer;
+  animation: peek-in .18s var(--ease);
   transition: transform .08s ease;
 }
-.peek::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--tone); }
-.peek:active { transform: scale(.985); }
+.peek::after {                        /* the leader, from the ring to the tag's first line */
+  content: ''; position: absolute; top: 14px;
+  right: 100%; width: var(--lead); height: 2px;
+  background: var(--tone); border-radius: 1px;
+}
+.peek[data-side="l"] {
+  padding: 6px 10px 7px 10px;
+  box-shadow: inset -3px 0 0 var(--tone), 0 12px 30px -14px rgba(0,0,0,.75);
+  animation-name: peek-in-l;
+}
+.peek[data-side="l"]::after { right: auto; left: 100%; }
+.peek:active { transform: scale(.97); }
 .peek.k-poi { --tone: var(--lichen); }
 .peek.k-ridge { --tone: var(--glacier); }
 .peek.k-aircraft { --tone: var(--snow); }
 .peek.k-vessel { --tone: var(--glacier); }
 .peek.k-place { --tone: var(--lamp); }
 .peek.k-place.water { --tone: var(--glacier); }
-@keyframes peek-in { from { opacity: 0; transform: translateY(6px); } }
+@keyframes peek-in { from { opacity: 0; translate: -5px 0; } }
+@keyframes peek-in-l { from { opacity: 0; translate: 5px 0; } }
 
-.pk-kind { width: 19px; height: 19px; color: var(--tone); }
-.pk-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.pk-name, .pk-line, .pk-note { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pk-kind { width: 16px; height: 16px; color: var(--tone); align-self: start; margin-top: 1px; }
+.pk-open { align-self: start; margin-top: 1px; }
+.pk-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pk-line, .pk-note { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The whole name if it can be had: two lines at most, and a long single
+   word is set smaller rather than cut (ui.js). */
 .pk-name {
-  font-size: 17px; font-weight: 750; font-stretch: 87.5%;
-  letter-spacing: .05em; text-transform: uppercase; line-height: 1.15;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  overflow: hidden; overflow-wrap: normal;
+  font-size: 14.5px; font-weight: 700; line-height: 1.15;
 }
-.peek.k-poi .pk-name, .peek.k-ridge .pk-name, .peek.k-aircraft .pk-name, .peek.k-vessel .pk-name, .peek.k-place .pk-name {
-  font-size: 16px; font-weight: 700; font-stretch: 100%;
-  letter-spacing: 0; text-transform: none;
-}
+.peek.k-peak .pk-name { font-weight: 760; font-stretch: 87.5%; letter-spacing: .01em; }
 .peek.water .pk-name { font-style: italic; }
-.pk-line { font-size: 12.5px; color: var(--stone); }
-.pk-note { font-size: 13px; color: var(--snow); }
+.pk-line { font-size: 12px; color: var(--stone); font-variant-numeric: tabular-nums; }
+.pk-note { font-size: 12px; color: var(--snow); max-width: 24ch; }
 .pk-note:empty { display: none; }
-.pk-side { display: flex; align-items: center; gap: 9px; }
-.pk-ele { font-size: 17px; font-weight: 700; white-space: nowrap; }
-.pk-ele small { font-size: 12px; font-weight: 500; color: var(--stone); margin-left: 2px; }
-.pk-ele .approx { color: var(--stone); font-weight: 500; margin-right: 1px; }
-.pk-open {
-  display: grid; place-items: center;
-  width: 30px; height: 30px; border-radius: 50%;
-  background: rgba(255,255,255,.07);
-}
-.pk-open .ic { width: 16px; height: 16px; transform: rotate(180deg); }
-/* the hint sits above the peek, never under it; the map's tip steps aside */
-body.peek-open .hint { bottom: calc(var(--dock-h) + 96px); }
-body.peek-open .map-hint { opacity: 0; }
+.pk-open { width: 15px; height: 15px; color: var(--stone); transform: rotate(-90deg); }
+@media (prefers-reduced-motion: reduce) { .peek { animation: none; } }
 
 /* ---------- the full card ----------
    A summit's entry on a toposcope, expanded: the name as it is engraved, a
@@ -707,7 +710,7 @@ body.peek-open .map-hint { opacity: 0; }
 .map-wrap.collapsed .map-toggle { inset: 8px; width: 30px; height: 30px; transform: rotate(180deg); }
 
 .map-hint {
-  position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%);
+  position: absolute; left: 0; bottom: calc(100% + 8px);   /* from the map's left edge: wider than the map, it must not run off the screen */
   white-space: nowrap; pointer-events: none;
   font: 500 9.5px var(--f-mono); font-stretch: 75%;
   color: var(--snow);
