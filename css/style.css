@@ -958,6 +958,9 @@ body.devmap-open #toasts { top: auto; bottom: calc(190px + var(--safe-bottom)); 
 /* ==========================================================================
    Developer map: a full-screen terrain map for putting the viewpoint anywhere
    ========================================================================== */
+/* A card opened from the big map stands over it. */
+body.devmap-open .sheet { z-index: 46; }
+
 .devmap {
   position: fixed; inset: 0; z-index: 44;
   background: #161b22;

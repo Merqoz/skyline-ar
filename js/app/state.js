@@ -52,6 +52,7 @@ export const app = {
   dragLook: false,       // true when drags steer the view (virtual / no sensors)
   horizon: null,
   rawPeaks: null,
+  hiddenPeaks: [],       // named summits in range that cannot be seen (for the big map)
   pos: null,             // { lat, lon }
   gpsAccuracy: null,
   raf: 0,

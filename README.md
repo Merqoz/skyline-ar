@@ -116,7 +116,7 @@ skyline-ar/
     ├── relay.test.mjs        the relay against fake upstreams, 45 checks
     ├── render.test.mjs       headless draw test, side notes too, 50 scenarios
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
-    ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, 120 checks
+    ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, 143 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
     ├── nogps.test.mjs        tracking without GPS on a synthetic fjord: motion filter, sensor, camera contour, snow, fixes, a run found by itself, 91 checks
     ├── integration.test.mjs  mocked-network data flow (npm test)
@@ -489,7 +489,17 @@ paths, contour lines and every farm, lake and summit name (Norway only).
   outline is the **viewshed** — the ground you can actually see from there
   (hidden ground is shaded) — the rose wedge is where you face, and aircraft
   and ships are drawn with their trails
-- **tap** to place a marker; the card tells you what it is, how far and
+- **summit names**: those seen from the viewpoint are named with their
+  height under a solid mark; zoom in further and the others around appear
+  too, quieter, under an open one. A name that would land on another waits
+  for more room; the mark stays. (The open map's own peak labels give way
+  to these around the viewpoint; the topo map letters its own.)
+- **tap a summit, an aircraft, a ship or one of your points** for its card —
+  the same card as in the view, over the map, with the line of sight, the
+  sun, and **Stand on top**. A summit is marked and moved into the strip
+  above the card; an aircraft or ship is ringed and followed. **Esc** or ✕
+  closes the card and leaves you on the map.
+- **tap** open ground to place a marker; the card tells you what it is, how far and
   which way, and how high the ground is there. **View from here** moves the
   viewpoint to it; **⌖** brings the map back to the viewpoint.
 - in **camera view** the marker stands in for your GPS position — handy for
@@ -1020,7 +1030,7 @@ orientation matrices, the auto-align solver) has a test suite:
 ```bash
 npm test        # ~1330 checks: maths, summit and place names, false peaks, Kartverket's names, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 38 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 44 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ## Troubleshooting
