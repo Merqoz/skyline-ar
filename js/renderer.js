@@ -794,14 +794,17 @@ export class Renderer {
 
       // Leader from the summit to the label, then the summit's own mark:
       // a small solid triangle, the map symbol for a peak (open for a
-      // small top).
+      // small top). A name standing on a top in front of its hidden summit
+      // (falsepeaks.js) hangs on a dotted leader.
       const above = box.y < s.y;
       ctx.strokeStyle = SNOW + (small ? '0.42)' : '0.55)');
       ctx.lineWidth = 1;
+      if (p.behind) ctx.setLineDash([2, 3]);
       ctx.beginPath();
       ctx.moveTo(s.x, s.y - 3);
       ctx.lineTo(lx, above ? box.y + box.h + 2 : box.y - 2);
       ctx.stroke();
+      if (p.behind) ctx.setLineDash([]);
 
       const tri = big ? 5 : small ? 3.6 : 4.2;
       ctx.beginPath();

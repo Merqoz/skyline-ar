@@ -15,9 +15,10 @@
 // once, and still named when the name servers are busy or the phone offline.
 // ---------------------------------------------------------------------------
 
-import { PEAK_CACHE_NAME, PEAK_FRESH_MS } from './config.js';
-import { bearing, haversine, wrap360 } from './geo.js';
+import { PEAK_CACHE_NAME, PEAK_FRESH_MS, zoomForDistance } from './config.js';
+import { DEG, bearing, haversine, wrap360 } from './geo.js';
 import { apparentAngle, horizonAngleAt, isPeakVisible } from './horizon.js';
+import { falsePeaks } from './falsepeaks.js';
 
 /** Overpass refuses nothing this size, but beyond it the answer gets heavy. */
 export const MAX_PEAK_RADIUS = 100000;
@@ -277,6 +278,91 @@ function dedupeByDistance(sortedHighFirst, m) {
 
 const now = () => (globalThis.performance?.now?.() ?? Date.now());
 
+/** How far a name from Kartverket may be moved up to the top it names (metres walked uphill). */
+export const SNAP_M = 400;
+const AROUND = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+const tops = new WeakMap();
+
+/**
+ * The top a name stands for. Kartverket's register gives each name a point,
+ * and for a mountain that may be where a map letters it rather than its
+ * highest point. From there: uphill on the terrain model, a pixel at a time,
+ * until nothing around is higher — at most SNAP_M along the way, so a name
+ * never climbs onto the next mountain. Read at the zoom the view uses at that
+ * distance, so the top found is the one the visibility test sees; kept per
+ * summit and zoom. Resolves to { lat, lon, ele, z }.
+ */
+export async function topNear(store, p, dist) {
+  const z = zoomForDistance(dist);
+  const kept = tops.get(p);
+  if (kept?.z === z) return kept;
+  const step = Math.max(12, 156543.03392 * Math.cos(p.lat * DEG) / 2 ** z);
+  const kLat = step / 111320, kLon = step / (111320 * Math.cos(p.lat * DEG));
+  const read = async (la, lo) => {
+    let v = store.trySample(la, lo, z);
+    if (v === undefined) {
+      await store.ensure(la, lo, z);
+      v = store.trySample(la, lo, z);
+    }
+    return v ?? 0;
+  };
+  let cur = { lat: p.lat, lon: p.lon, ele: await read(p.lat, p.lon) };
+  for (let went = 0; went < SNAP_M;) {
+    let best = null;
+    for (const [dx, dy] of AROUND) {
+      const la = cur.lat + dy * kLat, lo = cur.lon + dx * kLon;
+      const e = await read(la, lo);
+      if (e > (best ?? cur).ele + 0.25) best = { lat: la, lon: lo, ele: e, d: step * Math.hypot(dx, dy) };
+    }
+    if (!best) break;
+    went += best.d;
+    cur = best;
+  }
+  const out = { lat: cur.lat, lon: cur.lon, ele: cur.ele, z };
+  tops.set(p, out);
+  return out;
+}
+
+/**
+ * One summit as seen from the view: where it is (a name from Kartverket
+ * moved to the top it names), its heights, distance, bearing and angle —
+ * or null when it is too near or beyond the view.
+ */
+async function placeSummit(p0, store, horizon) {
+  const { lat, lon, obsElev, maxDist } = horizon;
+  let p = p0, dist = haversine(lat, lon, p0.lat, p0.lon), demEle = null;
+  if (p0.source === 'kartverket') {
+    if (dist > maxDist + SNAP_M) return null;
+    const top = await topNear(store, p0, dist);
+    p = { ...p0, lat: top.lat, lon: top.lon };
+    dist = haversine(lat, lon, top.lat, top.lon);
+    demEle = top.ele;
+  }
+  if (dist < 150 || dist > maxDist) return null;
+
+  // Two heights, deliberately. The OSM `ele` tag is the authoritative
+  // number to SHOW. But the visibility test marches through the DEM, and
+  // the two disagree by tens of metres all the time — if the tag is the
+  // lower of the pair, the terrain at the summit rises above the peak's
+  // own computed angle and a plainly visible mountain gets culled as
+  // "hidden behind something". So geometry uses whichever is higher.
+  demEle ??= await store.sample(p.lat, p.lon, dist);
+  const ele = p.ele ?? demEle;
+  const eleGeom = Math.max(ele, demEle);
+  return {
+    ...p,
+    ele,
+    eleSource: p.ele != null ? 'map' : 'dem',
+    eleGeom,
+    dist,
+    az: bearing(lat, lon, p.lat, p.lon),
+    angle: apparentAngle(eleGeom, obsElev, dist),
+  };
+}
+
+/** Of two names for one top, the one to keep: a mountain's name before a top's, a top's before a hill's. */
+const nameRank = (p) => (p.source !== 'kartverket' ? 0 : p.tags?.ssrType === 'fjell' ? 0 : p.tags?.ssrType === 'topp' ? 1 : 2);
+
 /**
  * Enrich raw peaks with geometry relative to the observer, fill missing
  * elevations from the DEM, run visibility tests, and return the visible
@@ -289,42 +375,25 @@ const now = () => (globalThis.performance?.now?.() ?? Date.now());
  *   2. below it and beyond the ridge that forms it → hidden (behindSkyline);
  *   3. otherwise a foreground top: trace the line of sight, nearest first.
  * `maxTrace` bounds step 3 for very open views; the nearest are traced.
+ *
+ * Names from Kartverket are first moved to the top they name (topNear). And
+ * a named summit out of sight behind a top of its own mountain is drawn on
+ * that top, marked `behind` (falsepeaks.js) — unless `falsePeaks` is false.
  */
-export async function annotatePeaks(rawPeaks, store, horizon, { includeUnnamed = false, includeHills = true, maxTrace = 2500 } = {}) {
-  const { lat, lon, obsElev, maxDist } = horizon;
+export async function annotatePeaks(rawPeaks, store, horizon, {
+  includeUnnamed = false, includeHills = true, maxTrace = 2500, falsePeaks: behindTops = true,
+} = {}) {
   const peaks = [];
-
-  for (const p of rawPeaks) {
-    if (!includeUnnamed && !p.name) continue;
-    if (!includeHills && p.kind === 'hill') continue;
-
-    const dist = haversine(lat, lon, p.lat, p.lon);
-    if (dist < 150 || dist > maxDist) continue;
-
-    // Two heights, deliberately. The OSM `ele` tag is the authoritative
-    // number to SHOW. But the visibility test marches through the DEM, and
-    // the two disagree by tens of metres all the time — if the tag is the
-    // lower of the pair, the terrain at the summit rises above the peak's
-    // own computed angle and a plainly visible mountain gets culled as
-    // "hidden behind something". So geometry uses whichever is higher.
-    const demEle = await store.sample(p.lat, p.lon, dist);
-    const ele = p.ele ?? demEle;
-    const eleGeom = Math.max(ele, demEle);
-
-    peaks.push({
-      ...p,
-      ele,
-      eleSource: p.ele != null ? 'map' : 'dem',
-      eleGeom,
-      dist,
-      az: bearing(lat, lon, p.lat, p.lon),
-      angle: apparentAngle(eleGeom, obsElev, dist),
-    });
+  for (const p0 of rawPeaks) {
+    if (!includeUnnamed && !p0.name) continue;
+    if (!includeHills && p0.kind === 'hill') continue;
+    const p = await placeSummit(p0, store, horizon);
+    if (p) peaks.push(p);
   }
 
   // Highest first, so of several nodes for one summit (OSM often has a few)
   // the highest is the one kept.
-  peaks.sort((a, b) => (b.eleGeom ?? 0) - (a.eleGeom ?? 0));
+  peaks.sort((a, b) => ((b.eleGeom ?? 0) - (a.eleGeom ?? 0)) || (nameRank(a) - nameRank(b)));
   const deduped = dedupeNearby(peaks, 150);
 
   const toTrace = [];
@@ -351,10 +420,18 @@ export async function annotatePeaks(rawPeaks, store, horizon, { includeUnnamed =
       await new Promise(r => setTimeout(r, 0));
       since = now();
     }
-    p.visible = await isPeakVisible(store, lat, lon, obsElev, { ...p, ele: p.eleGeom });
+    p.visible = await isPeakVisible(store, horizon.lat, horizon.lon, horizon.obsElev, { ...p, ele: p.eleGeom });
   }
 
   const visible = deduped.filter(p => p.visible);
+  // A named summit hidden behind a top of its own mountain: its name on that top.
+  if (behindTops) {
+    const hidden = deduped.filter(p => !p.visible && p.name);
+    if (hidden.length) {
+      visible.push(...await falsePeaks(store, horizon, hidden, visible));
+      visible.sort((a, b) => (b.eleGeom ?? 0) - (a.eleGeom ?? 0));
+    }
+  }
   for (const p of visible) {
     // Label priority. "Relief" is how far the summit stands clear of the
     // horizon a couple of degrees to either side — a cheap prominence proxy.
@@ -364,8 +441,9 @@ export async function annotatePeaks(rawPeaks, store, horizon, { includeUnnamed =
       horizonAngleAt(horizon, p.az - 2.5),
       horizonAngleAt(horizon, p.az + 2.5));
     p.relief = relief;
-    // A small top yields to a summit when their labels would collide.
-    p.score = relief * 2.5 + p.angle + (p.onSkyline ? 1.5 : 0) - (p.kind === 'hill' ? 3 : 0);
+    // A small top yields to a summit when their labels would collide, and a
+    // name standing in for a hidden summit to one seen itself.
+    p.score = relief * 2.5 + p.angle + (p.onSkyline ? 1.5 : 0) - (p.kind === 'hill' ? 3 : 0) - (p.behind ? 1 : 0);
   }
   return visible;
 }
