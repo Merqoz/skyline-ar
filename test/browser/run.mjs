@@ -242,6 +242,58 @@ try {
   await page.fill('#dmQuery', 'Kvit');
   await page.waitForFunction(() => /Kvitnosi/.test(document.getElementById('dmResults').textContent), null, { timeout: 10000 });
   ok(true, 'its search finds a summit by name');
+  await page.fill('#dmQuery', '');
+  await page.keyboard.press('Escape');                 // leave the search field
+  await page.locator('#dmQuery').blur();
+
+  // A tap on a summit on the map: its card, the same as in the view.
+  const onMap = async (lat, lon) => inApp(page, ([la, lo]) => {
+    const m = window.__skylinear.devMap;
+    const p = m.screenOf(la, lo);
+    const r = document.getElementById('devMap').getBoundingClientRect();
+    return { x: r.left + p.x, y: r.top + p.y };
+  }, [lat, lon]);
+  const target = await inApp(page, () => {
+    const p = window.__skylinear.renderer.peaks.find((q) => q.name);
+    window.__skylinear.devMap.centreOn(p.lat, p.lon);
+    return { lat: p.lat, lon: p.lon, name: p.name };
+  });
+  await page.waitForTimeout(900);
+  const spot = await onMap(target.lat, target.lon);
+  await page.mouse.click(spot.x, spot.y);
+  await page.waitForFunction(() => !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+  const mapCard = await inApp(page, () => document.getElementById('dtName').textContent);
+  ok(mapCard.includes(target.name), `a tap on a summit on the map opens its card (${mapCard})`);
+  ok(await inApp(page, () => {
+    const card = document.getElementById('detailSheet'), map = document.getElementById('devMap');
+    return Number(getComputedStyle(card).zIndex) > Number(getComputedStyle(map).zIndex);
+  }), 'over the map');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  ok(!(await cardOpen(page)) && (await inApp(page, () => window.__skylinear.devMap.isOpen)), 'Escape closes the card, and the map stays');
+  ok(/,/.test(await inApp(page, () => document.getElementById('dmPlace').textContent)), 'the summit is marked on the map, its card under it says where');
+
+  // An aircraft over the map: a tap gives its card too.
+  const plane = await inApp(page, () => {
+    const S = window.__skylinear, c = S.app.pos;
+    const it = { kind: 'aircraft', id: 'a:4ca7e1', hex: '4ca7e1', callsign: 'TST123', reg: 'LN-TST', type: 'B738', desc: 'Boeing 737-800',
+      category: 'A3', lat: c.lat + 0.05, lon: c.lon - 0.06, alt: 9000, ground: false, speed: 0, track: 90, vrate: 0, squawk: null,
+      emergency: null, military: false, at: Date.now() + 600000, source: 'airplanes.live', globe: null };
+    S.traffic.data.aircraft = [it];
+    S.devMap.centreOn(it.lat, it.lon);
+    return { lat: it.lat, lon: it.lon };
+  });
+  await page.waitForFunction(() => window.__skylinear.renderer.traffic.length > 0, null, { timeout: 10000 });
+  await page.waitForTimeout(600);
+  const planeAt = await onMap(plane.lat, plane.lon);
+  await page.mouse.click(planeAt.x, planeAt.y);
+  await page.waitForFunction(() => !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+  const planeCard = await inApp(page, () => document.getElementById('dtName').textContent);
+  ok(/TST123/.test(planeCard), `a tap on an aircraft on the map opens its card (${planeCard})`);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  ok(/TST123/.test(await inApp(page, () => document.getElementById('dmPlace').textContent)), 'and the map follows it, named in its own card');
+  await inApp(page, () => { window.__skylinear.traffic.data.aircraft = []; });
   await page.click('#btnDmClose');
   await page.waitForFunction(() => !window.__skylinear.devMap?.isOpen, null, { timeout: 5000 });
   ok(true, '✕ closes it');

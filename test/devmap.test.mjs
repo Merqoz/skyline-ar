@@ -443,4 +443,137 @@ console.log('devmap.js — the aircraft opened from its card, drawn on the map')
   ok(!texts.slice(n).some(t => t.s === 'X'), 'nothing is named when it has left the feed');
 }
 
+console.log('devmap.js — summit names, and what a tap picks');
+{
+  const texts = [];
+  const mkCtx = () => new Proxy({}, {
+    get: (t, k) => {
+      if (k in t) return t[k];
+      if (k === 'fillText') return (s, x, y) => texts.push({ s, x, y });
+      if (k === 'measureText') return (s) => ({ width: s.length * 6 });
+      return () => ({ addColorStop() {} });
+    },
+    set: (t, k, v) => { t[k] = v; return true; },
+  });
+  const project = (lat, lon) => ({ x: (lon - 7) * 400, y: (63 - lat) * 800 });
+  const seen = [
+    { id: 1, name: 'Romsdalshornet', lat: 62.6, lon: 7.5, ele: 1550, score: 9 },
+    { id: 2, name: 'Bispen', lat: 62.6005, lon: 7.501, ele: 1462, score: 3 },        // lands on Romsdalshornet's name
+    { id: 3, name: 'Kongen', lat: 62.5, lon: 7.65, ele: 1614, score: 5 },
+  ];
+  const hidden = [{ id: 4, name: 'Trollryggen', lat: 62.45, lon: 7.3, ele: 1740, eleGeom: 1740 }];
+  const plane = { id: 'a:1', kind: 'aircraft', pos: { lat: 62.6, lon: 7.5, alt: 9500 }, speed: 220, track: 45, trail: [] };
+  const scene = { peaks: seen, hiddenPeaks: hidden, pois: [{ id: 'p1', name: 'Camp', lat: 62.55, lon: 7.7 }], traffic: [] };
+  const far = M.drawOverlay(mkCtx(), W, H, scene, { project, metresPerPx: () => 50, names: M.namesAt(9) });
+  const drawn = texts.map(t => t.s);
+  ok(drawn.includes('Romsdalshornet') && drawn.includes('Kongen') && drawn.includes('1550 m'), 'summits seen from the viewpoint are named, with their height');
+  ok(!drawn.includes('Bispen'), 'a name that would land on another is left out…');
+  texts.length = 0;
+  M.drawOverlay(mkCtx(), W, H, { ...scene, selectedId: 2 }, { project, metresPerPx: () => 50, names: M.namesAt(9) });
+  ok(texts.some(t => t.s === 'Bispen') && !texts.some(t => t.s === 'Romsdalshornet'), 'unless its card is open: then it wins the place');
+  texts.length = 0;
+  M.drawOverlay(mkCtx(), W, H, scene, { project, metresPerPx: () => 50, names: M.namesAt(9) });
+  ok(far.some(h => h.kind === 'peak' && h.item.id === 2), '…but its summit can still be tapped');
+  ok(!drawn.includes('Trollryggen') && !far.some(h => h.item?.id === 4), 'from afar, the summits out of sight are not drawn');
+  texts.length = 0;
+  const close = M.drawOverlay(mkCtx(), W, H, scene, { project, metresPerPx: () => 50, names: M.namesAt(12) });
+  ok(texts.some(t => t.s === 'Trollryggen') && close.some(h => h.item?.id === 4), 'closer in, they are named too, and can be tapped');
+  ok(JSON.stringify(M.namesAt(7.5)) === JSON.stringify({ seen: false, hidden: false }), 'a whole region: no names');
+
+  const romsdal = project(62.6, 7.5);
+  eq(M.pickAt(close, romsdal.x + 1, romsdal.y)?.item.id, 1, 'a tap on a summit picks it');
+  const nameBox = close.find(h => h.item?.id === 1).box;
+  eq(M.pickAt(close, nameBox.x + nameBox.w - 3, nameBox.y + 4)?.item.id, 1, 'so does a tap on its name');
+  eq(M.pickAt(close, 5, 5), null, 'a tap on open ground picks nothing (the marker is dropped there)');
+  const under = [{ kind: 'peak', item: { id: 'a' }, x: 100, y: 100, r: 14, box: null },
+    { kind: 'peak', item: { id: 'b' }, x: 70, y: 105, r: 14, box: { x: 76, y: 97, w: 60, h: 23 } }];
+  eq(M.pickAt(under, 101, 101)?.item.id, 'a', 'a tap right on a mark picks it, even under another summit’s name');
+  eq(M.pickAt(under, 120, 116)?.item.id, 'b', 'and a tap on the name, away from the mark, picks the named one');
+  const withPlane = M.drawOverlay(mkCtx(), W, H, { ...scene, traffic: [plane] }, { project, metresPerPx: () => 50, names: M.namesAt(12) });
+  eq(M.pickAt(withPlane, romsdal.x + 2, romsdal.y + 2)?.kind, 'traffic', 'an aircraft over a summit is picked before it');
+  const camp = project(62.55, 7.7);
+  eq(M.pickAt(withPlane, camp.x, camp.y + 3)?.item.id, 'p1', 'your own point can be tapped');
+}
+
+console.log('devmap.js and devmap-gl.js — a tap on something picks it, elsewhere drops the marker');
+{
+  const listeners = {};
+  const canvas = {
+    clientWidth: W, clientHeight: H, width: 0, height: 0,
+    getContext: () => new Proxy({}, { get: (t, k) => (k in t ? t[k] : () => ({ addColorStop() {} })), set: (t, k, v) => { t[k] = v; return true; } }),
+    addEventListener: (type, f) => { listeners[type] = f; },
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
+    setPointerCapture() {},
+    classList: { add() {}, remove() {} },
+  };
+  let clock = 5000;
+  globalThis.performance = { now: () => clock };
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  const map = new M.DevMap(canvas, { tileUrl: () => 'x', fetchImpl: async () => ({ ok: false, status: 404 }) });
+  const picks = [], marks = [];
+  map.onPick = (h) => picks.push(h);
+  map.onMarker = (m) => marks.push(m);
+  map.open({ center: { lat: 62.5, lon: 7.7 }, fitRadius: 50000 });
+  map.hits = [{ kind: 'peak', item: { id: 7 }, x: 100, y: 120, r: 14 }];
+  const ev = (x, y, type) => ({ pointerId: 1, clientX: x, clientY: y, type, preventDefault() {} });
+  listeners.pointerdown(ev(103, 118)); clock += 50; listeners.pointerup(ev(103, 118, 'pointerup'));
+  ok(picks.length === 1 && picks[0].item.id === 7 && marks.length === 0, 'on the terrain map, a tap on a summit picks it');
+  clock += 1000;
+  listeners.pointerdown(ev(300, 500)); clock += 50; listeners.pointerup(ev(300, 500, 'pointerup'));
+  ok(picks.length === 1 && marks.length === 1, 'elsewhere it drops the marker, as before');
+  const at = M.fromScreen(map.view, 200, 300, W, H);
+  map.bringTo(at.lat, at.lon, W / 2, 200);
+  const now = map.screenOf(at.lat, at.lon);
+  ok(Math.abs(now.x - W / 2) < 1e-6 && Math.abs(now.y - 200) < 1e-6, 'bringTo moves a spot to where it is wanted on screen');
+  map.close();
+
+  const G = await import('../js/devmap-gl.js');
+  class FakeMap {
+    constructor(opts) {
+      Object.assign(this, { handlers: {}, layout: {}, calls: [] });
+      this.center = { lng: opts.center[0], lat: opts.center[1] };
+      this.zoom = opts.zoom;
+      this.touchZoomRotate = { disableRotation() {} };
+      FakeMap.last = this;
+    }
+    on(t, f) { (this.handlers[t] ??= []).push(f); }
+    fire(t, e) { for (const f of this.handlers[t] ?? []) f(e); }
+    setStyle(st) { this.style = st; }
+    getStyle() { return { layers: [{ id: 'mountain_peak', type: 'symbol', 'source-layer': 'mountain_peak' }, { id: 'place_town', type: 'symbol', 'source-layer': 'place' }] }; }
+    isStyleLoaded() { return true; }
+    setLayoutProperty(id, k, v) { this.layout[id] = v; }
+    getCenter() { return this.center; }
+    getZoom() { return this.zoom; }
+    project([lon, lat]) { return { x: (lon - 7) * 400, y: (63 - lat) * 800 }; }
+    panBy(d) { this.calls.push(['panBy', d]); }
+    resize() {}
+    jumpTo() {}
+  }
+  const overlay = { clientWidth: W, clientHeight: H, width: 0, height: 0,
+    getContext: () => new Proxy({}, { get: (t, k) => (k in t ? t[k] : k === 'measureText' ? (s) => ({ width: s.length * 6 }) : () => ({ addColorStop() {} })), set: (t, k, v) => { t[k] = v; return true; } }) };
+  const gl = new G.GlDevMap({ clientWidth: W, clientHeight: H }, overlay, { demTiles: () => 'x', maplibre: { Map: FakeMap },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ version: 8, sources: {}, layers: [{ id: 'bg', type: 'background' }] }) }) });
+  const glPicks = [], glMarks = [];
+  gl.onPick = (h) => glPicks.push(h);
+  gl.onMarker = (m) => glMarks.push(m);
+  gl.getScene = () => ({ peaks: [{ id: 9, name: 'Kongen', lat: 62.5, lon: 7.9, ele: 1614 }], namesArea: { lat: 62.5, lon: 7.7, radius: 60000 } });
+  gl.open({ center: { lat: 62.5, lon: 7.7 }, fitRadius: 50000 });
+  const fm = FakeMap.last;
+  fm.center = { lng: 7.7, lat: 62.5 };
+  gl.render();
+  const k = fm.project([7.9, 62.5]);
+  fm.fire('click', { point: { x: k.x + 2, y: k.y }, lngLat: { lat: 62.5, lng: 7.9 } });
+  ok(glPicks.length === 1 && glPicks[0].item.name === 'Kongen' && glMarks.length === 0, 'on the detailed map, a click on a summit picks it');
+  fm.fire('click', { point: { x: 5, y: 5 }, lngLat: { lat: 62.9, lng: 7.0 } });
+  ok(glMarks.length === 1, 'and a click on open ground drops the marker');
+  eq(fm.layout.mountain_peak, 'none', 'while it looks at the area the app names, the open map’s own peak labels are hidden');
+  ok(fm.layout.place_town === undefined, 'its other names stay');
+  fm.center = { lng: 12.0, lat: 60.0 };
+  gl.render();
+  eq(fm.layout.mountain_peak, 'visible', 'away from it, they come back');
+  gl.bringTo(62.5, 7.9, 195, 200);
+  ok(JSON.stringify(fm.calls.at(-1)) === JSON.stringify(['panBy', [k.x - 195, k.y - 200]]), 'bringTo eases the spot to where it is wanted');
+}
+
 console.log(`\nDEVMAP: ${pass} checks passed`);

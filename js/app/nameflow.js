@@ -410,6 +410,7 @@ export async function reAnnotatePeaks(epoch = app.epoch, { quiet = false } = {})
   // A saved list refreshed from the network usually changes nothing: say
   // so only when the count does, or the view is new.
   const same = app.peakToast?.epoch === epoch && app.peakToast.count === peaks.length;
+  app.hiddenPeaks = peaks.hidden ?? [];
   renderer.setPeaks(peaks);
   invalidate();
   if (same || quiet) return;

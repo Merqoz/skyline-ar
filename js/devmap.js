@@ -1,7 +1,9 @@
 // ---------------------------------------------------------------------------
 // The big map — a full-screen terrain map for putting the viewpoint
 // anywhere. Drag to move around, pinch / scroll / the buttons to zoom, tap
-// to drop a marker; the app then shows the view from the marker.
+// to drop a marker; the app then shows the view from the marker. A tap on a
+// summit, an aircraft, a ship or one of your points picks it instead
+// (onPick), for its card.
 //
 // It is Web Mercator, north up, drawn from the same Terrarium elevation
 // tiles as the skyline — hillshade over an elevation tint — so it needs no
@@ -243,6 +245,8 @@ export class DevMap {
     this.isOpen = false;
     this.getScene = () => ({});
     this.onMarker = null;
+    this.onPick = null;             // (hit) a summit, aircraft, ship or point was tapped
+    this.hits = [];                 // what the last frame drew that a tap can pick
     this.onView = null;
     this.onUserMove = null;         // the person dragged the map (stops following)
     this.coveredBelow = () => 0;    // px of the map's bottom hidden under the card
@@ -335,6 +339,12 @@ export class DevMap {
     this.setView({ center: { lat, lon }, zoom: this.view.zoom });
   }
 
+  /** Move the map (not the zoom) so that (lat, lon) lands at screen point (x, y). */
+  bringTo(lat, lon, x, y) {
+    const s = this.screenOf(lat, lon);
+    this.setView(panBy(this.view, x - s.x, y - s.y));
+  }
+
   placeMarker(m) {
     this.marker = m ? { lat: m.lat, lon: m.lon, ...(m.name ? { name: m.name } : {}) } : null;
     this.invalidate();
@@ -409,7 +419,9 @@ export class DevMap {
         return;
       }
       lastTap = { ...p, t: now };
-      this.placeMarker(fromScreen(this.view, p.x, p.y, w, h));
+      const hit = pickAt(this.hits, p.x, p.y);
+      if (hit && this.onPick) this.onPick(hit);
+      else this.placeMarker(fromScreen(this.view, p.x, p.y, w, h));
     };
     cv.addEventListener('pointerup', up);
     cv.addEventListener('pointercancel', up);
@@ -576,11 +588,11 @@ export class DevMap {
 
   _overlay(ctx, w, h, scene) {
     const view = this.view;
-    drawOverlay(ctx, w, h, scene, {
+    this.hits = drawOverlay(ctx, w, h, scene, {
       project: (lat, lon) => toScreen(view, lat, lon, w, h),
       metresPerPx: (lat) => metresPerPx(lat, view.zoom),
       marker: this.marker,
-      peakNames: view.zoom >= 10,
+      names: namesAt(view.zoom),
     });
     drawScaleBar(ctx, w, h, metresPerPx(view.center.lat, view.zoom), false, this.coveredBelow());
     label(ctx, 'Terrain Tiles by Mapzen / AWS Open Data', w - 10, h - 8, 'rgba(244,241,234,0.55)',
@@ -589,16 +601,35 @@ export class DevMap {
 }
 
 /**
+ * Which summit names a map shows at a zoom (the 256-px scale): those seen
+ * from the viewpoint from a regional zoom in, the rest once the map is
+ * close enough for them to fit.
+ */
+export const namesAt = (zoom, { seenFrom = 8, hiddenFrom = 11 } = {}) => ({ seen: zoom >= seenFrom, hidden: zoom >= hiddenFrom });
+
+const NAME_FONT = '600 11px Archivo, system-ui, sans-serif';
+const HIDDEN_FONT = '500 10px Archivo, system-ui, sans-serif';
+const HEIGHT_FONT = '500 9px "Martian Mono", ui-monospace, monospace';
+const MAX_HIDDEN = 220;
+
+/**
  * Everything the big map draws over its base map, whichever renderer
  * the base map has: the viewshed (how far the eye reaches from the
  * viewpoint, direction by direction), the slice in view, the viewing
- * distance, visible summits, your points, traffic with trails, you, and the
- * marker. `project(lat, lon)` gives screen pixels; `metresPerPx(lat)` the
- * ground scale; `peakNames` whether to name summits (a detailed base map
- * names them itself).
+ * distance, summits with their names, your points, traffic with trails,
+ * you, and the marker. `project(lat, lon)` gives screen pixels;
+ * `metresPerPx(lat)` the ground scale; `names` { seen, hidden } which summit
+ * names to letter: those seen from the viewpoint (`peaks`), and the others
+ * around (`hiddenPeaks`), drawn quieter. A name that would land on another
+ * is left out; its summit's mark stays.
+ *
+ * Returns what can be tapped — [{ kind: 'peak' | 'traffic' | 'poi', item,
+ * x, y, r, box? }] — for pickAt.
  */
-export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, marker, peakNames = false, light = false }) {
-  const { pos, heading, hfov, maxDist, peaks, pois, traffic, viewshed, focus, layers } = scene;
+export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, marker, names = { seen: false, hidden: false }, light = false }) {
+  const { pos, heading, hfov, maxDist, peaks, hiddenPeaks, pois, traffic, viewshed, focus, layers, selectedId = null } = scene;
+  const hits = [];
+  const placed = [];                     // label boxes, so names do not land on each other
   const pxPerM = pos ? 1 / mpp(pos.lat) : 0;
   // Lines that must stand out: pale with a dark edge on dark relief, the
   // other way round on a light map.
@@ -664,26 +695,20 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
     }
   }
 
-  // summits seen from the viewpoint
-  if (peaks?.length) {
-    for (const p of peaks.slice(0, 80)) {
-      const s = S(p.lat, p.lon);
-      if (s.x < -20 || s.y < -20 || s.x > w + 20 || s.y > h + 20) continue;
-      ctx.fillStyle = 'rgba(244,241,234,0.95)';
-      ctx.strokeStyle = 'rgba(8,10,13,0.8)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(s.x, s.y - 4.4); ctx.lineTo(s.x + 4, s.y + 3); ctx.lineTo(s.x - 4, s.y + 3);
-      ctx.closePath();
-      ctx.fill(); ctx.stroke();
-      if (peakNames && p.name) label(ctx, p.name, s.x + 7, s.y + 4, 'rgba(244,241,234,0.95)',
-        '600 11px Archivo, system-ui, sans-serif', 'left');
-    }
+  // summits: the one whose card is open, then those seen from the viewpoint
+  // (they win a place for their names), then the others around, quieter
+  const first = (p) => (p.id === selectedId ? 1 : 0);
+  const seen = [...(peaks ?? [])].sort((a, b) => first(b) - first(a) || (b.score ?? 0) - (a.score ?? 0));
+  for (const p of seen) drawSummit(ctx, p, S(p.lat, p.lon), { w, h, light, named: names.seen, placed, hits, hidden: false });
+  if (names.hidden && hiddenPeaks?.length) {
+    const others = [...(hiddenPeaks ?? [])].sort((a, b) => first(b) - first(a) || (b.eleGeom ?? 0) - (a.eleGeom ?? 0)).slice(0, MAX_HIDDEN);
+    for (const p of others) drawSummit(ctx, p, S(p.lat, p.lon), { w, h, light, named: names.hidden, placed, hits, hidden: true });
   }
 
   // your own points
   for (const q of pois ?? []) {
     const s = S(q.lat, q.lon);
+    hits.push({ kind: 'poi', item: q, x: s.x, y: s.y, r: 14 });
     ctx.save();
     ctx.translate(s.x, s.y);
     ctx.rotate(Math.PI / 4);
@@ -704,9 +729,10 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
     strokeTrail(ctx, pts, { rgb, top: 0.95, width: 2, halo: !light });
   }
   for (const t of traffic ?? []) {
-    if (t.id === focus?.id) continue;                        // drawn last, on top
     const s = S(t.pos.lat, t.pos.lon);
     if (s.x < -20 || s.y < -20 || s.x > w + 20 || s.y > h + 20) continue;
+    hits.push({ kind: 'traffic', item: t, x: s.x, y: s.y, r: 20 });
+    if (t.id === focus?.id) continue;                        // drawn last, on top
     drawTrafficGlyph(ctx, t, s.x, s.y, 1.5);
   }
   const chosen = focus?.id ? (traffic ?? []).find(t => t.id === focus.id) : null;
@@ -741,6 +767,71 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
     }
     drawPin(ctx, m.x, m.y);
   }
+  return hits;
+}
+
+/**
+ * One summit: its mark (solid when seen from the viewpoint, open when not)
+ * and, when there is room, its name and height. Adds what a tap can pick.
+ */
+function drawSummit(ctx, p, s, { w, h, light, named, placed, hits, hidden }) {
+  if (s.x < -20 || s.y < -20 || s.x > w + 20 || s.y > h + 20) return;
+  const ink = light ? '26,32,44' : '244,241,234', edge = light ? '255,255,255' : '8,10,13';
+  ctx.lineWidth = hidden ? 1.4 : 1;
+  ctx.beginPath();
+  ctx.moveTo(s.x, s.y - 4.4); ctx.lineTo(s.x + 4, s.y + 3); ctx.lineTo(s.x - 4, s.y + 3);
+  ctx.closePath();
+  if (hidden) {
+    ctx.fillStyle = `rgba(${edge},0.55)`;
+    ctx.fill();
+    ctx.strokeStyle = `rgba(${ink},0.8)`;
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = 'rgba(244,241,234,0.95)';
+    ctx.strokeStyle = 'rgba(8,10,13,0.8)';
+    ctx.fill(); ctx.stroke();
+  }
+  const hit = { kind: 'peak', item: p, x: s.x, y: s.y, r: 14, box: null };
+  hits.push(hit);
+  if (!named || !p.name) return;
+  ctx.font = hidden ? HIDDEN_FONT : NAME_FONT;
+  const wn = ctx.measureText(p.name).width;
+  const height = Number.isFinite(p.ele) ? `${Math.round(p.ele)} m` : '';
+  ctx.font = HEIGHT_FONT;
+  const wh = height && !hidden ? ctx.measureText(height).width : 0;
+  const box = { x: s.x + 6, y: s.y - 8, w: Math.max(wn, wh) + 6, h: wh ? 23 : 13 };
+  if (box.x + box.w > w - 4 || placed.some(o => boxesMeet(o, box))) return;
+  placed.push(box);
+  hit.box = box;
+  const halo = `rgba(${edge},${light ? 0.9 : 0.75})`;
+  label(ctx, p.name, s.x + 7, s.y + 3, `rgba(${ink},${hidden ? 0.72 : 0.97})`, hidden ? HIDDEN_FONT : NAME_FONT, 'left', halo);
+  if (wh) label(ctx, height, s.x + 7, s.y + 14, `rgba(${ink},0.75)`, HEIGHT_FONT, 'left', halo);
+}
+
+const boxesMeet = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+const ON_MARK_PX = 9;     // a tap this close to a mark is on it, whatever name lies over it
+
+/**
+ * What a tap at (x, y) picks of the `hits` the overlay drew, or null.
+ * Aircraft and ships come first — they are small and they move — then your
+ * points, then summits. Within each: a mark tapped right on, then a name
+ * tapped, then the nearest mark within reach (of marks a few pixels apart,
+ * the one whose name is shown).
+ */
+export function pickAt(hits, x, y) {
+  const order = { traffic: 0, poi: 1, peak: 2 };
+  let best = null, bestKey = Infinity;
+  for (const hit of hits ?? []) {
+    const d = Math.hypot(hit.x - x, hit.y - y);
+    const b = hit.box;
+    const onName = !!b && x >= b.x - 4 && x <= b.x + b.w + 4 && y >= b.y - 4 && y <= b.y + b.h + 4;
+    if (d > hit.r && !onName) continue;
+    const near = d <= ON_MARK_PX ? d + (b ? 0 : 3) : onName ? ON_MARK_PX + 4 : ON_MARK_PX + 4 + d + (b ? 0 : 4);
+    const key = order[hit.kind] * 1000 + near;
+    if (key < bestKey) { bestKey = key; best = hit; }
+  }
+  return best;
 }
 
 /**

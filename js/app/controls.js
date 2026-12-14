@@ -111,8 +111,12 @@ export function startMapGestures() {
     // + and − zoom it, Escape closes it. Nothing reaches the view behind.
     if (devMapOpen()) {
       if (e.target.closest?.('input, textarea, select')) return;           // typing a search
-      if (e.key === 'Escape') closeDevMap({ back: true });
-      else devMap.handleKey(e);
+      // A card opened from the map closes first, then the map.
+      if (e.key === 'Escape') {
+        if (ui.poiEditorOpen) ui.closePoiEditor();
+        else if (ui.detailOpen) ui.closeDetail();
+        else closeDevMap({ back: true });
+      } else if (!ui.detailOpen && !ui.poiEditorOpen) devMap.handleKey(e);
       return;
     }
     const k = e.key.toLowerCase();

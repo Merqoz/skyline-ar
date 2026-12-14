@@ -366,7 +366,8 @@ const nameRank = (p) => (p.source !== 'kartverket' ? 0 : p.tags?.ssrType === 'fj
 /**
  * Enrich raw peaks with geometry relative to the observer, fill missing
  * elevations from the DEM, run visibility tests, and return the visible
- * ones, highest first.
+ * ones, highest first — with `.hidden` on the list: the named summits in
+ * range that cannot be seen (and stand in for no false peak).
  *
  * Every summit is tested, not just the highest: from a valley floor the tops
  * that can be seen are the near walls' own, often lower than the distant
@@ -425,13 +426,18 @@ export async function annotatePeaks(rawPeaks, store, horizon, {
 
   const visible = deduped.filter(p => p.visible);
   // A named summit hidden behind a top of its own mountain: its name on that top.
+  let named = new Set();
   if (behindTops) {
     const hidden = deduped.filter(p => !p.visible && p.name);
     if (hidden.length) {
-      visible.push(...await falsePeaks(store, horizon, hidden, visible));
+      const stand = await falsePeaks(store, horizon, hidden, visible);
+      named = new Set(stand.map(p => p.id));
+      visible.push(...stand);
       visible.sort((a, b) => (b.eleGeom ?? 0) - (a.eleGeom ?? 0));
     }
   }
+  // The named summits left out of sight, for the big map to letter more quietly.
+  visible.hidden = deduped.filter(p => !p.visible && p.name && !named.has(p.id));
   for (const p of visible) {
     // Label priority. "Relief" is how far the summit stands clear of the
     // horizon a couple of degrees to either side — a cheap prominence proxy.

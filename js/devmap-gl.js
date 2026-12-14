@@ -11,12 +11,19 @@
 // shading from the tiles the skyline already caches.
 //
 // It has the same surface as DevMap — open, close, marker, zoomBy, centreOn,
-// handleKey, getScene, onMarker — plus flyTo for search results and setBase.
+// bringTo, handleKey, getScene, onMarker, onPick — plus flyTo for search
+// results and setBase.
+//
+// Summit names come from the app (seen from the viewpoint, and the others
+// around), so the open map's own peak labels are hidden while the map looks
+// at the area the app has names for. Kartverket's topo map letters its own
+// names into the picture, so there the app draws the marks alone.
 // Zoom figures outside this file use the 256-px scale DevMap uses; MapLibre
 // counts one less (its tiles are 512 px), converted at the edges here.
 // ---------------------------------------------------------------------------
 
-import { drawOverlay, drawScaleBar, frameView, metresPerPx, zoomToFit, MIN_ZOOM } from './devmap.js';
+import { drawOverlay, drawScaleBar, frameView, metresPerPx, namesAt, pickAt, zoomToFit, MIN_ZOOM } from './devmap.js';
+import { haversine } from './geo.js';
 import { zoomFor } from './places.js';
 
 export const BASEMAPS = {
@@ -108,6 +115,9 @@ export class GlDevMap {
     this.lastView = null;
     this.getScene = () => ({});
     this.onMarker = null;
+    this.onPick = null;            // (hit) a summit, aircraft, ship or point was tapped
+    this.hits = [];                // what the overlay drew that a tap can pick
+    this.ownPeakLabels = null;     // the open map's own peak label layers: shown or not
     this.onNotice = null;          // (text) when a base map could not be had
     this.onUserMove = null;        // the person dragged the map (stops following)
     this.coveredBelow = () => 0;   // px of the map's bottom hidden under the card
@@ -175,7 +185,12 @@ export class GlDevMap {
     this.map.on('move', () => this.invalidate());
     this.map.on('dragstart', () => this.onUserMove?.());
     this.map.on('resize', () => this.invalidate());
-    this.map.on('click', (e) => this.placeMarker({ lat: e.lngLat.lat, lon: e.lngLat.lng }));
+    this.map.on('click', (e) => {
+      const hit = e.point ? pickAt(this.hits, e.point.x, e.point.y) : null;
+      if (hit && this.onPick) this.onPick(hit);
+      else this.placeMarker({ lat: e.lngLat.lat, lon: e.lngLat.lng });
+    });
+    this.map.on('styledata', () => { this.ownPeakLabels = null; });
     this.map.on('error', (e) => this._onError(e));
     this.map.on('sourcedata', (e) => { if (e.sourceId === 'topo' && e.tile) this.topo.ok = true; });
     this._applyBase(this.base);
@@ -282,6 +297,12 @@ export class GlDevMap {
     this.map.easeTo({ center: [lon, lat], duration: 350 });
   }
 
+  /** Ease the map (not the zoom) so that (lat, lon) lands at screen point (x, y). */
+  bringTo(lat, lon, x, y) {
+    const s = this.map.project([lon, lat]);
+    this.map.panBy([s.x - x, s.y - y], { duration: 350 });
+  }
+
   /** Go to a search result: its whole extent when it has one. */
   flyTo(r) {
     const z = zoomFor(r, Math.min(this.container.clientWidth, this.container.clientHeight)) - 1;
@@ -349,13 +370,36 @@ export class GlDevMap {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     const z = map.getZoom() + 1;
-    drawOverlay(ctx, w, h, this.getScene() ?? {}, {
+    const scene = this.getScene() ?? {};
+    this._showOwnPeakLabels(!coversCentre(scene.namesArea, map.getCenter()));
+    this.hits = drawOverlay(ctx, w, h, scene, {
       project: (lat, lon) => { const p = map.project([lon, lat]); return { x: p.x, y: p.y }; },
       metresPerPx: (lat) => metresPerPx(lat, z),
       marker: this.marker,
-      peakNames: !this.light,                                // a detailed base names them itself
+      // The topo map letters its own names into the picture.
+      names: this.base === 'topo' ? { seen: false, hidden: false } : namesAt(z),
       light: this.light,
     });
     drawScaleBar(ctx, w, h, metresPerPx(map.getCenter().lat, z), this.light, this.coveredBelow());
   }
+
+  /** Show or hide the open map's own summit labels (its mountain_peak layers). */
+  _showOwnPeakLabels(show) {
+    const map = this.map;
+    if (!map?.isStyleLoaded?.()) return;
+    if (!this.ownPeakLabels) {
+      const ids = (map.getStyle()?.layers ?? []).filter(l => l.type === 'symbol' && l['source-layer'] === 'mountain_peak').map(l => l.id);
+      this.ownPeakLabels = { ids, shown: null };
+    }
+    if (this.ownPeakLabels.shown === show) return;
+    this.ownPeakLabels.shown = show;
+    for (const id of this.ownPeakLabels.ids) {
+      try { map.setLayoutProperty(id, 'visibility', show ? 'visible' : 'none'); } catch { /* the style changed under us */ }
+    }
+  }
+}
+
+/** Is the map's centre ({ lat, lng }) inside the circle the app has summit names for? */
+function coversCentre(area, c) {
+  return !!area && haversine(area.lat, area.lon, c.lat, c.lng) < area.radius;
 }

@@ -1,12 +1,12 @@
 // ---------------------------------------------------------------------------
 // The maps: the small one in the corner and the big one, its markers and
-// following, its search (places, summits, your points, coordinates) and its
-// base maps.
+// following, its search (places, summits, your points, coordinates), its
+// base maps, and what a tap on a summit, aircraft, ship or point opens.
 // ---------------------------------------------------------------------------
 
 import { FALLBACK_TILE_HOST, settings } from '../config.js';
 import { DEG, bearing, destPoint, fmtElev, haversine } from '../geo.js';
-import { compassWords, fmtCoords, fmtKm, situation, trafficSubject } from '../details.js';
+import { compassWords, fmtCoords, fmtKm, peakSubject, poiSubject, situation, trafficSubject } from '../details.js';
 import { DevMap, outsideBox } from '../devmap.js';
 import { GlDevMap, hasWebGL, loadMapLibre } from '../devmap-gl.js';
 import { PlaceSearch, searchTrouble } from '../places.js';
@@ -93,10 +93,13 @@ const devScene = () => {
     hfov: app.lastResult?.hfov,
     maxDist: settings.maxDist,
     peaks: renderer.peaks,
+    hiddenPeaks: app.hiddenPeaks,
+    namesArea: app.rawPeaks ? app.peakArea : null,
     pois: renderer.pois,
     traffic: renderer.traffic,
     viewshed: viewshedRing(),
     focus: it && app.pos ? { id: it.id, title: mapFocus.title || trafficSubject(it).title, sub: focusSub(it) } : null,
+    selectedId: renderer.selectedId,
     layers: noGps.layers?.map ? [noGps.layers.map] : [],
   };
 };
@@ -108,6 +111,7 @@ const cardCover = () => {
 for (const m of [terrainMap]) {
   m.getScene = devScene;
   m.onMarker = (mk) => describeDevMarker(mk);
+  m.onPick = (hit) => pickOnMap(hit);
   m.coveredBelow = cardCover;
 }
 
@@ -128,6 +132,7 @@ async function chooseDevMap() {
     glMap.getScene = devScene;
     glMap.coveredBelow = cardCover;
     glMap.onMarker = (mk) => describeDevMarker(mk);
+    glMap.onPick = (hit) => pickOnMap(hit);
     glMap.onNotice = (text) => ui.toast(text, { ttl: 5000 });
     glMap.marker = devMap.marker;
     glMap.lastView = devMap.view;
@@ -272,10 +277,65 @@ setInterval(() => {
   devMap.frameTo([app.pos, { lat: it.pos.lat, lon: it.pos.lon }], { pad, maxZoom: devMap.view.zoom, slack: 0.35 });
 }, 1000);
 
-/** The aircraft or ship of an open card, on the big map. */
+/** The aircraft or ship of an open card, on the big map (already open: there). */
 export function showOnMap(s) {
+  if (devMap.isOpen) {
+    ui.closeDetail();
+    focusTraffic(s);
+    return;
+  }
   openDevMap({ focus: s });
 }
+
+/** Ring and follow an aircraft or ship on the open map, framed with you. */
+function focusTraffic(s) {
+  setMapFocus(s);
+  devMap.placeMarker(null);
+  syncFollowButton();
+  describeFocus();
+  const it = focusItem();
+  if (it && app.pos) devMap.frameTo([app.pos, { lat: it.pos.lat, lon: it.pos.lon }], { pad: mapPad(), maxZoom: devMap.view.zoom, slack: 0.35 });
+}
+
+// ---- a tap on a summit, an aircraft, a ship or one of your points ----------------
+
+/**
+ * Something tapped on the big map becomes its focus — an aircraft or ship
+ * ringed and followed, a summit or point marked — and its card opens over
+ * the map: the same card as in the view, with what you can do from there.
+ */
+function pickOnMap(hit) {
+  if (!app.horizon) return;
+  hideResults();
+  showBases(false);
+  if (hit.kind === 'traffic') {
+    const s = trafficSubject(hit.item);
+    setMapFocus(s);
+    devMap.placeMarker(null);
+    syncFollowButton();
+    openDetail(s);
+    keepAboveCard(s.lat, s.lon);
+    return;
+  }
+  const s = hit.kind === 'peak' ? peakSubject(hit.item) : poiSubject(hit.item);
+  if (mapFocus.id) { clearMapFocus(); syncFollowButton(); }
+  devMap.placeMarker({ lat: s.lat, lon: s.lon, name: s.title });
+  openDetail(s);
+  keepAboveCard(s.lat, s.lon);
+}
+
+/** With a card over the map, move the map so (lat, lon) shows in the strip above the card. */
+function keepAboveCard(lat, lon) {
+  requestAnimationFrame(() => {
+    if (!devMap.isOpen) return;
+    const { w } = devMap.size();
+    const top = 110, bottom = Math.max(top + 80, ui.detailOpen ? ui.detailTop() : window.innerHeight);
+    const at = devMap.screenOf(lat, lon);
+    if (at.y > top + 10 && at.y < bottom - 30 && at.x > 40 && at.x < w - 70) return;    // in sight already
+    devMap.bringTo(lat, lon, w / 2, (top + bottom) / 2);
+  });
+}
+
 
 /**
  * Close the big map. `back`: it was opened from an aircraft's or ship's

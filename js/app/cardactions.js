@@ -16,7 +16,7 @@ import { recomputeView } from './viewpoint.js';
 import { openPoiDraft, openPoiForEdit } from './points.js';
 import { sameDay, sunMoment } from './sunbar.js';
 import { pointAt, select } from './cards.js';
-import { showOnMap } from './bigmap.js';
+import { closeDevMap, devMapOpen, showOnMap } from './bigmap.js';
 
 ui.onDetailClosed = () => {
   const s = app.detail;
@@ -144,6 +144,7 @@ ui.onDetailAction = (id) => {
     ui.closeDetail();
     openPoiForEdit(shown ?? { ...raw, dist: haversine(app.pos.lat, app.pos.lon, raw.lat, raw.lon) });
   } else if (id === 'go') {
+    if (devMapOpen()) closeDevMap();               // from a card opened on the big map
     standAt(s);
   } else if (id === 'share') {
     shareSubject(s);
