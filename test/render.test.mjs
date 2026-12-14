@@ -179,13 +179,18 @@ for (const [label, az, el, roll] of aims) {
       assert(Number.isFinite(out.heading) && Number.isFinite(out.pitch), `${label}: bad aim readout`);
       for (const hit of out.peakHits) {
         assert(Number.isFinite(hit.x) && Number.isFinite(hit.y), `${label}: bad peak hit position`);
+        // A name stands straight above (or, up in a corner, below) its summit: its leader is vertical.
+        if (hit.box) assert(Math.abs(hit.box.x + hit.box.w / 2 - hit.x) < 1e-6, `${label}: a summit's name pushed aside`);
+      }
+      for (const hit of out.placeHits ?? []) {
+        if (hit.box) assert(Math.abs(hit.box.x + hit.box.w / 2 - hit.x) < 1e-6, `${label}: a place's name pushed aside`);
       }
       for (const hit of out.poiHits ?? []) {
         assert(Number.isFinite(hit.x) && Number.isFinite(hit.y), `${label}: bad point hit position`);
       }
     }
   }
-  ok(true, `${label} — ar + virtual, three zoom levels`);
+  ok(true, `${label} — ar + virtual, three zoom levels, every name straight over its summit or place`);
 }
 
 console.log('renderer.js — the sun layer at every hour of the day');
@@ -406,6 +411,30 @@ console.log('renderer.js — the user\'s own points');
       'and a two-line tag on either side of it');
     renderer.peaks = savedPeaks; renderer.places = savedPlaces; renderer.pois = savedPois;
     renderer.traffic = [];
+
+    // Names stand straight over what they name, even out by the buttons:
+    // never pushed aside onto a slanting leader.
+    {
+      const saved = [renderer.peaks, renderer.places];
+      renderer.peaks = [
+        { id: 'e:right', name: 'Kanttind', kind: 'peak', ele: 1500, az: 194, angle: 1.5, dist: 8000 },   // under the buttons
+        { id: 'e:left', name: 'Venstrefjellet', kind: 'peak', ele: 1400, az: 167, angle: 1.5, dist: 9000 },
+        { id: 'e:mid', name: 'Midtre', kind: 'peak', ele: 1300, az: 180, angle: 1.5, dist: 7000 },
+        { id: 'e:off', name: 'Utafor', kind: 'peak', ele: 1200, az: 199, angle: 1.5, dist: 7000 },       // just out of the frame
+      ];
+      renderer.places = [{ id: 'e:town', name: 'Kantvika', kind: 'town', az: 193.5, angle: -0.6, dist: 9000 }];
+      const rr = renderer.render({ basis: basisFor(180, 0, 0), focal: 680, mode: 'ar', settings: { ...settings, showNameEdges: false } });
+      const byId = Object.fromEntries(rr.peakHits.map(hh => [hh.peak.id, hh]));
+      const right = byId['e:right'], left = byId['e:left'];
+      ok(right?.box && right.x > canvas.clientWidth - 66 && Math.abs(right.box.x + right.box.w / 2 - right.x) < 1e-6 && right.box.y + right.box.h < right.y,
+        `a summit out under the buttons keeps its name straight above it (at ${right?.x.toFixed(0)} px)`);
+      ok(left?.box && left.box.x < 8 && Math.abs(left.box.x + left.box.w / 2 - left.x) < 1e-6,
+        'one by the left edge too, its name running off the edge rather than aside');
+      ok(!byId['e:off'], 'a summit just out of the frame gets no name in the view');
+      const town = rr.placeHits.find(hh => hh.place.id === 'e:town');
+      ok(town?.box && Math.abs(town.box.x + town.box.w / 2 - town.x) < 1e-6, 'a town out by the buttons: its name straight over its dot');
+      renderer.peaks = saved[0]; renderer.places = saved[1];
+    }
   }
 
   // The line itself: breaks, dashes, halos under lines, fading to the tail.

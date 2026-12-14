@@ -127,7 +127,7 @@ skyline-ar/
     ├── status.test.mjs       the Settings status lines for names, trails and roads, and live traffic, and what Test found, word for word, 63 checks
     ├── traffic.test.mjs      traffic feed, trails and where each one was before the view opened, the whole path, motion and visibility, 173 checks
     ├── relay.test.mjs        the relay against fake upstreams, ship and aircraft tracks and whole paths too, 96 checks
-    ├── render.test.mjs       headless draw test, side notes for traffic and names (clear of the crosshair and the tag), trails and roads too, 70 scenarios
+    ├── render.test.mjs       headless draw test, every name straight over its summit or place, side notes for traffic and names (clear of the crosshair and the tag), trails and roads too, 74 scenarios
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, the times along a whole path, 168 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
@@ -251,8 +251,12 @@ and beyond the border from OpenStreetMap (see
   the top edge of a ridge in front of it (where ground well behind it
   disappears over it — the edges the ridge lines are drawn from), within
   30 m. A name in the middle of a mountain face is left out of the view;
-  the big map still letters it among the summits around. Where names crowd,
-  a label moves up a row on a longer leader rather than drop out.
+  the big map still letters it among the summits around. Each name stands
+  **straight above its summit** on a vertical line, never pushed aside —
+  out by the screen's edge it slides off with its summit as you turn, rather
+  than leaning in on a slanting line. Where names crowd, a label moves up a
+  row on a longer line rather than drop out. Town and water names stand
+  straight over their places the same way.
 - **Small tops and hills** — knolls, rises and humps on a ridge (Kartverket's
   *haug*, *høyde*, *ås*, *berg*, *hei*; OpenStreetMap's `natural=hill`).
   Smaller, under an open triangle; they give way to the summits. They are

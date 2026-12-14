@@ -852,13 +852,16 @@ export class Renderer {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    // Keep labels clear of the screen edges and of the button columns, so
-    // a summit name never ends up unreadable under a control.
+    // Each name stands straight above its summit, on a vertical leader, and
+    // is never pushed aside — so it is plain which summit it names. Near an
+    // edge it leaves the screen with its summit as the view turns. Only up
+    // in the corners, under the readout or the buttons, does it hang
+    // straight below its summit instead.
     const CHROME = 66, CHROME_TOP = 150;
     let rank = 0;
     for (const p of ordered) {
       const s = P(dirFromAzEl(p.az, p.angle));
-      if (!s || s.x < -30 || s.x > w + 30 || s.y < -20 || s.y > h + 20) continue;
+      if (!s || s.x < 0 || s.x > w || s.y < -20 || s.y > h + 20) continue;
 
       // Small tops (natural=hill) are lettered smaller under an open mark,
       // the way a map sets a knoll below a summit.
@@ -885,14 +888,11 @@ export class Renderer {
       let box = null;
       for (let tier = 0; tier < 3 && !box; tier++) {
         const lift = tier * (bh + 6);
-        let lx = clamp(s.x, bw / 2 + 8, w - bw / 2 - 8);
         let ly = s.y - 16 - bh - lift;                // top of the label block
-        if (ly < CHROME_TOP && (lx + bw / 2 > w - CHROME || lx - bw / 2 < CHROME)) ly = s.y + 16 + lift;
+        if (ly < CHROME_TOP && (s.x + bw / 2 > w - CHROME || s.x - bw / 2 < CHROME)) ly = s.y + 16 + lift;
         if (ly < 8) ly = s.y + 16 + lift;
         ly = Math.min(ly, h - this.insets.bottom - bh - 6);
-        if (lx + bw / 2 > w - CHROME) lx = w - CHROME - bw / 2 - 4;
-        if (lx - bw / 2 < 8) lx = bw / 2 + 8;
-        const b = { x: lx - bw / 2, y: ly, w: bw, h: bh };
+        const b = { x: s.x - bw / 2, y: ly, w: bw, h: bh };
         if (isSel || !placed.some(o => overlaps(b, o))) box = b;
       }
       // No room at any height: the summit is still there to tap.
@@ -968,21 +968,20 @@ export class Renderer {
   _drawPlaces(ctx, P, w, h, placed, settings = {}) {
     const hits = [];
     const floor = h - this.insets.bottom;
-    const CHROME = 66;
     const reach = this.horizon?.maxDist ?? 50000;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
     for (const p of this.places) {                    // best first
       if (!placeShown(p.kind, settings)) continue;
       const s = P(dirFromAzEl(p.az, p.angle));
-      if (!s || s.x < -20 || s.x > w + 20 || s.y < -20 || s.y > h + 20) continue;
+      if (!s || s.x < 0 || s.x > w || s.y < -20 || s.y > h + 20) continue;
 
       const sel = this.selectedPlaceId === p.id;
       const st = PLACE_STYLE[p.kind] ?? PLACE_STYLE.village;
       setFont(ctx, st.weight, st.size, F_UI, 'normal', st.italic ? 'italic' : '');
       setTracking(ctx, st.track);
       const tw = ctx.measureText(p.name).width;
-      const cx = clamp(s.x, tw / 2 + 6, w - CHROME - tw / 2 - 4);
+      const cx = s.x;          // straight over its place, never pushed aside, as a summit's
       // Seen from the water everything stands on one line, the horizon: a
       // name that would land on another one's moves up a row (two at most)
       // on a short leader, rather than drop out. Row 0: on a dot the name
