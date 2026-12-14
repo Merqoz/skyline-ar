@@ -99,7 +99,10 @@ skyline-ar/
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, 120 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
     ├── nogps.test.mjs        tracking without GPS on a synthetic fjord: motion filter, sensor, camera contour, snow, fixes, a run found by itself, 91 checks
-    └── integration.test.mjs  mocked-network data flow (npm test)
+    ├── integration.test.mjs  mocked-network data flow (npm test)
+    └── browser/              the app itself in headless Chromium, on made-up terrain and names:
+                              starting, names, the crosshair tag and cards, the sun, your points,
+                              Settings, the big map, keys, leaving and starting again (npm run test:browser)
 ```
 
 ## Run it (2 minutes)
@@ -949,6 +952,7 @@ orientation matrices, the auto-align solver) has a test suite:
 ```bash
 npm test        # ~1150 checks: maths, summit and place names, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
+npm run test:browser   # the app itself in a headless browser, 33 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ## Troubleshooting
