@@ -138,9 +138,9 @@ const DEFAULTS = {
   includeUnnamed: false,
   photoTerrain: true,      // the 3D view drawn photo-like on the GPU (photoview.js)
   showHills: true,         // small tops (natural=hill), with the summit names
-  kartverketNames: true,   // in Norway, Kartverket's summits when the name servers fail (kartverket.js)
+  namesSource: 'kartverket',  // names in Norway: 'kartverket' first, or 'osm' first; the other stands in (nameflow.js)
   showTowns: true,         // towns and villages (placenames.js)
-  showIslands: true,       // islands, fjords, sounds and headlands (placenames.js)
+  showIslands: true,       // islands, fjords, sounds, headlands and lakes (placenames.js)
   lastLat: null,
   lastLon: null,
 };
@@ -152,9 +152,24 @@ export const settings = loadSettings();
 function loadSettings() {
   try {
     const raw = localStorage.getItem(LS_KEY);
-    if (raw) return { ...DEFAULTS, ...JSON.parse(raw) };
+    if (raw) return upgradeSettings({ ...DEFAULTS, ...JSON.parse(raw) });
   } catch (_) { /* private mode etc. — run on defaults */ }
   return { ...DEFAULTS };
+}
+
+/**
+ * Settings saved by an earlier version, in this one's terms. 1.21–1.22 had
+ * a switch for Kartverket's names standing in when OpenStreetMap failed;
+ * whoever switched it off wanted OpenStreetMap's names, and keeps them
+ * first.
+ */
+export function upgradeSettings(s) {
+  if ('kartverketNames' in s) {
+    if (s.kartverketNames === false) s.namesSource = 'osm';
+    delete s.kartverketNames;
+  }
+  if (s.namesSource !== 'osm') s.namesSource = 'kartverket';
+  return s;
 }
 
 export function saveSettings() {

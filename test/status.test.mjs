@@ -57,8 +57,8 @@ console.log('names — trouble');
 
 console.log('names — from Kartverket');
 {
-  const kv = { named: 188, source: 'Kartverket', at: AT(12, 21), saved: false, fallback: true };
-  const base = { summits: kv, radiusM: 60000, asked: ASKED, now: NOW, kartverket: { trouble: null } };
+  const kv = { named: 188, source: 'Kartverket', at: AT(12, 21), saved: false, fallback: true, abroad: true };
+  const base = { summits: kv, radiusM: 60000, asked: ASKED, now: NOW, kartverket: { trouble: null, first: false } };
   eq(S.namesStatus(base), `188 named summits within 60 km, from Kartverket’s place-name register at 12:21. The OpenStreetMap name servers did not answer. Its names end at Norway’s border.${TAIL}`,
     'standing in: from where, and why');
   has(S.namesStatus({ ...base, summits: { ...kv, fallback: false, saved: true, at: AT(9, 5, -11) } }),
@@ -66,9 +66,36 @@ console.log('names — from Kartverket');
   has(S.namesStatus({ ...base, trouble: { kind: 'failed', error: 'x', retryAt: AT(12, 30), missing: 'places' } }),
     'Its names end at Norway’s border. The name servers did not answer (x) — town and island names are missing. Asking again at 12:30.',
     'with the places still missing, the servers’ trouble instead');
-  has(S.namesStatus({ asked: ASKED, now: NOW, trouble: { kind: 'failed', error: 'x', missing: 'names' }, kartverket: { trouble: { error: 'HTTP 503' } } }),
+  ok(!S.namesStatus({ ...base, summits: { ...kv, abroad: false } }).includes('border'), 'a circle all in Norway: no word of the border');
+  has(S.namesStatus({ asked: ASKED, now: NOW, trouble: { kind: 'failed', error: 'x', missing: 'names' }, kartverket: { trouble: { error: 'HTTP 503' }, first: false } }),
     'Kartverket’s place-name register could not be asked either (HTTP 503).', 'when Kartverket could not be asked either');
-  ok(!S.namesStatus({ asked: ASKED, now: NOW, kartverket: null }).includes('Kartverket'), 'switched off: not mentioned');
+  ok(!S.namesStatus({ asked: ASKED, now: NOW, kartverket: { trouble: null, first: true } }).includes('Kartverket'), 'nothing to say of it: not mentioned');
+}
+
+console.log('names — Kartverket first');
+{
+  const kv = { named: 1204, source: 'Kartverket', at: AT(12, 21), saved: false, abroad: false };
+  const base = { summits: kv, radiusM: 60000, asked: ASKED, now: NOW, kartverket: { trouble: null, first: true } };
+  eq(S.namesStatus(base), `1 204 named summits within 60 km, from Kartverket’s place-name register at 12:21.${TAIL}`,
+    'all in Norway: where from, and when');
+  has(S.namesStatus({ ...base, summits: { ...kv, abroad: true, osmFrom: 'overpass-api.de', osmFor: 'abroad' } }),
+    'at 12:21. Beyond the border, from OpenStreetMap via overpass-api.de.', 'beyond the border: OpenStreetMap’s, and via where');
+  has(S.namesStatus({ ...base, summits: { ...kv, osmFrom: 'overpass-api.de', osmFor: 'unnamed' } }),
+    'at 12:21. Unnamed tops from OpenStreetMap via overpass-api.de.', 'unnamed tops: OpenStreetMap’s');
+  has(S.namesStatus({ ...base, summits: { ...kv, abroad: true, osmFrom: 'x.org', osmFor: 'both' } }),
+    'Beyond the border, and unnamed tops, from OpenStreetMap via x.org.', 'both');
+  has(S.namesStatus({ ...base, summits: { ...kv, abroad: true }, trouble: { kind: 'failed', error: 'x', retryAt: AT(12, 30), missing: 'abroad' } }),
+    'Its names end at Norway’s border. The name servers did not answer (x) — names beyond the border are missing. Asking again at 12:30.',
+    'beyond the border missing: said so, and when again');
+  has(S.namesStatus({ ...base, places: { count: 412, source: 'Kartverket', abroadFrom: 'overpass-api.de' } }),
+    '412 names of towns, islands and fjords around, from Kartverket, and beyond the border from OpenStreetMap.', 'places: from Kartverket, and beyond the border');
+  has(S.namesStatus({ ...base, places: { count: 3, source: 'Kartverket', abroadFrom: 'GeoNames (place pack)' } }),
+    'and beyond the border from GeoNames (place pack).', 'beyond the border from the place pack');
+  has(S.namesStatus({ ...base, summits: { ...kv, source: 'overpass-api.de' }, kartverket: { trouble: { error: 'HTTP 503' }, first: true } }),
+    'Kartverket’s place-name register could not be asked (HTTP 503), so the names are OpenStreetMap’s.', 'Kartverket down: OpenStreetMap’s names, and why');
+  has(S.namesStatus({ ...base, summits: { ...kv, saved: true }, kartverket: { trouble: { error: 'HTTP 503' }, first: true } }),
+    'Kartverket’s place-name register could not be asked just now (HTTP 503).', 'Kartverket down, its saved names up');
+  eq(S.MISSING.abroad.what, 'Names beyond the border', 'what a toast calls it');
 }
 
 console.log('live traffic');

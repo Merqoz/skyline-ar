@@ -63,10 +63,11 @@ skyline-ar/
 │   ├── placepack.js        your own place pack: towns, islands and the names on the water, from GeoNames
 │   ├── overpass.js         the one door to the name servers: one question at a time, waits, daily cap
 │   ├── names.js            the one question for an area's names (summits and places), and its answer
-│   ├── kartverket.js       Norway's own names (Kartverket's register) when the name servers cannot answer
+│   ├── kartverket.js       Norway's own names (Kartverket's register): summits, towns, the water, lakes
+│   ├── norway.js           Norway's land border: which names are Kartverket's, which OpenStreetMap's
 │   ├── peaks.js            named summits and small tops: reading them, saved answers, visibility
 │   ├── falsepeaks.js       a summit hidden behind a top of its own mountain, named on that top
-│   ├── placenames.js       towns, islands, fjords, sounds: reading them, visibility
+│   ├── placenames.js       towns, islands, fjords, sounds, lakes: reading them, visibility
 │   ├── photoview.js        the photo-like 3D view: a WebGL2 shader over the horizon's own ray samples
 │   ├── sensors.js          device orientation → camera basis, GPS
 │   ├── camera.js           rear camera stream
@@ -105,13 +106,14 @@ skyline-ar/
     ├── falsepeaks.test.mjs   a summit behind its own false peak, the 1 000 m and 30 m rules, Kartverket names moved to their top, 30 checks
     ├── overpass.test.mjs     the polite name-server client: spacing, waits, status page, daily cap, which server holds which region, 108 checks
     ├── names.test.mjs        the one question per area, with and without a summit pack, 48 checks
-    ├── kartverket.test.mjs   Kartverket's register: municipality boxes, the questions, paging and splitting, failures, 52 checks
+    ├── kartverket.test.mjs   Kartverket's register: municipality boxes, the questions, summits, towns and water, paging and splitting, failures, the setting, 73 checks
+    ├── norway.test.mjs       Norway's border: which side, how far, when a view reaches over it, Kartverket's names joined with OpenStreetMap's, 19 checks
     ├── peakpack.test.mjs     the summit pack: index, tiles a circle needs, gzip, stale and missing packs, 44 checks
     ├── placepack.test.mjs    the place pack: two layers, each kind's reach, GeoNames credit on cards, packs beside the app, 53 checks
-    ├── placenames.test.mjs   towns, islands and fjords: the answer, a boat in a fjord, 34 checks
+    ├── placenames.test.mjs   towns, islands, fjords and lakes: the answer, a boat in a fjord, a lake at its own height, 37 checks
     ├── photoview.test.mjs    the photo-like view without a GPU: snow line, ray schedule, the per-pixel lookup, 23 checks
-    ├── cards.test.mjs        every word and figure on the cards and the tag beside the crosshair, 167 checks
-    ├── status.test.mjs       the Settings status lines for names and live traffic, word for word, 34 checks
+    ├── cards.test.mjs        every word and figure on the cards and the tag beside the crosshair, 174 checks
+    ├── status.test.mjs       the Settings status lines for names and live traffic, word for word, 45 checks
     ├── traffic.test.mjs      traffic feed, trails, motion and visibility, 107 checks
     ├── relay.test.mjs        the relay against fake upstreams, 45 checks
     ├── render.test.mjs       headless draw test, side notes too, 50 scenarios
@@ -122,8 +124,8 @@ skyline-ar/
     ├── integration.test.mjs  mocked-network data flow (npm test)
     └── browser/              the app itself in headless Chromium, on made-up terrain and names:
                               starting, names, the crosshair tag and cards, the sun, your points,
-                              Settings, the big map, keys, leaving and starting again, and Kartverket's
-                              names when the name servers are busy (npm run test:browser)
+                              Settings, the big map, keys, leaving and starting again, Kartverket's
+                              names first, and standing in when the name servers are busy (npm run test:browser)
 ```
 
 ## Run it (2 minutes)
@@ -210,7 +212,11 @@ the ring, or left of it when the 3D height buttons are in the way.
 ### Names
 
 Every name is tested for sight from where you stand: a summit hidden behind
-a nearer ridge is not named, a town in the next valley is not either.
+a nearer ridge is not named, a town in the next valley is not either. In
+Norway the names come from **Kartverket's place-name register** — the
+official spelling, with Sami and Kven names beside the Norwegian ones —
+and beyond the border from OpenStreetMap (see
+[Names in Norway](#names-in-norway-kartverket-first)).
 **Settings → Names** has a switch for each kind:
 
 - **Peaks** — every named summit, the most prominent lettered largest.
@@ -218,17 +224,18 @@ a nearer ridge is not named, a town in the next valley is not either.
   drop out.
 - **Small tops and hills** — `natural=hill` on the map: knolls, humps on a
   ridge. Smaller, under an open triangle; they give way to the summits.
-- **Unnamed peaks too** — for counting tops rather than naming them.
-- **Kartverket's names in Norway if OpenStreetMap fails** — on by default.
-  When the name servers cannot answer, the summits in Norway come from
-  Kartverket's place-name register instead (see
-  [Kartverket's names](#kartverkets-names-when-the-servers-cannot-answer)).
+- **Unnamed peaks too** — for counting tops rather than naming them
+  (Kartverket names no unnamed tops, so these always come from
+  OpenStreetMap).
 - **Towns and villages** — upright and warm, over a dot sized by
   importance. Cities and towns as far as you look; villages to 25 km,
   hamlets to 8 km.
-- **Islands, fjords and sounds** — in italic and blue, as maps letter the
-  water: islands and islets, fjords and bays, sounds and headlands. Seen from
-  a boat everything stands on the horizon, so names stack upwards there.
+- **Islands, fjords, lakes and sounds** — in italic and blue, as maps letter
+  the water: islands and islets, fjords and bays, sounds and headlands, and
+  in Norway the lakes (to 20 km), each at its own height. Seen from a boat
+  everything stands on the horizon, so names stack upwards there.
+- **Names in Norway from** — *Kartverket* (the default) or *OpenStreetMap*.
+  The one chosen comes first; the other stands in when it cannot answer.
 
 **A summit hidden behind its own false peak is still named.** From below, a
 mountain's highest point is often out of sight behind its own shoulder: the
@@ -989,38 +996,61 @@ right now, with new addresses and query changes. The vector tiles the big
 map already uses (OpenFreeMap) hold only summits with a height, at most
 five per grid cell below the most detailed zoom, inside megabytes of other
 map data per area. Kartverket's place-name register covers only Norway, so
-it stands in for the summits there (below) rather than replacing the
+it is the first source there (below) rather than replacing the
 servers everywhere. GeoNames' web service needs a
 registered account and meters each app as a whole — its downloadable
 gazetteer, which the place pack is built from, does not. Packs of your own
 avoid all of that.
 
-### Kartverket's names when the servers cannot answer
+### Names in Norway: Kartverket first
 
-In Norway, when the name servers cannot answer — busy, refusing, resting, or
-the day's questions used up — and no summits are on screen for the area,
-the summits come from **Kartverket's place-name register** (Sentralt
-stedsnavnregister, SSR): the official spelling of every name, with Sami and
-Kven names beside the Norwegian ones. Two open services of Kartverket's,
-with no key, called straight from the page (`js/kartverket.js`):
+In Norway the names come first from **Kartverket's place-name register**
+(Sentralt stedsnavnregister, SSR): the official spelling of every name, with
+Sami and Kven names beside the Norwegian ones. Two open services of
+Kartverket's, with no key, called straight from the page
+(`js/kartverket.js`):
 
 - the municipality service gives the bounding box of every municipality in
   one call — kept for 90 days;
 - the place-name search gives the names of up to 10 municipalities and up
   to 10 kinds of name per call, 500 to a page.
 
-So an area is a handful of calls: the municipalities whose box reaches the
-circle, ten at a time, asked for the mountain kinds — *fjell* and *topp* as
-summits; *høyde*, *berg*, *ås*, *hei* and *haug* as small tops. Ridges,
-shoulders and cliffs (*egg*, *rygg*, *fjellkant*, *hammar*) are left out.
-The register gives a point, not a height: each name is moved uphill on the
-terrain model to the top it names (400 m at most), and its height read
-there. Its names end at the border.
+So an area is a handful of calls, one after another: the municipalities
+whose box reaches the circle, ten at a time, asked for
 
-Such an answer is kept like any other, but never counts as fresh: the next
-visit asks the name servers again, with Kartverket's names up meanwhile.
-Settings → Names says where the summits came from; the switch there turns
-this off.
+- the mountain kinds — *fjell* and *topp* as summits; *høyde*, *berg*, *ås*,
+  *hei* and *haug* as small tops. Ridges, shoulders and cliffs (*egg*,
+  *rygg*, *fjellkant*, *hammar*) are left out;
+- towns, islands in the sea and fjords, as far as you look;
+- villages and rural communities, sounds, bays and lakes, to 40 km;
+- hamlets, islets, headlands and islands in lakes, to 25 km — so a coast's
+  thousands of skerries are asked for only close by.
+
+The summits go up as soon as they are in, the places after. The register
+gives a point, not a height: each summit's name is moved uphill on the
+terrain model to the top it names (400 m at most), and its height read
+there; a lake lies at its own height, not the sea's.
+
+**Its names end at the border.** `js/norway.js` holds Norway's land border
+(Natural Earth's, public domain, simplified to within 500 m). When the
+circle around a view reaches over it — near Sweden, Finland or Russia — the
+names beyond it come from OpenStreetMap (your packs first, then the name
+servers), and only those: what OpenStreetMap has on Norway's side is left
+to Kartverket, but for a 1.5 km margin by the border, where the line is
+only good to a kilometre or so. Unnamed tops, when switched on, also come
+from OpenStreetMap. A view all inside Norway asks the name servers nothing.
+
+Each source's answer is saved on its own, so a part that could not be had —
+the names beyond the border, say — is asked for again (at the times the
+servers allow, or on ⟳) without asking Kartverket again. When Kartverket
+cannot be reached and nothing of its is saved for the area, the names come
+from OpenStreetMap, and Settings → Names says why.
+
+**Settings → Names in Norway from → OpenStreetMap** turns it round:
+OpenStreetMap's names first, everywhere, and Kartverket's standing in for
+Norway's summits, towns and water when the name servers cannot answer (busy,
+refusing, resting, or the day's questions used up). Such a stand-in never
+counts as fresh: the next visit asks the name servers again.
 
 ## Development
 
@@ -1028,9 +1058,9 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1330 checks: maths, summit and place names, false peaks, Kartverket's names, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~1360 checks: maths, summit and place names, false peaks, Kartverket's names and Norway's border, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 44 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 48 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ## Troubleshooting
@@ -1052,6 +1082,8 @@ npm run test:browser   # the app itself in a headless browser, 44 checks (once: 
 | Names come from ovp.dresel.systems at home but overpass.private.coffee abroad | Expected: the first holds Europe only, and is asked only for areas inside it. |
 | "The place pack at … could not be read" | The packs' repository has no `places/v1/` yet (run the workflow again: builds before 1.18 made summits only), or `PLACE_PACK_URL` points somewhere else. Meanwhile the app asks the name servers for the places too. |
 | "Town and island names didn't load" | The summits came from your pack, but there is no place pack, and the name servers are busy. They are asked again at the time shown. |
+| "Names beyond the border didn't load" | In Norway near the border: Kartverket's names are up, but the name servers, which give the names in Sweden, Finland or Russia, are busy. They are asked again at the time shown, or on ⟳. |
+| "Kartverket's place-name register could not be asked" | Kartverket's services did not answer (offline, or down for a moment). Its saved names for the area stay up if there are any; otherwise OpenStreetMap's names stand in. The next visit asks Kartverket again. |
 | "Peak names didn't load" | The places came from your place pack, but the summit pack could not be read and the name servers are busy. |
 | "Names didn't load — the name servers are busy" | The public Overpass servers are at capacity, and on a mobile network many people share one address, so their limit can be reached by others' apps too. The contour works meanwhile; the app waits as the servers ask and tries again. See [Asking the name servers](#asking-the-name-servers). |
 | "Today's questions to the name servers are used up" | This device has asked 50 times today (each new area is one question). Places you have seen keep their names; new places get theirs after midnight UTC. |
@@ -1092,9 +1124,10 @@ npm run test:browser   # the app itself in a headless browser, 44 checks (once: 
   Attribution appreciated: "Terrain Tiles by Mapzen / AWS Open Data".
 - Peaks, towns and place names: **© OpenStreetMap contributors**, ODbL —
   via the Overpass API (please be gentle; it's a community service).
-- Norwegian summit names when the name servers cannot answer: **Kartverket's
+- Names in Norway — summits, towns, islands, fjords, lakes: **Kartverket's
   place-name register** (Sentralt stedsnavnregister), © **Kartverket**,
   CC BY 4.0 — named on every card that shows one.
+- Norway's land border: **Natural Earth** (public domain), simplified.
 - Magnetic declination: **World Magnetic Model 2025**, NOAA NCEI / NGA /
   British Geological Survey. A work of the US Government, in the public
   domain; the coefficients are used unmodified.

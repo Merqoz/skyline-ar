@@ -157,6 +157,19 @@ console.log('details.js — towns, islands and fjords');
   ok(fjord.water && fjord.ele === 0, 'water, at sea level');
   const sound = D.placeSubject({ id: 'n4', kind: 'strait', name: 'Sundet', lat: 62.6, lon: 7.2, ele: 0, dist: 900, az: 90, angle: -1, visible: false });
   eq(D.situation(sound), 'A sound out of sight from here, 900 m to the east.', 'one out of sight says so');
+
+  const lake = D.placeSubject({ id: 'kv10', kind: 'lake', name: 'Eikesdalsvatnet', lat: 62.52, lon: 8.15, ele: 22, dist: 21000, az: 80, angle: -2,
+    source: 'kartverket', inland: true, tags: { ssrType: 'innsjø' } });
+  eq(D.situation(lake), 'A lake 21.0 km to the east.', 'a lake from Kartverket’s register');
+  ok(lake.water && lake.ele === 22, 'water, at its own height');
+  eq(D.placeSource(lake), 'Name from Kartverket’s place-name register, which lists it as a lake (© Kartverket, CC BY 4.0), at the spot it gives.',
+    'its card says where the name came from');
+  eq(D.placeSource({ ...town, source: 'kartverket', tags: { ssrType: 'tettsted' } }),
+    'Name from Kartverket’s place-name register, which lists it as an urban settlement (© Kartverket, CC BY 4.0), at the spot it gives; the height of the ground there from the terrain model.',
+    'a town from it: the register’s word for it, and the height from the terrain');
+  eq(D.placeSource(town), 'Name from OpenStreetMap; the height of the ground there from the terrain model.', 'one from OpenStreetMap as before');
+  eq(D.placeSource({ ...fjord, source: 'geonames' }), 'Name from GeoNames (CC BY 4.0), at the spot it gives.', 'and from GeoNames');
+  ok(D.osmUrl(lake).includes('mlat=62.52000'), 'with no OpenStreetMap element, the map at its spot');
 }
 
 console.log('details.js — aircraft and ships');

@@ -1,7 +1,7 @@
 // Kartverket tests: the municipality boxes, the questions for mountain names,
-// paging and splitting, reading the register's places as summits, and what
-// happens when the services do not answer — against a stand-in for the two
-// services, so nothing is fetched.
+// paging and splitting, reading the register's places as summits and as
+// towns and names on the water, and what happens when the services do not
+// answer — against a stand-in for the two services, so nothing is fetched.
 // Run from the project root:  node test/kartverket.test.mjs
 import assert from 'node:assert';
 
@@ -95,6 +95,42 @@ console.log('places read as summits');
   eq([nebba.kind, nebba.tags.ssrType], ['hill', 'høyde'], 'a høyde is a small top');
   eq(K.parsePlaceNames(items).length, 5, 'with no circle given, every place in use (once)');
   eq(K.KV_TYPE_WORDS.fjell, 'a mountain', 'the kind in plain words, for the card');
+  const spelt = K.parsePlaceNames([place(132587, 'Fjell', [['Tørra', 'hovednavn', 'godkjent'], ['Tora'], ['Torra', 'hovednavn', 'godkjent']], 62.32, 5.47)]);
+  eq([spelt[0].name, spelt[0].tags.alt_name], ['Tora', 'Tørra;Torra'], 'of several spellings, the one marked first choice; the others go along');
+}
+
+console.log('places read as towns and names on the water');
+{
+  const items = [
+    place(1, 'By', [['Molde']], 62.737, 7.16),
+    place(2, 'Tettsted', [['Åndalsnes']], 62.567, 7.687),
+    place(3, 'Bygdelag (bygd)', [['Isfjorden']], 62.59, 7.79),
+    place(4, 'Grend', [['Venjesdalen']], 62.55, 7.63),
+    place(5, 'Øy i sjø', [['Sekken']], 62.71, 7.43),
+    place(6, 'Holme i sjø', [['Tora'], ['Tørra', 'hovednavn', 'godkjent']], 62.6, 7.5),
+    place(7, 'Fjord', [['Romsdalsfjorden']], 62.6, 7.3),
+    place(8, 'Sund i sjø', [['Vågstrandsfjorden']], 62.61, 7.45),
+    place(9, 'Vik', [['Indre vika']], 62.4, 7.7),
+    place(10, 'Innsjø', [['Eikesdalsvatnet']], 62.52, 8.15),
+    place(11, 'Vann', [['Litlvatnet']], 62.45, 7.75),
+    place(12, 'Nes i sjø', [['Rødsneset']], 62.62, 7.4),
+    place(13, 'Fjell', [['Romsdalshornet']], 62.49, 7.79),
+    place(14, 'Skjær i sjø', [['Flua']], 62.6, 7.35),
+  ];
+  const got = K.parseKvPlaces(items);
+  eq(got.map(p => `${p.name}:${p.kind}${p.inland ? ':inland' : ''}`), [
+    'Molde:city', 'Åndalsnes:town', 'Isfjorden:village', 'Venjesdalen:hamlet', 'Sekken:island', 'Tora:islet',
+    'Romsdalsfjorden:fjord', 'Vågstrandsfjorden:strait', 'Indre vika:bay:inland', 'Eikesdalsvatnet:lake:inland',
+    'Litlvatnet:lake:inland', 'Rødsneset:cape',
+  ], 'each kind as the app’s; a bay and the lakes of the land lie at their own height; mountains and skerries are not places');
+  const [molde] = got;
+  eq([molde.id, molde.area, molde.population, molde.source, molde.tags.ssrType], ['kv1', false, null, 'kartverket', 'by'],
+    'an id of its own, a point, no population, the register’s kind kept for the card');
+  eq(got[5].tags.alt_name, 'Tørra', 'the other spelling goes along');
+  eq(K.parseKvPlaces(items, { lat: 62.567, lon: 7.687, radius: 10000 }).map(p => p.name), ['Åndalsnes', 'Isfjorden', 'Venjesdalen'],
+    'only those in the circle');
+  ok(K.KV_PLACE_SETS.every(set => set.types.length <= 10), 'every set of kinds fits one question (10 at most)');
+  eq(K.KV_TYPE_WORDS['øy i sjø'], 'an island in the sea', 'the kind in plain words, for the card');
 }
 
 // ---- a stand-in for the two services ----
@@ -110,6 +146,15 @@ for (let r = 0; r < 12; r++) {
   }
 }
 const TYPES = [...K.KV_SUMMIT_TYPES, ...K.KV_HILL_TYPES];
+const ALL_TYPES = [...TYPES, ...K.KV_PLACE_SETS.flatMap(s => s.types)];
+// What the register calls each kind in its answers.
+const SHOWN = {
+  by: 'By', tettsted: 'Tettsted', tettbebyggelse: 'Tettbebyggelse', bygdelagBygd: 'Bygdelag (bygd)', grend: 'Grend',
+  'øyISjø': 'Øy i sjø', 'øygruppeISjø': 'Øygruppe i sjø', 'øy': 'Øy', holmeISjø: 'Holme i sjø', holme: 'Holme',
+  holmegruppeISjø: 'Holmegruppe i sjø', fjord: 'Fjord', sundISjø: 'Sund i sjø', sund: 'Sund', vikISjø: 'Vik i sjø',
+  vik: 'Vik', vågISjø: 'Våg i sjø', nesISjø: 'Nes i sjø', nes: 'Nes', halvøyISjø: 'Halvøy i sjø', halvøy: 'Halvøy',
+  innsjø: 'Innsjø', vann: 'Vann',
+};
 function service({ perType = 4, failSted = 0, failMunis = false, hang = false } = {}) {
   const log = [];
   const fetchImpl = async (url, opts) => {
@@ -129,7 +174,7 @@ function service({ perType = 4, failSted = 0, failMunis = false, hang = false } 
       const n = Number(k) - 5000, r = Math.floor(n / 10), c = n % 10;
       for (const t of types) {
         for (let i = 0; i < perType; i++) {
-          all.push(place(Number(k) * 100000 + TYPES.indexOf(t) * 10000 + i, t.replace(/^./, ch => ch.toUpperCase()),
+          all.push(place(Number(k) * 100000 + ALL_TYPES.indexOf(t) * 1000 + i, SHOWN[t] ?? t.replace(/^./, ch => ch.toUpperCase()),
             [[`${t} ${k}-${i}`]], 61.9 + r * 0.1 + 0.05, 6.7 + c * 0.2 + 0.1));
         }
       }
@@ -181,6 +226,38 @@ console.log('asking the services');
   eq(await none.summits({ lat: 60.0, lon: 30.5, radius: 20000 }), null, 'in Norway’s box but in no municipality’s: none either');
 }
 
+console.log('asking for the places');
+{
+  const svc = service({ perType: 2 });
+  const kv = new K.Kartverket({ fetchImpl: svc.fetchImpl, storage: memory() });
+  const view = { lat: 62.5, lon: 7.7, radius: 60000 };
+  const got = await kv.placeNames(view);
+  const sted = svc.log.filter(u => u.pathname.endsWith('/sted'));
+  const munisFor = (set) => new Set(sted.filter(u => set.types.includes(u.searchParams.get('navneobjekttype')))
+    .flatMap(u => u.searchParams.getAll('knr'))).size;
+  const [far, mid, near] = K.KV_PLACE_SETS.map(munisFor);
+  ok(far > mid && mid > near && near > 0, `each set of kinds asked only as far out as it is named (${far}, ${mid}, ${near} municipalities)`);
+  ok(sted.every(u => u.searchParams.getAll('navneobjekttype').every(t => K.KV_PLACE_SETS.some(s => s.types.includes(t)))), 'only place kinds');
+  const reachOf = (kind) => ({ city: Infinity, town: Infinity, island: Infinity, fjord: Infinity, islet: 25000, hamlet: 25000, cape: 25000 }[kind] ?? 40000);
+  ok(got.places.length > 100 && got.places.every(p => geo.haversine(view.lat, view.lon, p.lat, p.lon) <= Math.min(view.radius, reachOf(p.kind)) ||
+    (p.kind === 'island' && p.tags.ssrType === 'øy')),
+  `${got.places.length} places, each within the reach of its kind`);
+  ok(got.places.some(p => p.kind === 'lake' && p.inland) && got.places.some(p => p.kind === 'city'), 'lakes and towns among them');
+
+  const svc2 = service({ perType: 1 });
+  const kv2 = new K.Kartverket({ fetchImpl: svc2.fetchImpl, storage: memory() });
+  let askedBefore = -1;
+  const all = await kv2.names(VIEW, {
+    places: true,
+    onSummits: (s) => { askedBefore = svc2.log.filter(u => K.KV_PLACE_SETS.some(set => set.types.includes(u.searchParams.get('navneobjekttype')))).length; ok(s.peaks.length > 0 && !s.withPlaces, 'told of the summits first'); },
+  });
+  eq(askedBefore, 0, '…before any place is asked for');
+  eq([all.withPlaces, all.placeSource, all.source], [true, 'Kartverket', 'Kartverket'], 'then one answer with both');
+  ok(all.places.length > 0 && all.peaks.length > 0, `${all.peaks.length} summits and ${all.places.length} places`);
+  const plain = await new K.Kartverket({ fetchImpl: service({ perType: 1 }).fetchImpl, storage: memory() }).names(VIEW);
+  eq([plain.withPlaces, plain.places.length], [false, 0], 'without places asked for, summits alone');
+}
+
 console.log('paging and splitting');
 {
   const ten = Array.from({ length: 10 }, (_, i) => String(5000 + i));
@@ -230,6 +307,17 @@ console.log('when the services do not answer');
   err = null;
   try { await p; } catch (e) { err = e; }
   eq(err?.name, 'AbortError', 'a question no longer wanted stops');
+}
+
+console.log('the setting');
+{
+  const C = await import('../js/config.js');
+  eq(C.settings.namesSource, 'kartverket', 'Kartverket first by default');
+  const off = C.upgradeSettings({ kartverketNames: false, maxDist: 50000 });
+  eq([off.namesSource, 'kartverketNames' in off], ['osm', false], 'the 1.21 switch, turned off: OpenStreetMap first');
+  eq(C.upgradeSettings({ kartverketNames: true }).namesSource, 'kartverket', 'left on: Kartverket first');
+  eq(C.upgradeSettings({ namesSource: 'osm' }).namesSource, 'osm', 'a choice made is kept');
+  eq(C.upgradeSettings({ namesSource: 'something' }).namesSource, 'kartverket', 'anything else: the default');
 }
 
 console.log(`\nKARTVERKET: ${pass} checks passed`);

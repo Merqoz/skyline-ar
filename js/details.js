@@ -357,6 +357,19 @@ export function peakSource(s) {
     : 'Name from OpenStreetMap. No surveyed height is mapped, so the height is read from the terrain model.';
 }
 
+/** Where a town's or a water's name came from, for the foot of its card. */
+export function placeSource(s) {
+  if (s.source === 'kartverket') {
+    const what = KV_TYPE_WORDS[s.tags?.ssrType];
+    return `Name from Kartverket’s place-name register${what ? `, which lists it as ${what}` : ''} (© Kartverket, CC BY 4.0), ` +
+      (s.water ? 'at the spot it gives.' : 'at the spot it gives; the height of the ground there from the terrain model.');
+  }
+  const from = s.source === 'geonames' ? 'GeoNames (CC BY 4.0)' : 'OpenStreetMap';
+  return s.water
+    ? `Name from ${from}, at the spot ${s.source === 'geonames' ? 'it gives' : 'the map letters it'}.`
+    : `Name from ${from}; the height of the ground there from the terrain model.`;
+}
+
 /** "905 m prominence" — how far the summit stands above its highest saddle. */
 export function prominenceLine(s) {
   return s.tags?.prominence ? `${fmtHeight(s.tags.prominence)} prominence` : '';

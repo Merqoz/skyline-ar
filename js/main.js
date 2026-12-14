@@ -20,7 +20,7 @@ import { captureFrame, detectSkyline, skylineColumns, solveAlignment } from './a
 import { $, app, camera, canvas, location, logFailure, noGps, renderer, store, traffic, ui } from './app/state.js';
 import { focalPx, invalidate, startLoop } from './app/loop.js';
 import { autoFov, cancelLoading, initFromUrlAndSettings, keepAwake, loadTerrain, releaseWake, startSession, stopSession } from './app/session.js';
-import { loadNames, namesCache, namesPCache, peakCache, peaksCover, placesCover, placesWanted, reAnnotatePeaks, reAnnotatePlaces, showPeakStatus } from './app/nameflow.js';
+import { kvCache, kvPCache, loadNames, namesCache, namesPCache, peakCache, peaksCover, placesCover, placesWanted, reAnnotatePeaks, reAnnotatePlaces, showPeakStatus } from './app/nameflow.js';
 import { applyDeclination, queueRecompute, recomputeView } from './app/viewpoint.js';
 import { configureTraffic, syncSideNotes } from './app/trafficui.js';
 import { backToGps, devMap, syncMapChrome } from './app/bigmap.js';
@@ -99,12 +99,10 @@ ui.onSettingsChanged = (what) => {
     if (peaksCover(app.pos.lat, app.pos.lon)) reAnnotatePeaks();
     else loadNames(app.pos.lat, app.pos.lon, { settle: true });
   }
-  if (what === 'kartverket') {
-    // Switched on with no summits for here: ask again, and Kartverket stands
-    // in if the name servers still cannot answer.
-    if (settings.kartverketNames && app.horizon && app.pos && !peaksCover(app.pos.lat, app.pos.lon)) {
-      loadNames(app.pos.lat, app.pos.lon, { user: true });
-    }
+  if (what === 'namesSource') {
+    // The names on screen came from the other source first: ask afresh (a
+    // saved answer of the chosen source's serves at once).
+    if (app.horizon && app.pos) loadNames(app.pos.lat, app.pos.lon, { user: true, renew: true });
     showPeakStatus();
   }
   if (what === 'places' && app.horizon && app.pos) {
@@ -255,7 +253,7 @@ ui.onSettingsOpened = async () => {
   try {
     const c = await caches.open(TILE_CACHE_NAME);
     const tiles = (await c.keys()).length;
-    const counts = await Promise.all([namesCache, namesPCache, peakCache].map(c => c.count().catch(() => 0)));
+    const counts = await Promise.all([namesCache, namesPCache, peakCache, kvCache, kvPCache].map(c => c.count().catch(() => 0)));
     const areas = counts.reduce((a, b) => a + b, 0);
     ui.setCacheInfo(`${tiles} tiles, ${savedAreas(areas)}`);
   } catch { ui.setCacheInfo('unavailable'); }

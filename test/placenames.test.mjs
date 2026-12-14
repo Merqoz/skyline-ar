@@ -106,7 +106,7 @@ function fjordScene() {
     P('n8', 'city', 'Storby', 0, 40000),
     P('n9', 'cape', 'Neset', -1000, 1000),
   ];
-  return { O, store, raw, elev };
+  return { O, store, raw, elev, toLL };
 }
 
 console.log('annotatePlaces — from a boat in a fjord');
@@ -148,6 +148,14 @@ console.log('annotatePlaces — from the ridge, the village is in view');
   ok(vis.some(p => p.name === 'Bakdal'), 'standing on the ridge, the village in the next valley is named');
   const bak = vis.find(p => p.name === 'Bakdal');
   ok(bak.angle < -5, `and lettered down in the valley (${bak.angle.toFixed(1)}°)`);
+
+  // A lake in that valley, from Kartverket's register: water, but at its own height.
+  const lake = { id: 'kv9', kind: 'lake', name: 'Bakvatnet', ...S.toLL(6000, 1000), area: false, population: null, source: 'kartverket', inland: true, tags: {} };
+  const bv = (await annotatePlaces([...S.raw, lake], S.store, h)).find(p => p.name === 'Bakvatnet');
+  ok(bv && bv.water && Math.abs(bv.ele - 30) < 1, `a lake is lettered as water, at its own height (${bv?.ele} m), not the sea’s`);
+  const boat = await computeHorizon(S.store, S.O.lat, S.O.lon, 30000, { fast: true });
+  ok(!(await annotatePlaces([...S.raw, lake], S.store, boat)).some(p => p.name === 'Bakvatnet'), 'from the fjord, the lake behind the ridge is not named');
+  ok(!(await annotatePlaces([...S.raw, lake], S.store, h, { sea: false })).some(p => p.name === 'Bakvatnet'), 'lakes go with the water switch');
 }
 
 console.log(`\nPLACE NAMES: ${pass} checks passed`);

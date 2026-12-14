@@ -1,11 +1,13 @@
 // ---------------------------------------------------------------------------
 // Place names: towns and villages, and the names on the water — islands and
-// islets, fjords, bays, sounds and headlands — from OpenStreetMap via the
-// Overpass API, tested for sight from where you stand like the summits are.
+// islets, fjords, bays, sounds, headlands and lakes — from Kartverket's
+// register in Norway (kartverket.js) and from OpenStreetMap via the Overpass
+// API, tested for sight from where you stand like the summits are.
 //
 // Two groups, each with its own switch in Settings:
 //   towns   city · town · village · hamlet
 //   sea     island · islet · fjord · bay · sound (natural=strait) · headland
+//           · lake (Kartverket's only)
 //
 // The small kinds only matter close by — a hamlet 40 km off is noise — so
 // each kind has a distance it is shown to, and the question asks for each
@@ -44,6 +46,7 @@ export const PLACE_KINDS = {
   strait:  { group: 'sea',   label: 'Sound',    rank: 3, showM: 30000,    lift: 30, water: true },
   bay:     { group: 'sea',   label: 'Bay',      rank: 4, showM: 25000,    lift: 30, water: true },
   cape:    { group: 'sea',   label: 'Headland', rank: 4, showM: 15000,    lift: 8 },
+  lake:    { group: 'sea',   label: 'Lake',     rank: 4, showM: 20000,    lift: 6, water: true },
 };
 
 /** The kind of an OSM element's tags, or null if it is none of ours. */
@@ -124,9 +127,10 @@ const now = () => (globalThis.performance?.now?.() ?? Date.now());
  * hidden; otherwise trace the line of sight, nearest first. Returns the
  * places that can be seen, most important first.
  *
- * A place is anchored on its ground (sea level for water), and counts as
- * seen when a line of sight reaches `lift` metres above it: the roofs of a
- * town, the rocks of an islet, a mast on the fjord. An outline's middle
+ * A place is anchored on its ground (sea level for the sea; a lake, and a
+ * bay or sound of one, at its own height), and counts as seen when a line of
+ * sight reaches `lift` metres above it: the roofs of a town, the rocks of an
+ * islet, a mast on the fjord, the far shore of a lake. An outline's middle
  * that lands on land is no place to letter a fjord, so such water is left
  * out.
  */
@@ -140,8 +144,9 @@ export async function annotatePlaces(raw, store, horizon, { towns = true, sea = 
     const dist = haversine(lat, lon, p.lat, p.lon);
     if (dist < 250 || dist > Math.min(maxDist, k.showM)) continue;
     const dem = await store.sample(p.lat, p.lon, dist);
-    if (k.water && p.area && dem > 8) continue;
-    const ground = k.water ? 0 : Math.max(0, dem ?? 0);
+    const onSea = k.water && !p.inland && p.kind !== 'lake';
+    if (onSea && p.area && dem > 8) continue;
+    const ground = onSea ? 0 : Math.max(0, dem ?? 0);
     const sightElev = ground + k.lift;
     list.push({
       ...p,
