@@ -11,6 +11,7 @@ import { declination, modelValidity } from '../geomagnetic.js';
 import { app, logFailure, minimap, noGps, renderer, store, traffic, ui } from './state.js';
 import { invalidate } from './loop.js';
 import { loadNames, namesCover, peaksCover, placesWanted, reAnnotatePeaks, reAnnotatePlaces } from './nameflow.js';
+import { refreshWays } from './waysflow.js';
 import { refreshPois } from './points.js';
 import { updateSun } from './sunbar.js';
 import { clearPeek } from './cards.js';
@@ -133,6 +134,9 @@ export async function recomputeView({ lat, lon, eye, why } = {}) {
     // asked for again when the list in hand stops short of the new view.
     if (placesWanted()) reAnnotatePlaces().catch(logFailure('marking the visible places'));
     if (!namesCover(target.lat, target.lon)) loadNames(target.lat, target.lon, { settle: true });
+    // Trails and roads, likewise: draped from here at once, fetched again
+    // when the viewpoint has left the area they were fetched for.
+    refreshWays();
     if (peaksCover(target.lat, target.lon)) await reAnnotatePeaks(myEpoch);
     else reAnnotatePeaks(myEpoch, { quiet: true }).catch(logFailure('marking the visible summits'));
   } catch (e) {

@@ -397,6 +397,47 @@ console.log('renderer.js — the user\'s own points');
   renderer.setPois(pois);
 }
 
+console.log('renderer.js — trails and roads on the ground');
+{
+  // Ways as ways.js drapes them: a direction, a distance and "in sight" per point.
+  const way = (kind, grade, pts) => ({
+    kind, grade, name: kind,
+    dir: new Float32Array(pts.flatMap(([az, el]) => { const d = dirFromAzEl(az, el); return [d.x, d.y, d.z]; })),
+    dist: new Float32Array(pts.map(p => p[2])),
+    vis: new Uint8Array(pts.map(p => (p[3] === false ? 0 : 1))),
+  });
+  const ways = [
+    way('trail', 2, [[170, -2, 600], [175, -1.5, 900], [180, -1, 1400], [185, -0.6, 2500], [190, -0.4, 3500]]),
+    way('road', 0, [[160, -4, 300], [170, -3, 500], [180, -2.5, 700, false], [190, -2, 800], [200, -1.8, 900]]),
+    way('track', 2, [[20, -2, 500], [30, -2, 600]]),                       // behind you
+  ];
+  renderer.setWays(ways);
+  for (const mode of ['ar', 'virtual']) renderer.render({ basis: basisFor(180, 0, 0), focal: 680, mode, settings });
+  ok(true, 'they draw in both views, without a NaN');
+  const log = [];
+  let dash = [];
+  const rec = {
+    save() {}, restore() {}, beginPath() { log.push(['begin']); },
+    moveTo(x, y) { log.push(['move', x, y]); }, lineTo(x, y) { log.push(['line', x, y]); },
+    setLineDash(d) { dash = d; },
+    stroke() { log.push(['stroke', this.strokeStyle, this.lineWidth, dash.length > 0]); },
+  };
+  renderer._drawWays(rec, basisFor(180, 0, 0), 680, 390, 780);
+  const strokes = log.filter(l => l[0] === 'stroke');
+  const firstLine = strokes.findIndex(l => !l[1].startsWith('rgba(14,12,10'));
+  ok(firstLine > 0 && strokes.slice(0, firstLine).every(l => l[1].startsWith('rgba(14,12,10')), 'every dark edge goes down before any line');
+  const lines = strokes.slice(firstLine);
+  const trail = lines.filter(l => l[1].startsWith('rgba(236,70,56')), road = lines.filter(l => l[1].startsWith('rgba(255,211,77'));
+  ok(trail.length >= 2 && trail.every(l => l[3]), `the trail red and dashed, in ${trail.length} distance bands`);
+  ok(road.length >= 1 && road.every(l => !l[3]), 'the main road yellow and solid');
+  const widths = trail.map(l => l[2]);
+  ok(Math.max(...widths) > Math.min(...widths), `narrower further off (${widths.join(', ')})`);
+  ok(!lines.some(l => l[1].startsWith('rgba(214,140,70')), 'the track behind you is not drawn');
+  const moves = log.filter(l => l[0] === 'move').length;
+  ok(moves >= 4, `the road breaks where it is out of sight (${moves} starts in all)`);
+  renderer.setWays([]);
+}
+
 console.log('renderer.js — instruments can be switched off');
 {
   renderer.render({ basis: basisFor(0, 0, 0), focal: 680, mode: 'ar',

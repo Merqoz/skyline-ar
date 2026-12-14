@@ -139,6 +139,17 @@ const PLACE_STYLE = {
   lake:    { size: 11.5, weight: 500, track: 0.1,  dot: 0,   italic: true, sea: true, alpha: 0.93 },
 };
 
+// Trails and roads on the ground (ways.js): colour, width at hand, dashes,
+// and which goes on top (z). Narrower and fainter by distance band.
+const WAY_STYLE = {
+  road0: { rgb: '255,211,77', width: 3, alpha: 0.95, z: 3 },
+  road1: { rgb: '250,236,190', width: 2.3, alpha: 0.9, z: 2 },
+  road2: { rgb: '240,236,226', width: 1.6, alpha: 0.8, z: 1 },
+  track: { rgb: '214,140,70', width: 1.7, alpha: 0.9, dash: [4, 3], z: 4 },
+  trail: { rgb: '236,70,56', width: 2.2, alpha: 0.98, dash: [7, 4], z: 5 },
+};
+const WAY_BAND = [{ w: 1, a: 1 }, { w: 0.75, a: 0.85 }, { w: 0.55, a: 0.7 }];
+
 // Icons for kinds of point, from the same path data as the interface's.
 const KIND_P2D = new Map();
 function kindPaths(id) {
@@ -350,6 +361,7 @@ export class Renderer {
     this.selectedPoiId = null;
     this.places = [];
     this.selectedPlaceId = null;
+    this.ways = [];             // trails and roads on the ground, draped (ways.js)
     this.viewLayer = null;      // fn(ctx, P, w, h, mode), drawn over the contour
     this.photo = null;          // PhotoView (photoview.js), set by the app when it can draw
     this.skyDate = null;        // the moment the sky shows (the sun slider's)
@@ -373,6 +385,8 @@ export class Renderer {
   setPeaks(p) { this.peaks = p; }
   /** Towns and names on the water, best first (placenames.js). */
   setPlaces(list) { this.places = list ?? []; }
+  /** Trails and roads, draped on the terrain and tested for sight (ways.js drapeWays). */
+  setWays(list) { this.ways = list ?? []; }
 
   _resize() {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -417,6 +431,8 @@ export class Renderer {
       }
     }
 
+    // Trails and roads lie on the ground, under the sun's path and every name.
+    if (this.ways.length) this._drawWays(ctx, basis, focal, w, h);
     if (this.sun && settings.showSun) this._drawSun(ctx, P, w, h);
     // Trails lie under every label and instrument; the icons go on top later.
     this._drawTrails(ctx, P, w);
@@ -442,6 +458,83 @@ export class Renderer {
     this._drawCrosshair(ctx, w, h);
 
     return { center, peakHits, poiHits, placeHits, trafficHits, trafficEdgeHits, heading, pitch, hfov };
+  }
+
+  // ----- trails and roads on the ground ------------------------------------------
+
+  /**
+   * The stretches of trail and road in sight (ways.js), as maps draw them:
+   * trails red and dashed, tracks brown and dashed, roads pale and solid, the
+   * main ones wider and warmer. Thinner and fainter further off — at 1, 3 and
+   * 8 km — over a dark edge that keeps them clear of a bright photo or sky.
+   */
+  _drawWays(ctx, basis, focal, w, h) {
+    const f = basis.f, r = basis.r, u = basis.u;
+    const cx0 = w / 2, cy0 = h / 2, lim = Math.max(w, h) * 2;
+    // One group per style and distance band, each a list of unbroken lines
+    // (so a dash pattern runs on along a line rather than restarting).
+    const groups = new Map();
+    const groupFor = (key, band) => {
+      const k = `${key}|${band}`;
+      let g = groups.get(k);
+      if (!g) { g = { key, band, lines: [] }; groups.set(k, g); }
+      return g;
+    };
+    for (const way of this.ways) {
+      const key = way.kind === 'road' ? `road${way.grade}` : way.kind;
+      if (!WAY_STYLE[key]) continue;
+      const n = way.dist.length;
+      let prev = null, prevBand = -1, line = null, lineGroup = null;
+      for (let i = 0; i < n; i++) {
+        const dx = way.dir[3 * i], dy = way.dir[3 * i + 1], dz = way.dir[3 * i + 2];
+        const cz = dx * f.x + dy * f.y + dz * f.z;
+        if (!way.vis[i] || !(cz > 0.05)) { prev = null; continue; }
+        const x = cx0 + ((dx * r.x + dy * r.y + dz * r.z) / cz) * focal;
+        const y = cy0 - ((dx * u.x + dy * u.y + dz * u.z) / cz) * focal;
+        if (Math.abs(x - cx0) > lim || Math.abs(y - cy0) > lim) { prev = null; continue; }
+        const d = way.dist[i];
+        const band = d < 1000 ? 0 : d < 3000 ? 1 : 2;
+        if (prev) {
+          const g = groupFor(key, Math.max(band, prevBand));
+          if (line && lineGroup === g && line.end === prev) line.pts.push(x, y);
+          else { line = { pts: [prev.x, prev.y, x, y] }; lineGroup = g; g.lines.push(line); }
+          line.end = { x, y };
+          prev = line.end;
+        } else {
+          prev = { x, y };
+        }
+        prevBand = band;
+      }
+    }
+    if (!groups.size) return;
+    const list = [...groups.values()].sort((a, b) => b.band - a.band || WAY_STYLE[a.key].z - WAY_STYLE[b.key].z);
+    const trace = (lines) => {
+      ctx.beginPath();
+      for (const { pts } of lines) {
+        ctx.moveTo(pts[0], pts[1]);
+        for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+      }
+    };
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const { key, band, lines } of list) {
+      const st = WAY_STYLE[key], k = WAY_BAND[band];
+      ctx.setLineDash([]);
+      ctx.lineWidth = st.width * k.w + 2;
+      ctx.strokeStyle = `rgba(14,12,10,${(0.42 * k.a).toFixed(3)})`;
+      trace(lines);
+      ctx.stroke();
+    }
+    for (const { key, band, lines } of list) {
+      const st = WAY_STYLE[key], k = WAY_BAND[band];
+      ctx.setLineDash(st.dash ? st.dash.map(v => v * k.w) : []);
+      ctx.lineWidth = st.width * k.w;
+      ctx.strokeStyle = `rgba(${st.rgb},${(st.alpha * k.a).toFixed(3)})`;
+      trace(lines);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   // ----- terrain contour -------------------------------------------------------

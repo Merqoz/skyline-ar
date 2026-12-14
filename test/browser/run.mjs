@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from './server.mjs';
 import { terrariumTile, height } from './terrain.mjs';
+import { writeTile, toTileUnits } from '../mvt-write.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const pw = await import(process.env.PLAYWRIGHT ?? 'playwright');
@@ -80,6 +81,17 @@ const KV_PLACES = [
   return { code, item: { stedsnummer: no, navneobjekttype: type, stedstatus: 'aktiv', representasjonspunkt: { nord: +s.lat.toFixed(5), 'øst': +s.lon.toFixed(5) },
     stedsnavn: [{ skrivemåte: name, navnestatus: 'hovednavn', skrivemåtestatus: 'godkjent og prioritert', språk: 'Norsk' }] } };
 });
+// A trail along the crests you see to the east, a road over those to the
+// south-west — as the open vector map's tiles carry them: each in the tile
+// of its first point, at both zooms the app asks for.
+const WAY_FEATURES = [
+  { props: { class: 'path', subclass: 'path', name: 'Eggstien' }, pts: [100, 110, 120, 130, 140].map(az => skylinePoint(az, 2500)) },
+  { props: { class: 'secondary' }, pts: [200, 210, 220, 230].map(az => skylinePoint(az, 6000)) },
+];
+const tileOf = ({ lat, lon }, z) => {
+  const n = 2 ** z, s = Math.sin((lat * Math.PI) / 180);
+  return [Math.floor(((lon + 180) / 360) * n), Math.floor((0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n)];
+};
 const inBox = (p, [s, w, n, e]) => p.representasjonspunkt.nord >= s && p.representasjonspunkt.nord < n && p.representasjonspunkt['øst'] >= w && p.representasjonspunkt['øst'] < e;
 const json = (body) => ({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
 
@@ -89,7 +101,7 @@ const json = (body) => ({ status: 200, contentType: 'application/json', headers:
  * be reached. `asked` counts what was asked where.
  */
 async function openApp({ names = 'ok', kv = 'ok' } = {}) {
-  const asked = { overpass: 0, kommuner: 0, sted: 0 };
+  const asked = { overpass: 0, kommuner: 0, sted: 0, tilejson: 0, tiles: 0 };
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', timezoneId: 'Europe/Oslo' });
   // Nothing leaves the machine (routes added later are tried first).
   await ctx.route((url) => !url.href.startsWith(site.url), (r) => r.abort());
@@ -115,6 +127,17 @@ async function openApp({ names = 'ok', kv = 'ok' } = {}) {
     const kinds = new Set(u.searchParams.getAll('navneobjekttype'));
     const hits = KV_PLACES.filter(p => kinds.has(p.code) && boxes.some(b => inBox(p.item, b))).map(p => p.item);
     return r.fulfill(json({ metadata: { totaltAntallTreff: hits.length, side: 1, treffPerSide: 500 }, navn: hits }));
+  });
+  await ctx.route('https://tiles.openfreemap.org/planet', (r) => {
+    asked.tilejson++;
+    return r.fulfill(json({ tiles: ['https://tiles.openfreemap.org/planet/test/{z}/{x}/{y}.pbf'], maxzoom: 14 }));
+  });
+  await ctx.route('https://tiles.openfreemap.org/planet/test/**', (r) => {
+    asked.tiles++;
+    const [z, x, y] = /\/(\d+)\/(\d+)\/(\d+)\.pbf$/.exec(r.request().url()).slice(1).map(Number);
+    const feats = WAY_FEATURES.filter(f => { const [tx, ty] = tileOf(f.pts[0], z); return tx === x && ty === y; })
+      .map(f => ({ props: f.props, parts: [f.pts.map(q => toTileUnits(q.lat, q.lon, { z, x, y }))] }));
+    return r.fulfill({ status: 200, contentType: 'application/x-protobuf', headers: { 'access-control-allow-origin': '*' }, body: Buffer.from(writeTile({ transportation: feats })) });
   });
   const page = await ctx.newPage();
   page.asked = asked;
@@ -380,6 +403,29 @@ try {
   ok(kvPage.asked.overpass >= 1, `the name servers are asked (${kvPage.asked.overpass} questions), and say they are busy`);
   const standIn = await inApp(kvPage, () => window.__skylinear.renderer.peaks.filter(p => p.source === 'kartverket').length);
   ok(standIn >= 2 && kvPage.asked.sted === stedBefore, `Kartverket’s saved names stand in, without asking it again (${standIn} summits)`);
+
+  console.log('trails and roads');
+  ok(!(await inApp(kvPage, () => document.getElementById('chkPaths').checked || document.getElementById('chkRoads').checked)) && kvPage.asked.tiles === 0,
+    'both off by default, and no map tile fetched for them');
+  await kvPage.click('#chkPaths');
+  await kvPage.waitForFunction(() => window.__skylinear.renderer.ways?.some(w => w.kind === 'trail' && w.vis.some(Boolean)), null, { timeout: 30000 });
+  const trailSeen = await inApp(kvPage, () => {
+    const w = window.__skylinear.renderer.ways.find(q => q.kind === 'trail');
+    return Math.round(100 * w.vis.reduce((a, b) => a + b, 0) / w.vis.length);
+  });
+  ok(trailSeen > 50, `Hiking trails on: the trail is draped on the terrain, ${trailSeen} % of it in sight`);
+  ok(kvPage.asked.tilejson === 1 && kvPage.asked.tiles > 50, `from the open map’s tiles (${kvPage.asked.tiles}, and its description once)`);
+  const waysText = await inApp(kvPage, () => document.getElementById('waysStatus').textContent);
+  ok(/km of trails and tracks within 8 km/.test(waysText) && /big map shows them too/.test(waysText), `Settings says how much, and from where (“${waysText.slice(0, 60)}…”)`);
+  const tilesBefore = kvPage.asked.tiles;
+  await kvPage.click('#chkRoads');
+  await kvPage.waitForFunction(() => window.__skylinear.renderer.ways?.some(w => w.kind === 'road'), null, { timeout: 10000 });
+  ok(kvPage.asked.tiles === tilesBefore, 'Roads on: from the same tiles, nothing more fetched');
+  const waysOnMap = await inApp(kvPage, () => [...new Set((window.__skylinear.devMap.getScene().ways ?? []).map(w => w.kind))].sort().join(', '));
+  ok(waysOnMap === 'road, trail', `the big map is handed both (${waysOnMap})`);
+  await kvPage.click('#chkPaths');
+  await kvPage.click('#chkRoads');
+  ok((await inApp(kvPage, () => window.__skylinear.renderer.ways.length)) === 0, 'switched off, they are gone from the view');
 
   ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {

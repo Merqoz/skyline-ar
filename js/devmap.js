@@ -626,8 +626,64 @@ const MAX_HIDDEN = 220;
  * Returns what can be tapped — [{ kind: 'peak' | 'traffic' | 'poi', item,
  * x, y, r, box? }] — for pickAt.
  */
+// Trails and roads on the map, as maps draw them: trails red and dashed,
+// tracks brown and dashed, roads by importance.
+const MAP_WAY_STYLE = {
+  trail: { rgb: '222,58,46', width: 2, dash: [5, 3.5], z: 5 },
+  track: { rgb: '184,112,52', width: 1.6, dash: [3, 3], z: 4 },
+  road0: { rgb: '255,205,64', width: 3.2, z: 3 },
+  road1: { rgb: '246,228,170', width: 2.4, z: 2 },
+  road2: { rgb: '236,232,222', lightRgb: '120,116,108', width: 1.5, z: 1 },
+};
+
+/** Ways (ways.js: lines of longitude and latitude) drawn onto a map. */
+export function drawMapWays(ctx, w, h, ways, S, light = false) {
+  const groups = new Map();
+  for (const way of ways) {
+    const key = way.kind === 'road' ? `road${way.grade}` : way.kind;
+    if (!MAP_WAY_STYLE[key]) continue;
+    const pts = way.pts, n = pts.length / 2;
+    const xy = new Float32Array(n * 2);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const s = S(pts[2 * i + 1], pts[2 * i]);
+      xy[2 * i] = s.x; xy[2 * i + 1] = s.y;
+      if (s.x < minX) minX = s.x; if (s.x > maxX) maxX = s.x;
+      if (s.y < minY) minY = s.y; if (s.y > maxY) maxY = s.y;
+    }
+    if (maxX < -10 || maxY < -10 || minX > w + 10 || minY > h + 10) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(xy);
+  }
+  const order = [...groups.keys()].sort((a, b) => MAP_WAY_STYLE[a].z - MAP_WAY_STYLE[b].z);
+  const trace = (lines) => {
+    ctx.beginPath();
+    for (const xy of lines) {
+      ctx.moveTo(xy[0], xy[1]);
+      for (let i = 2; i < xy.length; i += 2) ctx.lineTo(xy[i], xy[i + 1]);
+    }
+  };
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const key of order) {
+    const st = MAP_WAY_STYLE[key];
+    ctx.setLineDash([]);
+    ctx.lineWidth = st.width + 2;
+    ctx.strokeStyle = light ? 'rgba(255,255,255,0.8)' : 'rgba(10,12,14,0.55)';
+    trace(groups.get(key));
+    ctx.stroke();
+    ctx.setLineDash(st.dash ?? []);
+    ctx.lineWidth = st.width;
+    ctx.strokeStyle = `rgba(${light && st.lightRgb ? st.lightRgb : st.rgb},0.95)`;
+    trace(groups.get(key));
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, marker, names = { seen: false, hidden: false }, light = false }) {
-  const { pos, heading, hfov, maxDist, peaks, hiddenPeaks, pois, traffic, viewshed, focus, layers, selectedId = null } = scene;
+  const { pos, heading, hfov, maxDist, peaks, hiddenPeaks, pois, traffic, viewshed, focus, layers, selectedId = null, ways } = scene;
   const hits = [];
   const placed = [];                     // label boxes, so names do not land on each other
   const pxPerM = pos ? 1 / mpp(pos.lat) : 0;
@@ -635,6 +691,10 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
   // other way round on a light map.
   const line = light ? '40,46,56' : '244,241,234';
   const edge = light ? '255,255,255' : '8,10,13';
+
+  // Trails and roads first, under everything else (a map that has its own
+  // gets none: the scene leaves them out).
+  if (ways?.length) drawMapWays(ctx, w, h, ways, S, light);
 
   if (pos) {
     const me = S(pos.lat, pos.lon);

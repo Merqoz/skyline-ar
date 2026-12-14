@@ -23,7 +23,8 @@ import { autoFov, cancelLoading, initFromUrlAndSettings, keepAwake, loadTerrain,
 import { kvCache, kvPCache, loadNames, namesCache, namesPCache, peakCache, peaksCover, placesCover, placesWanted, reAnnotatePeaks, reAnnotatePlaces, showPeakStatus } from './app/nameflow.js';
 import { applyDeclination, queueRecompute, recomputeView } from './app/viewpoint.js';
 import { configureTraffic, syncSideNotes } from './app/trafficui.js';
-import { backToGps, devMap, syncMapChrome } from './app/bigmap.js';
+import { backToGps, devMap, syncMapChrome, syncMapWays } from './app/bigmap.js';
+import { refreshWays, showWaysStatus } from './app/waysflow.js';
 import { resetAlignment } from './app/controls.js';
 
 // ?debug exposes the internals to the console (and to automated tours).
@@ -104,6 +105,10 @@ ui.onSettingsChanged = (what) => {
     // saved answer of the chosen source's serves at once).
     if (app.horizon && app.pos) loadNames(app.pos.lat, app.pos.lon, { user: true, renew: true });
     showPeakStatus();
+  }
+  if (what === 'ways') {
+    refreshWays();
+    syncMapWays();
   }
   if (what === 'places' && app.horizon && app.pos) {
     if (!placesWanted()) { renderer.setPlaces([]); invalidate(); }
@@ -250,6 +255,7 @@ const savedAreas = (n) => `${n} ${n === 1 ? 'area' : 'areas'} of names`;
 
 ui.onSettingsOpened = async () => {
   showPeakStatus();
+  showWaysStatus();
   try {
     const c = await caches.open(TILE_CACHE_NAME);
     const tiles = (await c.keys()).length;

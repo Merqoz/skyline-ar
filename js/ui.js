@@ -745,6 +745,8 @@ export class UI {
     e.selNames.value = settings.namesSource === 'osm' ? 'osm' : 'kartverket';
     $('chkPhoto').checked = settings.photoTerrain !== false;
     $('chkTowns').checked = settings.showTowns !== false;
+    $('chkPaths').checked = !!settings.showPaths;
+    $('chkRoads').checked = !!settings.showRoads;
     $('chkIslands').checked = settings.showIslands !== false;
     this._syncNameSwitches();
     $('chkAircraft').checked = settings.showAircraft;
@@ -782,6 +784,16 @@ export class UI {
       settings.namesSource = e.selNames.value === 'osm' ? 'osm' : 'kartverket';
       saveSettings();
       this.onSettingsChanged?.('namesSource');
+    };
+    $('chkPaths').onchange = () => {
+      settings.showPaths = $('chkPaths').checked;
+      saveSettings();
+      this.onSettingsChanged?.('ways');
+    };
+    $('chkRoads').onchange = () => {
+      settings.showRoads = $('chkRoads').checked;
+      saveSettings();
+      this.onSettingsChanged?.('ways');
     };
     $('chkTowns').onchange = () => {
       settings.showTowns = $('chkTowns').checked;
@@ -908,6 +920,7 @@ export class UI {
 
   setCacheInfo(text) { $('cacheInfo').textContent = text; }
   setPeakStatus(text) { $('peakStatus').textContent = text; }
+  setWaysStatus(text) { $('waysStatus').textContent = text; }
 
   /** Show the correction actually being applied, so it can be checked. */
   setDeclination(deg, note) {
