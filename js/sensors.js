@@ -15,9 +15,9 @@
 //
 // Compass reality check: on iOS, alpha has an arbitrary zero, so we
 // continuously solve for the offset that makes it agree with
-// webkitCompassHeading. On Android we prefer `deviceorientationabsolute`.
-// Either way magnetic compasses drift near metal — a manual yaw offset
-// (drag to align) is always applied on top.
+// webkitCompassHeading (compassOffset, below). On Android we prefer
+// `deviceorientationabsolute`. Either way magnetic compasses drift near
+// metal — a manual yaw offset (drag to align) is always applied on top.
 // ---------------------------------------------------------------------------
 
 import { DEG, angDiff, dirFromAzEl, headingFromBasis, pitchFromBasis, wrap360 } from './geo.js';
@@ -58,6 +58,83 @@ const matVec = (m, v) => v3(
   m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z,
 );
 
+/** Compass heading (degrees, clockwise from north) of a world vector's horizontal part. */
+const headingOf = (v) => wrap360(Math.atan2(v.x, v.y) / DEG);
+
+// ----- the iOS compass ----------------------------------------------------------
+//
+// iOS gives alpha from an arbitrary zero, and the compass separately:
+// webkitCompassHeading, the heading of the phone's TOP EDGE. Held upright
+// to look through the camera, that edge points almost straight up — and as
+// the camera tips from below the horizon to above it, the edge passes the
+// vertical and its heading swaps to the opposite side, while the camera
+// turns only a degree or two. Taking the compass for the camera's heading
+// (alpha = 360 − compass, as the spec's flat-phone example has it) then
+// turns the whole world round by 180° at the horizon.
+//
+// So the offset is solved from the edge the compass actually measures: the
+// heading of the top edge in alpha's own frame (from all three angles, so
+// whichever of the equivalent Euler forms the browser reports, it is the
+// same edge) minus the compass. Looking below the horizon that is beyond
+// doubt — the top edge and the camera lean the same way. Elsewhere two
+// things are kept from it:
+//   - within a few degrees of upright the compass (from the phone's own
+//     motion fusion) and alpha may pass the vertical a moment apart, and
+//     some iPhones may give the camera's heading while the phone stands
+//     upright; so there, and whenever the camera looks above the horizon,
+//     an answer 180° from the offset in hand is that same offset seen from
+//     the other side, not a new one;
+//   - a real change (the compass recalibrated after a figure-8) must hold
+//     for a moment before the offset jumps to it — for longer where one
+//     reading is easily wrong.
+// The nearer upright, the less one reading moves the offset: the edge's
+// heading hangs on a sliver of its length there.
+const STEEP_HZ = 0.5;          // top edge within 30° of vertical: trusted less the steeper it stands
+const NEAR_HZ = 0.1;           // within 6° of vertical: which side it leans is in doubt
+const DEAD_HZ = 0.05;          // within 3° of vertical: it says nothing
+const SNAP_AFTER = 8;          // readings in a row that disagree before the offset jumps (about 0.15 s)…
+const SNAP_AFTER_TOUCHY = 60;  // …and near upright or looking up (about a second)
+const SNAP_DEG = 25;
+
+/**
+ * One compass reading folded into the offset (`state`: { offset, miss }).
+ * alpha, beta, gamma in degrees as the event gives them; compass as
+ * webkitCompassHeading. Returns the new offset, or the old one when the
+ * reading says nothing.
+ */
+export function compassOffset(state, alpha, beta, gamma, compass) {
+  const M = eulerToMat(alpha * DEG, beta * DEG, gamma * DEG);
+  const top = matVec(M, v3(0, 1, 0));
+  const hz = Math.hypot(top.x, top.y);                 // how far the top edge leans: 0 upright, 1 flat
+  const camUp = matVec(M, v3(0, 0, -1)).z > 0;         // the camera looks above the horizon
+  if (hz < DEAD_HZ && state.offset != null) return state.offset;
+  let off = angDiff(headingOf(top), compass);
+  if (state.offset == null) {
+    state.offset = off;
+    state.miss = 0;
+    return off;
+  }
+  let err = angDiff(off, state.offset);
+  const touchy = hz < NEAR_HZ || camUp;
+  if (touchy && Math.abs(err) > 90) {
+    off = wrap360(off + 180);                           // the same offset, from the other side of upright
+    err = angDiff(off, state.offset);
+  }
+  if (Math.abs(err) > SNAP_DEG) {
+    // A big change counts only once it holds — for longer where one reading is easily wrong.
+    state.miss = (state.miss ?? 0) + 1;
+    if (state.miss >= (touchy ? SNAP_AFTER_TOUCHY : SNAP_AFTER)) {
+      state.offset = off;
+      state.miss = 0;
+    }
+    return state.offset;
+  }
+  state.miss = 0;
+  const trust = Math.min(1, hz / STEEP_HZ);
+  state.offset = wrap360(state.offset + err * 0.04 * trust * trust);
+  return state.offset;
+}
+
 export function screenAngleDeg() {
   if (screen.orientation && typeof screen.orientation.angle === 'number') {
     return screen.orientation.angle;
@@ -71,7 +148,8 @@ export class OrientationTracker {
     this.hasEvent = false;   // any reading at all
     this.absolute = false;   // heading trusted (compass-backed)
     this.alpha = 0; this.beta = 0; this.gamma = 0;
-    this.alphaOffset = null; // iOS compass correction
+    this.alphaOffset = null; // iOS compass correction (compassOffset)
+    this._compass = { offset: null, miss: 0 };
     this.manualYaw = 0;      // user drag calibration, degrees
     this.manualPitch = 0;
     // Degrees east of true north at the observer's position. Compasses read
@@ -109,18 +187,11 @@ export class OrientationTracker {
 
     const compass = e.webkitCompassHeading;
     if (compass != null && !Number.isNaN(compass)) {
-      // Solve alphaAbs = 360 − compass, track the offset with a circular
-      // low-pass so magnetometer noise doesn't wobble the world.
-      const target = wrap360(360 - compass);
-      const off = angDiff(target, e.alpha);
-      const err = this.alphaOffset == null ? Infinity : Math.abs(angDiff(off, this.alphaOffset));
-      // Snap on the first fix or after a magnetometer recalibration
-      // (figure-8 wave) — otherwise low-pass so magnetic noise doesn't
-      // wobble the world.
-      this.alphaOffset = (err > 25)
-        ? off
-        : this.alphaOffset + angDiff(off, this.alphaOffset) * 0.04;
-      this.absolute = true;
+      // A reading iOS itself marks as no good (accuracy −1) is passed over.
+      if (e.webkitCompassAccuracy == null || e.webkitCompassAccuracy >= 0) {
+        this.alphaOffset = compassOffset(this._compass, e.alpha, e.beta, e.gamma, compass);
+        this.absolute = true;
+      }
     } else if (this._eventName === 'deviceorientationabsolute' || e.absolute === true) {
       this.alphaOffset = 0;
       this.absolute = true;
