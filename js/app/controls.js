@@ -11,7 +11,7 @@ import { $, app, canvas, minimap, store, ui } from './state.js';
 import { focalPx, invalidate } from './loop.js';
 import { recomputeView, setEye, stepTo } from './viewpoint.js';
 import { openPoiDraft, openPoiForEdit, placeFromScreen, setPlacing } from './points.js';
-import { openDetail, summitFor } from './cards.js';
+import { askPeek, dismissPeek, openDetail, summitFor } from './cards.js';
 import { closeDevMap, devMap, devMapOpen, openDevMap, syncMapChrome } from './bigmap.js';
 
 // Set up once: a second session (after ✕) reuses these. Without the guard,
@@ -263,43 +263,63 @@ function handleTap(x, y) {
   // Placing a new point takes priority over everything else.
   if (app.placing) { placeFromScreen(x, y); return; }
 
-  // Your own marks are checked first: they are what you put there.
-  let poi = null, pd = 40;
-  for (const hit of app.lastResult.poiHits ?? []) {
-    const d = Math.hypot(hit.x - x, hit.y - y);
-    if (d < pd) { pd = d; poi = hit.poi; }
-  }
-  if (poi) { openDetail(summitFor(poi, app.lastResult.peakHits) ?? poiSubject(poi)); return; }
+  // What the finger is on, if anything: a label elsewhere opens its card at
+  // once, as it always has.
+  const under = subjectAt(x, y);
+  const aimed = ui.detailOpen ? null : app.aimed;
+  if (under && (!aimed || under.key !== aimed.key)) { openDetail(under); return; }
 
-  // A pointer at the edge to something out of view: the whole chip is the target.
-  for (const hit of app.lastResult.trafficEdgeHits ?? []) {
-    const r = hit.rect;
-    if (x >= r.x - 8 && x <= r.x + r.w + 8 && y >= r.y - 10 && y <= r.y + r.h + 10) {
-      openDetail(trafficSubject(hit.item));
-      return;
-    }
+  // Anywhere else — or on what the crosshair rests on — the tap is about
+  // that: its tag beside the crosshair first, then (tapped again on it)
+  // its card. Open landscape puts the tag away again.
+  if (aimed) {
+    if (app.peek?.key !== aimed.key) { askPeek(); return; }
+    if (under) { openDetail(aimed); return; }
+    dismissPeek();
+    return;
   }
-
-  // Aircraft, ships and summits: whichever is nearest the finger.
-  let nearest = null, nd = 44;
-  for (const hit of app.lastResult.trafficHits ?? []) {
-    const d = Math.hypot(hit.x - x, hit.y - y);
-    if (d < nd) { nd = d; nearest = trafficSubject(hit.item); }
-  }
-  // A name stacked high above its summit is tapped on the name itself.
-  for (const hit of app.lastResult.peakHits) {
-    const d = inBox(hit.box, x, y) ? 0 : Math.hypot(hit.x - x, hit.y - y);
-    if (d < nd) { nd = d; nearest = peakSubject(hit.peak); }
-  }
-  for (const hit of app.lastResult.placeHits ?? []) {
-    const d = inBox(hit.box, x, y) ? 0 : Math.hypot(hit.x - x, hit.y - y);
-    if (d < nd) { nd = d; nearest = placeSubject(hit.place); }
-  }
-  if (nearest) { openDetail(nearest); return; }
 
   // A tap on open landscape puts away whatever is open.
   if (ui.detailOpen) ui.closeDetail();
   ui.toggleSettings(false);
+}
+
+/**
+ * The subject under the finger at (x, y), or null: one of your points first
+ * (they are what you put there), a pointer at the edge to something out of
+ * view, then whichever aircraft, ship, summit or place is nearest the finger.
+ */
+function subjectAt(x, y) {
+  const r = app.lastResult;
+  let poi = null, pd = 40;
+  for (const hit of r.poiHits ?? []) {
+    const d = Math.hypot(hit.x - x, hit.y - y);
+    if (d < pd) { pd = d; poi = hit.poi; }
+  }
+  if (poi) return summitFor(poi, r.peakHits) ?? poiSubject(poi);
+
+  // A pointer at the edge to something out of view: the whole chip is the target.
+  for (const hit of r.trafficEdgeHits ?? []) {
+    const b = hit.rect;
+    if (x >= b.x - 8 && x <= b.x + b.w + 8 && y >= b.y - 10 && y <= b.y + b.h + 10) return trafficSubject(hit.item);
+  }
+
+  // Aircraft, ships and summits: whichever is nearest the finger.
+  let nearest = null, nd = 44;
+  for (const hit of r.trafficHits ?? []) {
+    const d = Math.hypot(hit.x - x, hit.y - y);
+    if (d < nd) { nd = d; nearest = trafficSubject(hit.item); }
+  }
+  // A name stacked high above its summit is tapped on the name itself.
+  for (const hit of r.peakHits ?? []) {
+    const d = inBox(hit.box, x, y) ? 0 : Math.hypot(hit.x - x, hit.y - y);
+    if (d < nd) { nd = d; nearest = peakSubject(hit.peak); }
+  }
+  for (const hit of r.placeHits ?? []) {
+    const d = inBox(hit.box, x, y) ? 0 : Math.hypot(hit.x - x, hit.y - y);
+    if (d < nd) { nd = d; nearest = placeSubject(hit.place); }
+  }
+  return nearest;
 }
 
 const inBox = (b, x, y) => !!b && x >= b.x - 4 && x <= b.x + b.w + 4 && y >= b.y - 4 && y <= b.y + b.h + 4;

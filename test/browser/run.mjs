@@ -153,6 +153,13 @@ const cardOpen = (page) => inApp(page, () => !document.getElementById('detailShe
 const setView = (page, heading, pitch) => inApp(page, ([h, p]) => {
   const t = window.__skylinear.app.tracker; t.heading = h; t.pitch = p;
 }, [heading, pitch]);
+const tagShown = (page) => inApp(page, () => !document.getElementById('peek').classList.contains('hidden'));
+/** A tap on the view, at the crosshair: asks for the tag of what it rests on. */
+const tapView = (page) => page.mouse.click(390 / 2, 844 / 2);
+const waitTag = (page, text = '') => page.waitForFunction((t) => {
+  const e = document.getElementById('peek');
+  return !e.classList.contains('hidden') && e.innerText.includes(t);
+}, text, { timeout: 10000 });
 const tagBox = (page) => inApp(page, () => {
   const e = document.getElementById('peek');
   if (e.classList.contains('hidden')) return null;
@@ -181,7 +188,11 @@ try {
   await page.waitForTimeout(600);
   const sky = await inApp(page, () => window.__skylinear.app.lastResult.center);
   await setView(page, 20, sky.angle);
-  await page.waitForFunction(() => !document.getElementById('peek').classList.contains('hidden'), null, { timeout: 10000 });
+  await page.waitForFunction(() => ['ridge', 'water'].includes(window.__skylinear.renderer.aimTone), null, { timeout: 10000 });
+  await page.waitForTimeout(600);
+  ok(!(await tagShown(page)), 'resting on the skyline, the ring turns blue, and no tag shows by itself');
+  await tapView(page);
+  await waitTag(page);
   const tag = await tagBox(page);
   ok(/Skyline ridge|Sea horizon/.test(tag.text), `a tag says what it is on ("${tag.text}")`);
   const tone = await inApp(page, () => window.__skylinear.renderer.aimTone);
@@ -189,6 +200,14 @@ try {
   const W = 390, H = 844;
   ok(tag.side === 'r' ? tag.x > W / 2 + 10 : tag.x + tag.w < W / 2 - 10, `the tag sits beside the ring, not on it (side ${tag.side})`);
   ok(tag.y < H / 2 && tag.y + tag.h > H / 2, 'level with it');
+  await page.waitForTimeout(500);
+  await tapView(page);
+  await page.waitForTimeout(300);
+  ok(!(await tagShown(page)), 'a tap on open landscape puts it away again');
+  await page.waitForTimeout(500);
+  await tapView(page);
+  await waitTag(page);
+  ok(true, 'and the next brings it back');
 
   await page.mouse.click(tag.x + tag.w / 2, tag.y + tag.h / 2);
   await page.waitForTimeout(800);
@@ -199,6 +218,9 @@ try {
 
   await setView(page, 20, sky.angle);
   await page.waitForTimeout(800);
+  ok(!(await tagShown(page)), 'with the card closed, no tag comes back by itself');
+  await tapView(page);
+  await waitTag(page);
   const t2 = await tagBox(page);
   const before = await inApp(page, () => window.__skylinear.app.tracker.heading);
   await page.mouse.move(t2.x + t2.w / 2, t2.y + t2.h / 2);
@@ -217,9 +239,14 @@ try {
   });
   ok(!!peak, `a named summit is in view (${peak?.name})`);
   await setView(page, peak.az, peak.angle);
-  await page.waitForFunction((n) => document.getElementById('peek').innerText.includes(n), peak.name, { timeout: 10000 });
-  ok(true, 'its tag names it');
-  ok((await inApp(page, () => window.__skylinear.renderer.aimTone)) === 'peak', 'and the ring takes the summit colour');
+  await page.waitForFunction(() => window.__skylinear.renderer.aimTone === 'peak', null, { timeout: 10000 });
+  ok(true, 'the crosshair on it: the ring takes the summit colour');
+  await page.waitForTimeout(600);
+  ok(!(await tagShown(page)), 'but no tag until a tap');
+  await page.waitForTimeout(400);
+  await tapView(page);
+  await waitTag(page, peak.name);
+  ok(true, 'a tap on the screen: its tag names it');
   const pt = await tagBox(page);
   await page.mouse.click(pt.x + pt.w / 2, pt.y + pt.h / 2);
   await page.waitForTimeout(800);
@@ -283,7 +310,9 @@ try {
     return { az: p.az, angle: p.angle, name: p.name, id: p.id, lat: p.lat, lon: p.lon };
   });
   await setView(page, viewPeak.az, viewPeak.angle);
-  await page.waitForFunction((n) => document.getElementById('peek').innerText.includes(n), viewPeak.name, { timeout: 10000 });
+  await page.waitForTimeout(600);
+  await tapView(page);
+  await waitTag(page, viewPeak.name);
   const peakTag = await tagBox(page);
   await page.mouse.click(peakTag.x + peakTag.w / 2, peakTag.y + peakTag.h / 2);
   await page.waitForFunction(() => !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
@@ -373,10 +402,9 @@ try {
   await page.waitForFunction(() => window.__skylinear.renderer.traffic.some(t => t.id === 'a:4ca7e1' && t.angle < 30), null, { timeout: 10000 });
   const planeView = await inApp(page, () => { const t = window.__skylinear.renderer.traffic.find(q => q.id === 'a:4ca7e1'); return { az: t.az, angle: t.angle }; });
   await setView(page, planeView.az, planeView.angle);
-  await page.waitForFunction(() => {
-    const e = document.getElementById('peek');
-    return !e.classList.contains('hidden') && /TST123/.test(e.innerText);
-  }, null, { timeout: 10000 });
+  await page.waitForTimeout(600);
+  await tapView(page);
+  await waitTag(page, 'TST123');
   const planeTag = await tagBox(page);
   await page.mouse.click(planeTag.x + planeTag.w / 2, planeTag.y + planeTag.h / 2);
   await page.waitForFunction(() => /TST123/.test(document.getElementById('dtName').textContent) && !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
@@ -443,7 +471,9 @@ try {
     return { az: p.az, angle: p.angle, name: p.name };
   });
   await setView(kvPage, kvPeak.az, kvPeak.angle);
-  await kvPage.waitForFunction((n) => document.getElementById('peek').innerText.includes(n), kvPeak.name, { timeout: 10000 });
+  await kvPage.waitForTimeout(600);
+  await tapView(kvPage);
+  await waitTag(kvPage, kvPeak.name);
   const kvTag = await tagBox(kvPage);
   await kvPage.mouse.click(kvTag.x + kvTag.w / 2, kvTag.y + kvTag.h / 2);
   await kvPage.waitForFunction(() => !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
