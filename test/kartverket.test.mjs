@@ -325,6 +325,9 @@ console.log('the setting');
   const nowWater = { showIslands: false, showFjords: true };
   eq(C.upgradeSettings({ ...nowWater, showSounds: true }, nowWater).showFjords, true, 'saved by this version: each as it was set');
   ok(!('includeUnnamed' in C.upgradeSettings({ includeUnnamed: true })), '“Unnamed peaks too” is gone');
+  eq(C.upgradeSettings({ showTrafficEdges: true }).showTrafficEdges, false, 'side notes saved on by an earlier version start off now');
+  eq(C.upgradeSettings({ showTrafficEdges: true, showNameEdges: false }).showTrafficEdges, true, 'switched on in this version, they stay on');
+  eq([C.DEFAULTS.showTag, C.DEFAULTS.showNameEdges, C.DEFAULTS.showTrafficEdges].join(), 'false,false,false', 'the tag and every side note start off');
   eq(C.settings.everySmallTop, false, 'crowds of small tops named once, by default');
 }
 

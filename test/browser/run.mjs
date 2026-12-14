@@ -163,6 +163,21 @@ const waitTag = (page, text = '') => page.waitForFunction((t) => {
   const e = document.getElementById('peek');
   return !e.classList.contains('hidden') && e.innerText.includes(t);
 }, text, { timeout: 10000 });
+/**
+ * The card of what the crosshair rests on, as you would get it: with the tag
+ * switched off a tap opens it; with it on, the tag stands there by itself
+ * (naming `name`), and a tap on the tag opens it.
+ */
+const openAimedCard = async (page, name = '') => {
+  if (await inApp(page, () => window.__skylinear.settings.showTag)) {
+    await waitTag(page, name);
+    const t = await tagBox(page);
+    await page.mouse.click(t.x + t.w / 2, t.y + t.h / 2);
+  } else {
+    await tapView(page);
+  }
+  await page.waitForFunction(() => !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+};
 const tagBox = (page) => inApp(page, () => {
   const e = document.getElementById('peek');
   if (e.classList.contains('hidden')) return null;
@@ -193,20 +208,40 @@ try {
   await setView(page, 20, sky.angle);
   await page.waitForFunction(() => ['ridge', 'water'].includes(window.__skylinear.renderer.aimTone), null, { timeout: 10000 });
   await page.waitForTimeout(600);
-  ok(!(await tagShown(page)), 'resting on the skyline, the ring turns blue, and no tag shows by itself');
+  ok(!(await tagShown(page)), 'resting on the skyline, the ring turns blue, and no tag shows');
+  ok(await inApp(page, () => document.getElementById('btnTag').getAttribute('aria-pressed') === 'false'), 'the tag starts off: its button says so');
   await tapView(page);
+  await page.waitForFunction(() => !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+  ok(/Skyline ridge|Sea horizon/.test(await inApp(page, () => document.getElementById('dtName').textContent)) && !(await tagShown(page)),
+    'with the tag off, a tap opens the full card at once');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(500);
+
+  // The tag switched on: it names what the crosshair rests on by itself.
+  await page.click('#btnTag');
+  ok(await inApp(page, () => window.__skylinear.settings.showTag && document.getElementById('btnTag').getAttribute('aria-pressed') === 'true'),
+    'the tag button switches it on');
+  await setView(page, 20, sky.angle + 0.01);
   await waitTag(page);
   const tag = await tagBox(page);
+  ok(true, 'and the tag stands beside the crosshair without a tap');
   ok(/Skyline ridge|Sea horizon/.test(tag.text), `a tag says what it is on ("${tag.text}")`);
   const tone = await inApp(page, () => window.__skylinear.renderer.aimTone);
   ok(tone === 'ridge' || tone === 'water', `and the ring turns blue (${tone})`);
   const W = 390, H = 844;
   ok(tag.side === 'r' ? tag.x > W / 2 + 10 : tag.x + tag.w < W / 2 - 10, `the tag sits beside the ring, not on it (side ${tag.side})`);
   ok(tag.y < H / 2 && tag.y + tag.h > H / 2, 'level with it');
+  const zone = await inApp(page, async () => {
+    const v = document.getElementById('view').getBoundingClientRect();
+    const z = (await import('./js/renderer.js')).aimZone(v.width, v.height, true);
+    return { ...z, x: z.x + v.left, y: z.y + v.top };
+  });
+  ok(tag.x >= zone.x && tag.x + tag.w <= zone.x + zone.w && tag.y >= zone.y && tag.y + tag.h <= zone.y + zone.h,
+    `and inside the room the side notes leave for it (${Math.round(tag.y)}–${Math.round(tag.y + tag.h)} within ${Math.round(zone.y)}–${Math.round(zone.y + zone.h)})`);
   await page.waitForTimeout(500);
   await tapView(page);
   await page.waitForTimeout(300);
-  ok(!(await tagShown(page)), 'a tap on open landscape puts it away again');
+  ok(!(await tagShown(page)), 'a tap on open landscape puts it away');
   await page.waitForTimeout(500);
   await tapView(page);
   await waitTag(page);
@@ -221,9 +256,12 @@ try {
 
   await setView(page, 20, sky.angle);
   await page.waitForTimeout(800);
-  ok(!(await tagShown(page)), 'with the card closed, no tag comes back by itself');
-  await tapView(page);
+  await setView(page, 100, sky.angle + 25);                 // look away at the sky…
+  await page.waitForTimeout(1600);
+  ok(!(await tagShown(page)), 'looking away at the empty sky, the tag goes');
+  await setView(page, 20, sky.angle);                       // …and back
   await waitTag(page);
+  ok(true, 'looked away and back, the tag comes back by itself');
   const t2 = await tagBox(page);
   const before = await inApp(page, () => window.__skylinear.app.tracker.heading);
   await page.mouse.move(t2.x + t2.w / 2, t2.y + t2.h / 2);
@@ -244,12 +282,8 @@ try {
   await setView(page, peak.az, peak.angle);
   await page.waitForFunction(() => window.__skylinear.renderer.aimTone === 'peak', null, { timeout: 10000 });
   ok(true, 'the crosshair on it: the ring takes the summit colour');
-  await page.waitForTimeout(600);
-  ok(!(await tagShown(page)), 'but no tag until a tap');
-  await page.waitForTimeout(400);
-  await tapView(page);
   await waitTag(page, peak.name);
-  ok(true, 'a tap on the screen: its tag names it');
+  ok(true, 'and, the tag on, its tag names it without a tap');
   const pt = await tagBox(page);
   await page.mouse.click(pt.x + pt.w / 2, pt.y + pt.h / 2);
   await page.waitForTimeout(800);
@@ -258,6 +292,32 @@ try {
   ok(/\d/.test(card.ele), `with its height (${card.ele.replace(/\s+/g, ' ').trim()})`);
   await page.keyboard.press('Escape');
   await page.waitForTimeout(400);
+
+  console.log('side notes: names out of view, on their own button');
+  ok(await inApp(page, () => !window.__skylinear.settings.showNameEdges && !window.__skylinear.settings.showTrafficEdges &&
+     document.getElementById('btnNameNotes').getAttribute('aria-pressed') === 'false'), 'side notes start off, for names and for planes and ships alike');
+  eq(await inApp(page, () => window.__skylinear.app.lastResult.nameEdgeHits.length), 0, 'none are drawn');
+  await page.click('#btnNameNotes');
+  await page.waitForFunction(() => (window.__skylinear.app.lastResult?.nameEdgeHits?.length ?? 0) > 0, null, { timeout: 10000 });
+  const chips = await inApp(page, () => window.__skylinear.app.lastResult.nameEdgeHits.map(h => ({ kind: h.kind, title: h.title, x: h.x, y: h.y, az: h.az, rect: h.rect })));
+  ok(chips.length > 0 && chips.length <= 6, `the button switches them on: ${chips.map(c => c.title).join(', ')}`);
+  const tagNow = await tagBox(page);
+  ok(!!tagNow && chips.every(({ rect: a }) => a.x + a.w <= tagNow.x || tagNow.x + tagNow.w <= a.x || a.y + a.h <= tagNow.y || tagNow.y + tagNow.h <= a.y),
+    `none lies under the tag beside the crosshair (“${tagNow?.text}”)`);
+  ok(await inApp(page, () => window.__skylinear.settings.showNameEdges && document.getElementById('chkNameEdges').checked), 'and its switch in Settings follows');
+  const chip = chips[0];
+  await page.mouse.click(chip.x, chip.y);
+  await page.waitForFunction(() => !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+  const chipCard = await inApp(page, () => document.getElementById('dtName').textContent);
+  ok(chipCard.includes(chip.title.replace('…', '')), `a tap on one opens its card (${chip.title}: “${chipCard}”)`);
+  await page.waitForTimeout(700);
+  const off = await inApp(page, (az) => Math.abs(((window.__skylinear.app.tracker.heading - az + 540) % 360) - 180), chip.az);
+  ok(off < 15, `and in 3D the view swings round to it (${off.toFixed(1)}° off)`);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  await page.click('#btnNameNotes');
+  await page.waitForFunction(() => window.__skylinear.app.lastResult?.nameEdgeHits?.length === 0, null, { timeout: 10000 });
+  ok(true, 'a second tap switches them off');
 
   console.log('the sun');
   const clock0 = await inApp(page, () => document.getElementById('sunClock').textContent);
@@ -314,11 +374,7 @@ try {
   });
   await setView(page, viewPeak.az, viewPeak.angle);
   await page.waitForTimeout(600);
-  await tapView(page);
-  await waitTag(page, viewPeak.name);
-  const peakTag = await tagBox(page);
-  await page.mouse.click(peakTag.x + peakTag.w / 2, peakTag.y + peakTag.h / 2);
-  await page.waitForFunction(() => !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+  await openAimedCard(page, viewPeak.name);
   await page.keyboard.press('Escape');
   await page.waitForTimeout(400);
   await page.click('#map');                            // a tap on the small map
@@ -406,11 +462,8 @@ try {
   const planeView = await inApp(page, () => { const t = window.__skylinear.renderer.traffic.find(q => q.id === 'a:4ca7e1'); return { az: t.az, angle: t.angle }; });
   await setView(page, planeView.az, planeView.angle);
   await page.waitForTimeout(600);
-  await tapView(page);
-  await waitTag(page, 'TST123');
-  const planeTag = await tagBox(page);
-  await page.mouse.click(planeTag.x + planeTag.w / 2, planeTag.y + planeTag.h / 2);
-  await page.waitForFunction(() => /TST123/.test(document.getElementById('dtName').textContent) && !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+  await openAimedCard(page, 'TST123');
+  ok(/TST123/.test(await inApp(page, () => document.getElementById('dtName').textContent)), 'looked at in the view, the aircraft’s card opens');
   await page.keyboard.press('Escape');
   await page.waitForTimeout(400);
   await page.click('#map');
@@ -418,8 +471,12 @@ try {
   const planeFocus = await inApp(page, () => ({ focus: window.__skylinear.devMap.getScene().focus?.id, place: document.getElementById('dmPlace').textContent }));
   ok(planeFocus.focus === 'a:4ca7e1' && /TST123/.test(planeFocus.place), `the aircraft looked at in the view: the map opens ringing and following it (“${planeFocus.place.slice(0, 40)}…”)`);
   await inApp(page, () => { window.__skylinear.traffic.data.aircraft = []; });
+  // ✕ goes back to the card the map came from, while the aircraft is still drawn: let it go first.
+  await page.waitForFunction(() => window.__skylinear.renderer.traffic.length === 0, null, { timeout: 5000 }).catch(() => {});
   await page.click('#btnDmClose');
   await page.waitForFunction(() => !window.__skylinear.devMap?.isOpen, null, { timeout: 5000 });
+  await page.waitForTimeout(300);
+  if (await cardOpen(page)) { await page.keyboard.press('Escape'); await page.waitForTimeout(400); }
 
   console.log('keys in camera view');
   await inApp(page, () => { window.__skylinear.app.mode = 'ar'; });   // as the camera view would be
@@ -475,11 +532,7 @@ try {
   });
   await setView(kvPage, kvPeak.az, kvPeak.angle);
   await kvPage.waitForTimeout(600);
-  await tapView(kvPage);
-  await waitTag(kvPage, kvPeak.name);
-  const kvTag = await tagBox(kvPage);
-  await kvPage.mouse.click(kvTag.x + kvTag.w / 2, kvTag.y + kvTag.h / 2);
-  await kvPage.waitForFunction(() => !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+  await openAimedCard(kvPage, kvPeak.name);
   const kvSource = await inApp(kvPage, () => document.getElementById('dtSource').textContent);
   ok(/Kartverket’s place-name register/.test(kvSource), `its card credits Kartverket (“${kvSource.slice(0, 70)}…”)`);
   await kvPage.keyboard.press('Escape');
@@ -652,10 +705,11 @@ try {
   const other = 360 - stor.az;
   await setView(iPage, other, stor.angle);
   await iPage.waitForTimeout(700);
-  await tapView(iPage);
-  await waitTag(iPage, 'Storøya');
-  ok(await inApp(iPage, () => window.__skylinear.app.aimed?.byLand === true && window.__skylinear.renderer.selectedPlaceId === 'n101'),
-    `aimed at its other flank (${other.toFixed(1)}°), away from its name, a tap names Storøya — found by its land`);
+  await openAimedCard(iPage, 'Storøya');
+  ok(await inApp(iPage, () => window.__skylinear.app.detail?.byLand === true && /Storøya/.test(document.getElementById('dtName').textContent)),
+    `aimed at its other flank (${other.toFixed(1)}°), away from its name, a tap opens Storøya’s card — found by its land`);
+  await iPage.keyboard.press('Escape');
+  await iPage.waitForTimeout(400);
   await iPage.click('#btnSettings');
   await iPage.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
   ok(!(await inApp(iPage, () => document.getElementById('chkAllIslands').checked)), 'Settings: “Every island and islet” is there, off');

@@ -270,9 +270,11 @@ function handleTap(x, y) {
   if (under && (!aimed || under.key !== aimed.key)) { openDetail(under); return; }
 
   // Anywhere else — or on what the crosshair rests on — the tap is about
-  // that: its tag beside the crosshair first, then (tapped again on it)
-  // its card. Open landscape puts the tag away again.
+  // that. With the tag switched off, its card opens at once. With it on,
+  // the tag stands there by itself: a tap on it (or on the thing) opens the
+  // card, one on open landscape puts the tag away, and the next brings it back.
   if (aimed) {
+    if (!settings.showTag) { openDetail(aimed); return; }
     if (app.peek?.key !== aimed.key) { askPeek(); return; }
     if (under) { openDetail(aimed); return; }
     dismissPeek();
@@ -299,9 +301,13 @@ function subjectAt(x, y) {
   if (poi) return summitFor(poi, r.peakHits) ?? poiSubject(poi);
 
   // A pointer at the edge to something out of view: the whole chip is the target.
-  for (const hit of r.trafficEdgeHits ?? []) {
-    const b = hit.rect;
-    if (x >= b.x - 8 && x <= b.x + b.w + 8 && y >= b.y - 10 && y <= b.y + b.h + 10) return trafficSubject(hit.item);
+  const onChip = (b) => x >= b.x - 8 && x <= b.x + b.w + 8 && y >= b.y - 10 && y <= b.y + b.h + 10;
+  for (const hit of r.trafficEdgeHits ?? []) if (onChip(hit.rect)) return trafficSubject(hit.item);
+  for (const hit of r.nameEdgeHits ?? []) {
+    if (!onChip(hit.rect)) continue;
+    if (hit.kind === 'peak') return peakSubject(hit.item);
+    if (hit.kind === 'place') return placeSubject(hit.item);
+    return summitFor(hit.item, r.peakHits) ?? poiSubject(hit.item);
   }
 
   // Aircraft, ships and summits: whichever is nearest the finger.

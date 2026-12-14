@@ -47,23 +47,23 @@ function showTrafficStatus() {
 
 /** The rail button shows only with live traffic on, and says which way it is set. */
 export function syncSideNotes() {
-  const on = settings.showTrafficEdges !== false;
+  const on = !!settings.showTrafficEdges;
   const live = !!traffic.relay && (settings.showAircraft || settings.showVessels);
   const b = $('btnSideNotes');
   b.classList.toggle('hidden', !live);
   b.setAttribute('aria-pressed', String(on));
   b.classList.toggle('off', !on);
-  b.title = on ? 'Side notes on: planes and ships out of view are pointed out' : 'Side notes off';
+  b.title = on ? 'Side notes on: planes and ships out of view are pointed out' : 'Side notes for planes and ships off';
   b.querySelector('use').setAttribute('href', on ? '#i-sidenotes' : '#i-sidenotes-off');
   $('chkTrafficEdges').checked = on;
 }
 
 $('btnSideNotes').onclick = () => {
-  settings.showTrafficEdges = settings.showTrafficEdges === false;
+  settings.showTrafficEdges = !settings.showTrafficEdges;
   saveSettings();
   syncSideNotes();
   invalidate();
-  ui.toast(settings.showTrafficEdges ? 'Side notes on' : 'Side notes off', { ttl: 1800 });
+  ui.toast(settings.showTrafficEdges ? 'Side notes for planes and ships on' : 'Side notes for planes and ships off', { ttl: 1800 });
 };
 
 ui.onTrafficSettings = () => {

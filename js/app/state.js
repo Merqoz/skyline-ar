@@ -84,7 +84,7 @@ export const app = {
   sunTime: null,         // null = follow the clock; otherwise a chosen moment
   sunTimer: 0,
   placing: false,
-  peek: null,            // subject of the tag beside the crosshair (details.js), once a tap asked for it
+  peek: null,            // subject of the tag beside the crosshair (details.js), while it is shown
   aimed: null,           // subject the crosshair rests on, lit up
   peekAsked: null,       // key of the subject a tap asked the tag for
   peekTimer: 0,

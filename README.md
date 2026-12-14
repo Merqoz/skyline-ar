@@ -51,6 +51,7 @@ skyline-ar/
 │   │   ├── points.js       your own points
 │   │   ├── sunbar.js       the sun and its time slider
 │   │   ├── trafficui.js    live traffic's settings, status and side notes
+│   │   ├── onscreen.js     the tag beside the crosshair and the side notes for names: their buttons and switches
 │   │   ├── wholepath.js    an aircraft's or ship's whole path, asked for on its card
 │   │   ├── bigmap.js       the small and the big map, search, base maps
 │   │   ├── waysflow.js     trails and roads: fetched when switched on, draped with each view
@@ -114,7 +115,7 @@ skyline-ar/
     ├── truepeaks.test.mjs    true peaks on the line you see (not mid-face), crowds of small tops named once, 21 checks
     ├── overpass.test.mjs     the polite name-server client: spacing, waits, status page, daily cap, which server holds which region, 108 checks
     ├── names.test.mjs        the one question per area, with and without a summit pack, 48 checks
-    ├── kartverket.test.mjs   Kartverket's register: municipality boxes, the questions, summits, towns and water, paging and splitting, failures, the settings, 77 checks
+    ├── kartverket.test.mjs   Kartverket's register: municipality boxes, the questions, summits, towns and water, paging and splitting, failures, the settings, 80 checks
     ├── norway.test.mjs       Norway's border: which side, how far, when a view reaches over it, Kartverket's names joined with OpenStreetMap's, 19 checks
     ├── ways.test.mjs         trails and roads: reading vector tiles, which ways count, the two rings, fetching and keeping tiles, draped and in sight on a fjord, 55 checks
     ├── peakpack.test.mjs     the summit pack: index, tiles a circle needs, gzip, stale and missing packs, 44 checks
@@ -126,14 +127,15 @@ skyline-ar/
     ├── status.test.mjs       the Settings status lines for names, trails and roads, and live traffic, and what Test found, word for word, 63 checks
     ├── traffic.test.mjs      traffic feed, trails and where each one was before the view opened, the whole path, motion and visibility, 173 checks
     ├── relay.test.mjs        the relay against fake upstreams, ship and aircraft tracks and whole paths too, 96 checks
-    ├── render.test.mjs       headless draw test, side notes, trails and roads too, 57 scenarios
+    ├── render.test.mjs       headless draw test, side notes for traffic and names (clear of the crosshair and the tag), trails and roads too, 70 scenarios
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, the times along a whole path, 168 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
     ├── nogps.test.mjs        tracking without GPS on a synthetic fjord: motion filter, sensor, camera contour, snow, fixes, a run found by itself, 91 checks
     ├── integration.test.mjs  mocked-network data flow (npm test)
     └── browser/              the app itself in headless Chromium, on made-up terrain and names:
-                              starting, names, the crosshair tag (only after a tap) and cards, the sun, your points,
+                              starting, names, the crosshair (a tap opens the card; the tag, switched on, names
+                              what you look at by itself) and cards, side notes for names, the sun, your points,
                               Settings, the big map, keys, leaving and starting again, Kartverket's
                               names first, and standing in when the name servers are busy, trails
                               and roads, the map opening on what you looked at, the name switches,
@@ -221,14 +223,18 @@ Settings.
 **Aim the crosshair** at anything — a summit, an aircraft or a ship, one of
 your points, a town, or bare skyline — and its ring takes that thing's
 colour (pink on a summit, green on your own point, **blue on the skyline and
-the sea horizon**) and its name lights up. Nothing pops up by itself: **tap
-the screen** and a tag beside the ring says what it is, how high and how
-far. Tap the tag (or the thing itself again) for the full card (next
-section); tap open landscape to put the tag away. Move the crosshair to
-something else and the tag goes, until a tap asks again. A label elsewhere
-in the view still opens its card at a tap, and a drag that starts on the
-tag still turns the view. The tag sits right of the ring, or left of it
-when the 3D height buttons are in the way.
+the sea horizon**) and its name lights up. **Tap the screen** and its full
+card opens (next section).
+
+**The tag beside the crosshair** is on a button in the column on the right
+(a ring with a label beside it), and on **Settings → On screen → Tag beside
+the crosshair**. It starts off. Switched on, a small tag beside the ring
+says what the crosshair rests on, how high and how far, as soon as you look
+at it; tap the tag (or the thing itself) for the full card, or tap open
+landscape to put the tag away until the next tap or the next thing you look
+at. Either way, a label elsewhere in the view opens its card at a tap, and a
+drag that starts on the tag still turns the view. The tag sits right of the
+ring, or left of it when the 3D height buttons are in the way.
 
 ### Names
 
@@ -278,8 +284,8 @@ Alsten, Vega, Herøy…). **Every island and islet**, under **Islands**, names
 all of them again. An island is named **wherever you see it**: when the spot
 its name stands on is out of sight — behind its own mountain, or another
 island in front — the name goes on the part of the island you do see, and
-the crosshair on any of its slopes says which island it is (a tap gives its
-tag and card, like any name). The app finds each island's land in the
+the crosshair on any of its slopes says which island it is (a tap opens its
+card, like any name's). The app finds each island's land in the
 terrain model itself: ground above the sea that hangs together, wholly
 within reach, carrying the island's name. Islands in lakes and the
 mainland are never named this way, and far out, two islands closer than the
@@ -302,6 +308,18 @@ knows). **Names follow you**: walk, drive or sail, or jump with the big map's
 once while the names for the new area are fetched — the old ones never
 linger. In the camera view the whole view is worked out again every 50 m
 your GPS moves.
+
+**Side notes for names** point the way to what is out of the frame: an
+arrow on the screen's edge, aimed the way to turn, with an icon, the name
+and the distance — six at most. Your own points come first, then summits
+(the highest first), the main islands and towns, the water, and small tops
+last, each kind only while its switch is on. Tap one for its card; in the
+3D view the view swings round to it. They start off: the **side notes
+button for names** in the column on the right (a label with an arrow and a
+summit) turns them on and off, as does **Settings → On screen → Side notes
+for names out of view**. They give way to names on screen and never cover
+the crosshair or the tag beside it; with the side notes for aircraft and
+ships on as well, the two kinds share the edges.
 
 ### Trails and roads
 
@@ -461,8 +479,10 @@ After that the point lives on the landscape:
 
 - it appears as a lichen chip wherever that ground is on screen, with a dot
   on the chip when there is a note to read
-- aim at it and tap the screen to see its note in the tag beside the crosshair; tap it for its full card (note,
-  line of sight, light) with an **Edit** button — double-tap still edits
+- aim at it and tap the screen for its full card (note, line of sight,
+  light) with an **Edit** button — double-tap still edits; with the tag
+  beside the crosshair switched on, its note shows there as soon as you
+  look at it
 - it shows on the plan view as a small lichen diamond
 - **it is only drawn when the ground it marks can actually be seen from where
   you stand.** Walk behind a ridge and the note goes away with the place it
@@ -688,16 +708,18 @@ aircraft, every 30 s for ships — each one is carried along its course, so
 the icons glide instead of jumping. Two switches in **Settings → Live
 traffic** turn each kind on and off.
 
-Anything **out of the frame** gets a **side note** on the screen's edge:
-an arrow aimed the way to turn, with its icon, name and distance — six at
-most, nearest first, so the traffic the map shows around you can be found
-through the camera too. Tap one for its card; in the 3D view the view
+**Side notes** can point out anything **out of the frame** on the screen's
+edge: an arrow aimed the way to turn, with its icon, name and distance —
+six at most, nearest first, so the traffic the map shows around you can be
+found through the camera too. Tap one for its card; in the 3D view the view
 swings round to it. Side notes give way to summit names: they slide along
-the edge rather than cover one, and leave out what will not fit. The
-**side notes button** at the bottom of the column on the right (two
-labels with arrows; it appears while live traffic is on) turns them off
-and on in one tap, and **Side notes for those out of view** in the same
-settings does the same.
+the edge rather than cover one, and leave out what will not fit. They start
+off (from 1.29, and switched off once for everyone who had them): the
+**side notes button for aircraft and ships** at the bottom of the column on
+the right (two labels with arrows; it appears while live traffic is on)
+turns them on and off in one tap, and **Side notes for those out of view**
+in the same settings does the same. Names out of view have side notes of
+their own, on their own button (see [Names](#names)).
 
 Behind each one runs a thin **trail**, fading towards its tail: forty
 points behind an aircraft, one every ten seconds (about seven minutes, some
@@ -1269,7 +1291,9 @@ npm run test:browser   # the app itself in a headless browser, 68 checks (once: 
 | "Names didn't load — the name servers are busy" | The public Overpass servers are at capacity, and on a mobile network many people share one address, so their limit can be reached by others' apps too. The contour works meanwhile; the app waits as the servers ask and tries again. See [Asking the name servers](#asking-the-name-servers). |
 | "Today's questions to the name servers are used up" | This device has asked 50 times today (each new area is one question). Places you have seen keep their names; new places get theirs after midnight UTC. |
 | Names are there but off the screen | In camera view on a laptop (no motion sensors) the view now opens level on the skyline; drag to look around. |
-| Side notes cover the view | The side notes button (bottom of the right-hand column) hides them; they also never cover a summit's name. |
+| Side notes cover the view | Each kind has its own button in the right-hand column — names, and aircraft and ships — and both start off. They never cover a summit's name, the crosshair, or the tag beside it. |
+| Nothing pops up when I look at a summit | The tag beside the crosshair starts off (1.29): tap the screen for the full card, or switch the tag on with its button (a ring with a label) or in Settings → On screen. |
+| The side notes for aircraft and ships went away | From 1.29 they start off, and they were switched off once for everyone; the side notes button for aircraft and ships turns them on again. |
 | Track without GPS: "No skyline in the picture" | Point the camera at the mountains, clear of cloud; the ridge needs to stand against the sky across at least a third of the picture. |
 | Track without GPS: "Two places fit about equally well" | The skyline in that direction looks alike from several places. Face another way (a gap between ridges, a distinctive peak) and fix again. |
 | Track without GPS: the speed jumps about | The speed comes from the fixes; it settles after a minute or two of them. Keep the camera on the skyline, and hold the phone steadily — a waving hand is motion too. |
