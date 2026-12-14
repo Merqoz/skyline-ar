@@ -129,7 +129,7 @@ skyline-ar/
     ├── nogps.test.mjs        tracking without GPS on a synthetic fjord: motion filter, sensor, camera contour, snow, fixes, a run found by itself, 91 checks
     ├── integration.test.mjs  mocked-network data flow (npm test)
     └── browser/              the app itself in headless Chromium, on made-up terrain and names:
-                              starting, names, the crosshair tag and cards, the sun, your points,
+                              starting, names, the crosshair tag (only after a tap) and cards, the sun, your points,
                               Settings, the big map, keys, leaving and starting again, Kartverket's
                               names first, and standing in when the name servers are busy, trails
                               and roads, the map opening on what you looked at, the name switches
@@ -147,7 +147,9 @@ the app must be hosted — any static host works:
 2. Repo → Settings → Pages → Build and deployment → Source: **Deploy from a
    branch**, branch `main`, folder `/ (root)`.
 3. Open `https://<you>.github.io/<repo>/` on your phone a minute later. Every
-   change to `main` is published the same way.
+   change to `main` is published the same way. (The empty `.nojekyll` file
+   tells Pages to publish the files as they are: the app needs no site
+   builder, and skipping it makes each deploy quicker and steadier.)
 
 Names come from the public name servers (see
 [Asking the name servers](#asking-the-name-servers)). Your own name files
@@ -209,13 +211,17 @@ horizon. The pitch ladder down the left side reads your aim in degrees above
 or below horizontal, with 0° marked in pink. Both can be turned off in
 Settings.
 
-**Aim the crosshair** at anything — a summit, one of your points, a town,
-or bare skyline — and its ring takes that thing's colour: pink on a
-summit, green on your own point, **blue on the skyline and the sea
-horizon**. A tag beside the ring says what it is, how high and how far.
-Tap the tag, or any label in the view, for the full card (next section); a
-drag that starts on the tag still turns the view. The tag sits right of
-the ring, or left of it when the 3D height buttons are in the way.
+**Aim the crosshair** at anything — a summit, an aircraft or a ship, one of
+your points, a town, or bare skyline — and its ring takes that thing's
+colour (pink on a summit, green on your own point, **blue on the skyline and
+the sea horizon**) and its name lights up. Nothing pops up by itself: **tap
+the screen** and a tag beside the ring says what it is, how high and how
+far. Tap the tag (or the thing itself again) for the full card (next
+section); tap open landscape to put the tag away. Move the crosshair to
+something else and the tag goes, until a tap asks again. A label elsewhere
+in the view still opens its card at a tap, and a drag that starts on the
+tag still turns the view. The tag sits right of the ring, or left of it
+when the 3D height buttons are in the way.
 
 ### Names
 
@@ -433,7 +439,7 @@ After that the point lives on the landscape:
 
 - it appears as a lichen chip wherever that ground is on screen, with a dot
   on the chip when there is a note to read
-- aim at it to see its note in the tag beside the crosshair; tap it for its full card (note,
+- aim at it and tap the screen to see its note in the tag beside the crosshair; tap it for its full card (note,
   line of sight, light) with an **Edit** button — double-tap still edits
 - it shows on the plan view as a small lichen diamond
 - **it is only drawn when the ground it marks can actually be seen from where
@@ -1130,7 +1136,7 @@ orientation matrices, the auto-align solver) has a test suite:
 ```bash
 npm test        # ~1470 checks: maths, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 63 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 68 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ## Troubleshooting

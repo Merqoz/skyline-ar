@@ -86,7 +86,9 @@ export const app = {
   sunTime: null,         // null = follow the clock; otherwise a chosen moment
   sunTimer: 0,
   placing: false,
-  peek: null,            // subject under the crosshair (details.js)
+  peek: null,            // subject of the tag beside the crosshair (details.js), once a tap asked for it
+  aimed: null,           // subject the crosshair rests on, lit up
+  peekAsked: null,       // key of the subject a tap asked the tag for
   peekTimer: 0,
   detail: null,          // subject of the open card
   lastPick: null,        // { s, at }: the subject whose card opened last, for the big map to show

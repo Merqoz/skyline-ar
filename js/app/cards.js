@@ -14,11 +14,14 @@ import { keepInSight, loadDetailExtras } from './cardactions.js';
 // ===========================================================================
 // Information cards
 //
-// The peek follows the crosshair: whatever it rests on — one of your points,
-// a named summit, or bare skyline — gets a one-line card. Tapping the peek,
-// or a label anywhere in the view, opens the full card: the line of sight as
-// a cross-section, the figures for a map and compass, when the sun is on it,
-// and what you can do with it. The words come from details.js.
+// The crosshair finds what it rests on — one of your points, a named summit,
+// an aircraft or a ship, a town, or bare skyline — and takes its colour, and
+// its label lights up. Nothing more until you tap the screen: then a
+// one-line card, the peek, stands beside the crosshair. Tapping the peek (or
+// the subject again), or a label anywhere in the view, opens the full card:
+// the line of sight as a cross-section, the figures for a map and compass,
+// when the sun is on it, and what you can do with it. The words come from
+// details.js.
 // ===========================================================================
 
 const AIM = {
@@ -55,7 +58,7 @@ function aimedSubject() {
   const r = app.lastResult;
   if (!r || !app.horizon) return null;
   const cx = canvas.clientWidth / 2, cy = canvas.clientHeight / 2;
-  const cur = app.peek?.key;
+  const cur = app.aimed?.key ?? app.peek?.key;
   const nearest = (hits, keyOf, radius) => {
     let best = null, bd = Infinity;
     for (const hit of hits) {
@@ -83,6 +86,11 @@ function aimedSubject() {
   return null;
 }
 
+/**
+ * Each frame: what the crosshair rests on (`app.aimed`). It lights up at
+ * once; its peek stands beside the crosshair only once a tap has asked for
+ * it (askPeek), and stays while the crosshair stays on it.
+ */
 export function updateAim() {
   if (!app.lastResult || performance.now() < app.cardArmedAt) return;
   if (ui.detailOpen || app.placing || ui.poiEditorOpen) return;
@@ -90,10 +98,20 @@ export function updateAim() {
   if (s) {
     clearTimeout(app.peekTimer);
     app.peekTimer = 0;
+    const moved = s.key !== app.aimed?.key;
+    app.aimed = s;
+    if (moved) {
+      // Something else under the crosshair: it lights up, and the peek of
+      // the last one goes — the next waits for a tap of its own.
+      app.peekAsked = null;
+      if (app.peek) { app.peek = null; ui.hidePeek(); }
+      select(s);
+      return;
+    }
+    if (app.peekAsked !== s.key) return;
     if (s.key !== app.peek?.key) {
       app.peek = s;
       app.peekAt = performance.now();
-      select(s);
       ui.showPeek(peekView(s));
     } else if (s.traffic && performance.now() - app.peekAt > 1000) {
       // Same aircraft or ship, new numbers: it has moved.
@@ -105,7 +123,7 @@ export function updateAim() {
   }
   // Lost it: wait a moment before letting go, in case the hand comes back.
   // A timer rather than the next frame, because a still view draws no frames.
-  if (app.peek && !app.peekTimer) {
+  if (app.aimed && !app.peekTimer) {
     app.peekTimer = setTimeout(() => {
       app.peekTimer = 0;
       if (!ui.detailOpen) clearPeek();
@@ -113,10 +131,40 @@ export function updateAim() {
   }
 }
 
+/**
+ * A tap on the view asked for the peek of what the crosshair rests on:
+ * shown now, and kept while the crosshair stays on it. False when the
+ * crosshair rests on nothing.
+ */
+export function askPeek() {
+  const s = app.aimed;
+  if (!s || ui.detailOpen) return false;
+  app.peekAsked = s.key;
+  app.peek = s;
+  app.peekAt = performance.now();
+  select(s);
+  ui.showPeek(peekView(s));
+  return true;
+}
+
+/** Put the peek away; what the crosshair rests on stays lit, and a tap brings it back. */
+export function dismissPeek() {
+  app.peekAsked = null;
+  if (!app.peek) return;
+  app.peek = null;
+  ui.hidePeek();
+}
+
 export function clearPeek() {
   clearTimeout(app.peekTimer);
   app.peekTimer = 0;
-  if (!app.peek) { ui.hidePeek(); return; }
+  app.aimed = null;
+  app.peekAsked = null;
+  if (!app.peek) {
+    ui.hidePeek();
+    if (!app.detail) select(null);
+    return;
+  }
   app.peek = null;
   ui.hidePeek();
   if (!app.detail) select(null);
@@ -268,6 +316,7 @@ export function openDetail(s) {
   clearTimeout(app.peekTimer);
   app.peekTimer = 0;
   app.peek = null;
+  app.peekAsked = null;          // closed again, the card leaves no tag behind until a tap asks
   app.detail = s;
   app.lastPick = { s, at: Date.now() };
   select(s);
