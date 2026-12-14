@@ -53,9 +53,10 @@ export const OVERPASS_ENDPOINTS = [
 // cannot give (unnamed tops, if they are switched on); if it cannot be read,
 // the servers are asked for everything, as without one.
 //
-//   ''     (the default) look beside the app: <the app's address>peaks/v1/.
-//          A site with no pack there just answers "not found", and nothing
-//          is said.
+//   ''     (the default) look beside the app: <the app's address>peaks/v1/,
+//          which is where the one-repository GitHub setup publishes it
+//          (README → "Publish the app and its names together"). A site with
+//          no pack there just answers "not found", and nothing is said.
 //   'https://<your-name>.github.io/skyline-ar-summits/peaks/v1/'
 //          a pack published somewhere else (the summit-pack/ folder as a
 //          repository of its own), for an app hosted elsewhere.
