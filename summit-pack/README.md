@@ -126,7 +126,10 @@ python3 test_build_pack.py && python3 test_build_places.py   # the builders' own
 ```
 
 `build.sh` takes `OSM_SOURCE` and `GEONAMES_SOURCE` from the environment for
-other files, as the workflow's *osm_source* and *geonames_source* do.
+other files, as the workflow's *osm_source* and *geonames_source* do. A
+download that stalls (under 50 KB/s for five minutes) fails and is tried
+again, up to three times for the OpenStreetMap file, and the log says what
+it is doing, with the time, at each stage.
 
 ## Licences
 
