@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
 // Names: summits, small tops, towns and the names on the water. Saved answers
 // first, then your own packs, then the public name servers for what is still
-// missing; what Settings → Names says about it; and marking which of them can
-// be seen.
+// missing — and in Norway, when those cannot answer, Kartverket's register
+// for the summits; what Settings → Names says about it; and marking which of
+// them can be seen.
 // ---------------------------------------------------------------------------
 
 import { PEAK_CACHE_AREAS, settings } from '../config.js';
@@ -10,6 +11,7 @@ import { haversine } from '../geo.js';
 import { PeakCache, annotatePeaks, dropOldPeakCaches } from '../peaks.js';
 import { OverpassClient } from '../overpass.js';
 import { fetchNames } from '../names.js';
+import { Kartverket, KV_SOURCE } from '../kartverket.js';
 import { SummitPack } from '../peakpack.js';
 import { PlacePack } from '../placepack.js';
 import { PLACE_MARGIN_M, annotatePlaces } from '../placenames.js';
@@ -32,8 +34,16 @@ import { clockAt, MISSING, namesStatus } from '../status.js';
 // (recomputeView); a new question goes only when you leave the circle it
 // covers — and then only after you have settled for a moment, so jumping
 // about the map asks once, for where you stop.
+//
+// When the name servers cannot answer (busy, refusing, resting, the day's
+// questions used up) and no summits are on screen for here, Kartverket's
+// place-name register (kartverket.js) gives the summits in Norway — unless
+// it is switched off in Settings. Such an answer is kept like any other, but
+// never counts as fresh: the next visit asks the name servers again, with
+// Kartverket's names up meanwhile.
 
 const overpass = new OverpassClient();
+const kartverket = new Kartverket();
 const summitPack = new SummitPack();
 const placePack = new PlacePack();
 export const peakCache = new PeakCache({ max: PEAK_CACHE_AREAS });           // up to 1.15: summits alone
@@ -56,8 +66,29 @@ function usePeakAnswer(ans, { saved }) {
   app.rawPeaks = ans.peaks;
   app.peakArea = { lat: ans.lat, lon: ans.lon, radius: ans.radius, unnamed: ans.unnamed };
   const named = ans.peaks.reduce((n, p) => n + (p.name ? 1 : 0), 0);
-  app.peakInfo = { named, total: ans.peaks.length, source: ans.source, at: ans.at, saved, error: null };
+  app.peakInfo = { named, total: ans.peaks.length, source: ans.source, at: ans.at, saved, error: null, fallback: !!ans.fallback };
   showPeakStatus();
+}
+
+/** An answer whose summits are Kartverket's. */
+const fromKartverket = (a) => a?.source === KV_SOURCE;
+
+/**
+ * Kartverket's summits for the circle `w`, when they are wanted and it
+ * reaches Norway; null otherwise — also when the register could not be
+ * asked (that is noted for Settings).
+ */
+async function kartverketSummits(w) {
+  if (settings.kartverketNames === false || !kartverket.touches(w)) return null;
+  try {
+    const ans = await kartverket.summits(w);
+    app.kvTrouble = null;
+    return ans?.peaks.length ? ans : null;
+  } catch (e) {
+    console.warn('[SkylineAR] Kartverket:', e?.message ?? e);
+    app.kvTrouble = { error: e?.message ?? String(e) };
+    return null;
+  }
 }
 
 /** Does an answer (or a question under way) for this circle cover the view from (lat, lon)? */
@@ -188,7 +219,8 @@ async function namesFor(w) {
   const saved = await savedNames(w);
   const savedOk = !!saved && answerUseful(saved);
   if (savedOk) {
-    const done = saved.fresh && complete(saved);
+    // Kartverket's summits stand in only until the name servers answer.
+    const done = saved.fresh && complete(saved) && !fromKartverket(saved);
     if (done) { app.namesAttempts = 0; app.namesTrouble = null; app.namesTold = false; }
     await useNames(saved, { saved: true });
     if (done) return;                        // nothing to ask: the servers are not troubled at all
@@ -209,23 +241,14 @@ async function namesFor(w) {
       rest = await fetchNames(overpass, ask);
     } catch (e) {
       if (e?.name === 'AbortError') return;
-      if (summits || places) {
-        // What the packs gave goes up while the rest waits; the summits are
-        // kept, so a walk back finds them.
-        const part = joinNames(w, summits, places, null);
-        if (summits) (part.withPlaces ? namesPCache : namesCache).put(part).catch(logFailure('saving names'));
-        if (app.running && app.pos && circleCovers({ ...part, unnamed: true }, app.pos.lat, app.pos.lon)) {
-          await useNames(part, { saved: false, peaks: !!summits });
-        }
-      }
-      const missing = !summits ? (places || savedOk ? 'peaks' : 'names') : ask.places ? 'places' : 'unnamed';
-      namesTrouble(e, { saved: savedOk && complete(saved), missing });
+      await namesFailed(e, w, { saved: savedOk ? saved : null, summits, places, ask });
       return;
     }
   }
   const ans = joinNames(w, summits, places, rest);
   app.namesAttempts = 0;
   app.namesTrouble = null;
+  app.kvTrouble = null;
   app.namesTold = false;
   // Saved either way: a later visit, or a walk back, finds it at once.
   (ans.withPlaces ? namesPCache : namesCache).put(ans).catch(logFailure('saving names'));
@@ -233,7 +256,52 @@ async function namesFor(w) {
   await useNames(ans, { saved: false });
 }
 
-/** "14:05", or "01:00 tomorrow" — when the next question may go. */
+/**
+ * The name servers did not answer the question `ask` for the circle `w`.
+ * What is in hand goes up — the packs' summits and places, or, with no
+ * summits for here from anywhere yet (no pack, none saved on screen), in
+ * Norway Kartverket's — and what is still missing is told, unless
+ * Kartverket's summits were all that was wanted. `saved`: the saved answer
+ * on screen, if any.
+ */
+async function namesFailed(e, w, { saved, summits, places, ask }) {
+  const savedPeaks = saved?.peaks?.length > 0;
+  const kv = !summits && !savedPeaks ? await kartverketSummits(w) : null;
+  const got = summits ?? kv;
+  if (got || places) {
+    // What the packs (or Kartverket) gave goes up while the rest waits; the
+    // summits are kept, so a walk back finds them.
+    const part = joinNames(w, got, places, null);
+    if (kv) part.fallback = true;
+    if (got) (part.withPlaces ? namesPCache : namesCache).put(part).catch(logFailure('saving names'));
+    if (app.running && app.pos && circleCovers({ ...part, unnamed: true }, app.pos.lat, app.pos.lon)) {
+      await useNames(part, { saved: false, peaks: !!got });
+    }
+  }
+  if (kv && !ask.places && !w.unnamed) {
+    // The summits were all that was wanted, and Kartverket gave them.
+    app.namesAttempts = 0;
+    app.namesTrouble = null;
+    app.namesTold = false;
+    showPeakStatus();
+    return;
+  }
+  const missing = stillMissing(w, ask, got ?? (savedPeaks ? saved : null), { places, saved });
+  namesTrouble(e, { saved: !!saved && (saved.withPlaces || !w.places), missing });
+}
+
+/**
+ * What a failed question leaves missing (as MISSING in status.js), with the
+ * summits up for the circle (`have`: ours, saved or Kartverket's, or null).
+ * With every wanted part in hand, it is the fresh copy of the summits.
+ */
+function stillMissing(w, ask, have, { places, saved }) {
+  if (!have) return places || saved ? 'peaks' : 'names';
+  if (ask.places && !have.withPlaces) return 'places';
+  if (w.unnamed && !have.unnamed) return 'unnamed';
+  return 'peaks';
+}
+
 /**
  * The servers would not answer, or asked for a pause: say so, and ask again
  * when they allow it — until NAMES_ATTEMPTS requests in a row were turned
@@ -276,6 +344,7 @@ export function showPeakStatus() {
     placesWanted: placesWanted(),
     summitPack: summitPack.enabled ? { trouble: app.packTrouble, host: summitPack.host() } : null,
     placePack: placePack.enabled ? { trouble: app.placePackTrouble, host: placePack.host() } : null,
+    kartverket: settings.kartverketNames !== false ? { trouble: app.kvTrouble } : null,
     asked: overpass.state(),
   }));
 }

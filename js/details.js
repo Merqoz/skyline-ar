@@ -13,13 +13,18 @@ import { COARSE_BANDS, EFFECTIVE_EARTH_RADIUS, zoomForDistance } from './config.
 import { RAD, cardinal, destPoint, fmtElev, haversine, wrap360 } from './geo.js';
 import { computeHorizon, planTiles } from './horizon.js';
 import { kindOf } from './poi.js';
+import { KV_TYPE_WORDS } from './kartverket.js';
 import { PLACE_KINDS } from './placenames.js';
 import { navStatusWords, trafficKindWords, trafficTitle } from './traffic.js';
 import { sunClear, sunPosition, sunlitIntervals, terrainSunEvents } from './sun.js';
 
 // ---- subjects ---------------------------------------------------------------
 
-/** A summit from peaks.js, as a card subject. */
+/**
+ * A summit from peaks.js, as a card subject. One whose summit is out of
+ * sight behind a top of its own mountain (falsepeaks.js) is drawn on that
+ * top: `behind` says how far behind it the summit is.
+ */
 export function peakSubject(p) {
   return {
     kind: 'peak',
@@ -34,6 +39,12 @@ export function peakSubject(p) {
     dist: p.dist, az: p.az, angle: p.angle,
     status: p.onSkyline ? 'skyline' : p.visible === false ? 'hidden' : 'front',
     visible: p.visible !== false,
+    behind: p.behind ? { m: p.behind.m } : null,
+    // Where the line of sight to the summit itself runs (for one drawn on a
+    // top in front of it, not where the label is), and whether it is clear.
+    sightAz: p.sightAz ?? p.az,
+    sightClear: !p.behind && p.visible !== false,
+    source: p.source ?? 'osm',
     tags: p.tags ?? {},
   };
 }
@@ -182,6 +193,10 @@ export function situation(s) {
     return `${article(what)} ${what}${size} ${where}.`;
   }
   if (s.sea) return `The edge of the sea, ${where}.`;
+  if (s.behind) {
+    const seen = s.status === 'front' ? `In front of the skyline, ${where}` : `On your skyline, ${where}`;
+    return `${seen}. The summit itself is out of sight, ${fmtKm(s.behind.m)} behind the top you see.`;
+  }
   if (s.status === 'hidden') return `Out of sight from here, ${where}.`;
   if (s.status === 'front') return `In front of the skyline, ${where}.`;
   if (s.kind === 'ridge' && s.near) {
@@ -215,6 +230,7 @@ export function peekLine(s) {
   }
   if (s.kind === 'place') return `${s.what}, ${away}${s.status === 'hidden' ? ', out of sight' : ''}`;
   if (s.kind === 'ridge') return s.sea ? `${away}, where the sea meets the sky` : s.near ? `${away}, near ${s.near.name}` : `${away} on the skyline`;
+  if (s.behind) return `${away}, the summit just out of sight`;
   if (s.status === 'front') return `${away}, in front of the skyline`;
   if (s.status === 'hidden') return `${away}, out of sight`;
   return `${away}, on the skyline`;
@@ -329,6 +345,18 @@ export function trafficSource(s) {
   return `Position from the Norwegian Coastal Administration’s open AIS data via BarentsWatch, ${age}. Fishing boats under 15 m and leisure craft under 45 m are not included.`;
 }
 
+/** Where a summit's name and height came from, for the foot of its card. */
+export function peakSource(s) {
+  if (s.source === 'kartverket') {
+    const what = KV_TYPE_WORDS[s.tags?.ssrType];
+    return `Name from Kartverket’s place-name register${what ? `, which lists it as ${what}` : ''} (© Kartverket, CC BY 4.0). ` +
+      'The register gives no height: it is read from the terrain model at the highest point by the name.';
+  }
+  return s.eleFromMap
+    ? 'Name and height from OpenStreetMap; the ground from the AWS terrain tiles.'
+    : 'Name from OpenStreetMap. No surveyed height is mapped, so the height is read from the terrain model.';
+}
+
 /** "905 m prominence" — how far the summit stands above its highest saddle. */
 export function prominenceLine(s) {
   return s.tags?.prominence ? `${fmtHeight(s.tags.prominence)} prominence` : '';
@@ -378,7 +406,8 @@ export function geonamesUrl(s) {
 }
 
 export function osmUrl(s) {
-  if (s.kind === 'peak' && s.id != null) return `https://www.openstreetmap.org/node/${s.id}`;
+  // (A summit from Kartverket has no node: the map at its spot instead.)
+  if (s.kind === 'peak' && Number.isInteger(s.id)) return `https://www.openstreetmap.org/node/${s.id}`;
   if (s.kind === 'place' && s.osmType && s.osmId != null) return `https://www.openstreetmap.org/${s.osmType}/${s.osmId}`;
   const la = s.lat.toFixed(5), lo = s.lon.toFixed(5);
   return `https://www.openstreetmap.org/?mlat=${la}&mlon=${lo}#map=15/${la}/${lo}`;

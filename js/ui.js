@@ -716,7 +716,7 @@ export class UI {
 
   /** Small tops and unnamed peaks are kinds of peak: no peaks, no say. */
   _syncNameSwitches() {
-    for (const id of ['chkHills', 'chkUnnamed']) {
+    for (const id of ['chkHills', 'chkUnnamed', 'chkKartverket']) {
       const el = $(id);
       if (!el) continue;
       el.disabled = !settings.showLabels;
@@ -741,6 +741,7 @@ export class UI {
     this.syncEye();
     e.chkUnnamed.checked = settings.includeUnnamed;
     $('chkHills').checked = settings.showHills !== false;
+    $('chkKartverket').checked = settings.kartverketNames !== false;
     $('chkPhoto').checked = settings.photoTerrain !== false;
     $('chkTowns').checked = settings.showTowns !== false;
     $('chkIslands').checked = settings.showIslands !== false;
@@ -775,6 +776,11 @@ export class UI {
       settings.showHills = $('chkHills').checked;
       saveSettings();
       this.onSettingsChanged?.('peaks');
+    };
+    $('chkKartverket').onchange = () => {
+      settings.kartverketNames = $('chkKartverket').checked;
+      saveSettings();
+      this.onSettingsChanged?.('kartverket');
     };
     $('chkTowns').onchange = () => {
       settings.showTowns = $('chkTowns').checked;

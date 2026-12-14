@@ -115,6 +115,14 @@ console.log('details.js — links and sharing');
   eq(D.wikipediaUrl('Trollveggen'), null, 'and a bare title has no language to link to');
   eq(D.osmUrl({ kind: 'peak', id: 123 }), 'https://www.openstreetmap.org/node/123', 'summits link to their OSM node');
   ok(D.osmUrl({ kind: 'poi', lat: 62.5, lon: 7.9 }).includes('mlat=62.50000&mlon=7.90000'), 'points link to a marker');
+  ok(D.osmUrl({ kind: 'peak', id: 'kv801806', lat: 62.49131, lon: 7.78588 }).includes('mlat=62.49131&mlon=7.78588'),
+    'a summit from Kartverket has no OSM node: the map at its spot');
+  const kvPeak = D.peakSubject({ id: 'kv801806', name: 'Romsdalshornet', lat: 62.49131, lon: 7.78588, ele: 1546, eleGeom: 1546, eleSource: 'dem',
+    dist: 12000, az: 120, angle: 6, onSkyline: true, visible: true, source: 'kartverket', tags: { ssrType: 'fjell' } });
+  eq(D.peakSource(kvPeak), 'Name from Kartverket’s place-name register, which lists it as a mountain (© Kartverket, CC BY 4.0). The register gives no height: it is read from the terrain model at the highest point by the name.',
+    'a Kartverket name says where it came from, and where its height did');
+  ok(D.peakSource({ kind: 'peak', eleFromMap: true }).startsWith('Name and height from OpenStreetMap'), 'an OpenStreetMap summit as before');
+  eq(kvPeak.behind, null, 'a summit seen itself is not marked as behind anything');
 
   const link = D.shareLink('https://example.org/skyline/', { lat: 62.566, lon: 7.95 }, { az: 250.4 });
   const u = new URL(link);

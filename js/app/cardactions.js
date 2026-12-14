@@ -76,8 +76,9 @@ export async function loadDetailExtras(s) {
   const live = () => !ac.signal.aborted && app.detail?.key === s.key && app.horizon === horizon;
 
   try {
+    // A summit named on the top in front of it: the line to the summit itself.
     const prof = await sampleProfile(store, horizon,
-      { dist: s.dist, az: s.az, elev: s.sightElev, visible: s.visible }, { signal: ac.signal });
+      { dist: s.dist, az: s.sightAz ?? s.az, elev: s.sightElev, visible: s.sightClear ?? s.visible }, { signal: ac.signal });
     if (!live()) return;
     const caption = sightCaption(prof, s);
     ui.setDetailProfile(prof, {

@@ -99,6 +99,14 @@ ui.onSettingsChanged = (what) => {
     if (peaksCover(app.pos.lat, app.pos.lon)) reAnnotatePeaks();
     else loadNames(app.pos.lat, app.pos.lon, { settle: true });
   }
+  if (what === 'kartverket') {
+    // Switched on with no summits for here: ask again, and Kartverket stands
+    // in if the name servers still cannot answer.
+    if (settings.kartverketNames && app.horizon && app.pos && !peaksCover(app.pos.lat, app.pos.lon)) {
+      loadNames(app.pos.lat, app.pos.lon, { user: true });
+    }
+    showPeakStatus();
+  }
   if (what === 'places' && app.horizon && app.pos) {
     if (!placesWanted()) { renderer.setPlaces([]); invalidate(); }
     else if (placesCover(app.pos.lat, app.pos.lon)) reAnnotatePlaces().catch(logFailure('marking the visible places'));

@@ -6,7 +6,7 @@
 import { haversine } from '../geo.js';
 import { VirtualOrientation } from '../sensors.js';
 import { declination, modelValidity } from '../geomagnetic.js';
-import { facts, fmtCoords, geonamesUrl, osmUrl, otherNames, peakSubject, peekFigures, peekLine, placeSubject, poiSubject, prominenceLine, relativeHeight, ridgeSubject, situation, trafficDetail, trafficLinks, trafficSource, trafficSubject, wikipediaUrl } from '../details.js';
+import { facts, fmtCoords, geonamesUrl, osmUrl, otherNames, peakSource, peakSubject, peekFigures, peekLine, placeSubject, poiSubject, prominenceLine, relativeHeight, ridgeSubject, situation, trafficDetail, trafficLinks, trafficSource, trafficSubject, wikipediaUrl } from '../details.js';
 import { app, canvas, pois, renderer, ui } from './state.js';
 import { invalidate } from './loop.js';
 import { keepInSight, loadDetailExtras } from './cardactions.js';
@@ -185,11 +185,7 @@ const fmtDay = (iso) => {
 };
 
 function sourceLine(s) {
-  if (s.kind === 'peak') {
-    return s.eleFromMap
-      ? 'Name and height from OpenStreetMap; the ground from the AWS terrain tiles.'
-      : 'Name from OpenStreetMap. No surveyed height is mapped, so the height is read from the terrain model.';
-  }
+  if (s.kind === 'peak') return peakSource(s);
   if (s.kind === 'poi') {
     const made = fmtDay(s.created), edited = fmtDay(s.updated);
     const when = made ? `Marked ${made}${edited && edited !== made ? `, edited ${edited}` : ''}. ` : '';

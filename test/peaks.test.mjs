@@ -222,7 +222,8 @@ console.log('annotatePeaks — a valley floor among the giants (Romsdalen-like)'
   };
   const horns = S.raw.filter(p => p.name?.startsWith('Wall top'));
   const seen = horns.filter(p0 => bruteMargin(S.elev, h, geomOf(p0)) <= 0.06).map(p => p.name).sort();
-  const shownHorns = vis.filter(p => p.name.startsWith('Wall top')).map(p => p.name).sort();
+  // (A name drawn on a false peak, for a summit hidden behind it, is checked below.)
+  const shownHorns = vis.filter(p => p.name.startsWith('Wall top') && !p.behind).map(p => p.name).sort();
   ok(horns.length === 10 && seen.length >= 8, `${seen.length} of the 10 horns on the walls can be seen from the floor`);
   eq(shownHorns, seen, `every one of them is named (${shownHorns.length})`);
   ok(S.raw.filter(p => p.name?.startsWith('Giant')).length > 140,
@@ -231,7 +232,7 @@ console.log('annotatePeaks — a valley floor among the giants (Romsdalen-like)'
 
   // Every verdict agrees with a brute-force line of sight (borderline aside).
   const all = await annotatePeaks(S.raw, S.store, h, { includeUnnamed: false, maxTrace: Infinity });
-  const shown = new Set(all.map(p => p.id));
+  const shown = new Set(all.filter(p => !p.behind).map(p => p.id));
   let disagree = 0, borderline = 0, checked = 0;
   // annotate's own candidate list, rebuilt: every named peak in range
   for (const p0 of S.raw) {
@@ -247,6 +248,10 @@ console.log('annotatePeaks — a valley floor among the giants (Romsdalen-like)'
   }
   eq(disagree, 0, `no summit is wrongly shown or hidden (${checked} checked, ${borderline} within 0.3° of the line left out)`);
   ok(all.length >= vis.length, `${all.length} visible of ${checked} in range`);
+  const standIns = vis.filter(p => p.behind);
+  ok(standIns.length >= 1 && standIns.every(p => !seen.includes(p.name)),
+    `a horn hidden behind its own flank is named on the top in front of it (${standIns.map(p => `${p.name}, ${p.behind.m} m behind`).join('; ')})`);
+  ok(standIns.every(p => p.behind.m <= 1000 && p.behind.ele < p.eleGeom), 'within 1 000 m of it, and lower');
   ok(traced < 50000, `the skyline shortcut keeps line-of-sight work small (${traced} terrain samples)`);
 
   const knoll = (n) => vis.some(p => p.name === `Knoll ${n}`);
