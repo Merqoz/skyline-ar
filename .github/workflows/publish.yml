@@ -70,6 +70,8 @@ jobs:
 
       - name: Build the packs
         if: steps.plan.outputs.scope != 'keep'
+        # Norway takes minutes; a build still going after 45 has hung somewhere.
+        timeout-minutes: ${{ steps.plan.outputs.scope == 'norway' && 45 || 280 }}
         working-directory: summit-pack
         env:
           SCOPE: ${{ steps.plan.outputs.scope }}

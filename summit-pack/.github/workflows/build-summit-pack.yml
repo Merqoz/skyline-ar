@@ -59,6 +59,8 @@ jobs:
           python test_build_places.py
 
       - name: Build both packs
+        # Norway takes minutes; a build still going after 45 has hung somewhere.
+        timeout-minutes: ${{ (inputs.scope || 'world') == 'norway' && 45 || 280 }}
         env:
           SCOPE: ${{ inputs.scope || 'world' }}
           OSM_SOURCE: ${{ inputs.osm_source }}
