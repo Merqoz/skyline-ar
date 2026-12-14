@@ -6,7 +6,7 @@
 import { haversine } from '../geo.js';
 import { VirtualOrientation } from '../sensors.js';
 import { declination, modelValidity } from '../geomagnetic.js';
-import { facts, fmtCoords, geonamesUrl, osmUrl, otherNames, peakSource, peakSubject, peekFigures, peekLine, placeSubject, poiSubject, prominenceLine, relativeHeight, ridgeSubject, situation, trafficDetail, trafficLinks, trafficSource, trafficSubject, wikipediaUrl } from '../details.js';
+import { facts, fmtCoords, geonamesUrl, osmUrl, otherNames, peakSource, peakSubject, peekFigures, peekLine, placeSource, placeSubject, poiSubject, prominenceLine, relativeHeight, ridgeSubject, situation, trafficDetail, trafficLinks, trafficSource, trafficSubject, wikipediaUrl } from '../details.js';
 import { app, canvas, pois, renderer, ui } from './state.js';
 import { invalidate } from './loop.js';
 import { keepInSight, loadDetailExtras } from './cardactions.js';
@@ -191,12 +191,7 @@ function sourceLine(s) {
     const when = made ? `Marked ${made}${edited && edited !== made ? `, edited ${edited}` : ''}. ` : '';
     return `${when}Kept in this browser — export your points to keep them safe.`;
   }
-  if (s.kind === 'place') {
-    const from = s.source === 'geonames' ? 'GeoNames (CC BY 4.0)' : 'OpenStreetMap';
-    return s.water
-      ? `Name from ${from}, at the spot ${s.source === 'geonames' ? 'it gives' : 'the map letters it'}.`
-      : `Name from ${from}; the height of the ground there from the terrain model.`;
-  }
+  if (s.kind === 'place') return placeSource(s);
   if (s.sea) return 'The sea’s surface, where your line of sight meets it; the horizon’s distance depends on how high you stand.';
   return 'Height read from the terrain model where your line of sight meets the skyline.';
 }

@@ -136,6 +136,7 @@ const PLACE_STYLE = {
   strait:  { size: 12,   weight: 500, track: 0.12, dot: 0,   italic: true, sea: true, alpha: 0.95 },
   bay:     { size: 12,   weight: 500, track: 0.12, dot: 0,   italic: true, sea: true, alpha: 0.95 },
   cape:    { size: 11.5, weight: 500, track: 0.02, dot: 2.2, italic: true, sea: true, alpha: 0.92 },
+  lake:    { size: 11.5, weight: 500, track: 0.1,  dot: 0,   italic: true, sea: true, alpha: 0.93 },
 };
 
 // Icons for kinds of point, from the same path data as the interface's.

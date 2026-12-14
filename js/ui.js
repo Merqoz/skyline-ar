@@ -19,7 +19,7 @@ export class UI {
       roHeading: $('roHeading'), roCard: $('roCard'), roSub: $('roSub'), sunClock: $('sunClock'),
       settings: $('settingsPanel'), toasts: $('toasts'),
       inLat: $('inLat'), inLon: $('inLon'), locStatus: $('locStatus'),
-      selDist: $('selDist'), selDist2: $('selDist2'),
+      selDist: $('selDist'), selDist2: $('selDist2'), selNames: $('selNames'),
       rngFov: $('rngFov'), fovVal: $('fovVal'), calVal: $('calVal'),
       chkLabels: $('chkLabels'), chkRidges: $('chkRidges'), chkUnnamed: $('chkUnnamed'),
       chkInstruments: $('chkInstruments'), chkMap: $('chkMap'),
@@ -50,6 +50,7 @@ export class UI {
     this._buildRing();
     this._makeSegmented(this.el.selDist);
     this._makeSegmented(this.el.selDist2);
+    this._makeSegmented(this.el.selNames);
     this._buildPoiKinds();
     this.onSettingsOpened = null;
     this.onPeekOpen = null;        // the peek was tapped
@@ -716,7 +717,7 @@ export class UI {
 
   /** Small tops and unnamed peaks are kinds of peak: no peaks, no say. */
   _syncNameSwitches() {
-    for (const id of ['chkHills', 'chkUnnamed', 'chkKartverket']) {
+    for (const id of ['chkHills', 'chkUnnamed']) {
       const el = $(id);
       if (!el) continue;
       el.disabled = !settings.showLabels;
@@ -741,7 +742,7 @@ export class UI {
     this.syncEye();
     e.chkUnnamed.checked = settings.includeUnnamed;
     $('chkHills').checked = settings.showHills !== false;
-    $('chkKartverket').checked = settings.kartverketNames !== false;
+    e.selNames.value = settings.namesSource === 'osm' ? 'osm' : 'kartverket';
     $('chkPhoto').checked = settings.photoTerrain !== false;
     $('chkTowns').checked = settings.showTowns !== false;
     $('chkIslands').checked = settings.showIslands !== false;
@@ -777,10 +778,10 @@ export class UI {
       saveSettings();
       this.onSettingsChanged?.('peaks');
     };
-    $('chkKartverket').onchange = () => {
-      settings.kartverketNames = $('chkKartverket').checked;
+    e.selNames.onchange = () => {
+      settings.namesSource = e.selNames.value === 'osm' ? 'osm' : 'kartverket';
       saveSettings();
-      this.onSettingsChanged?.('kartverket');
+      this.onSettingsChanged?.('namesSource');
     };
     $('chkTowns').onchange = () => {
       settings.showTowns = $('chkTowns').checked;

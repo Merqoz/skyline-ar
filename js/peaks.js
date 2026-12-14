@@ -252,26 +252,44 @@ export function dedupeNearby(sortedHighFirst, m = 150, sameName = 1000) {
   return kept;
 }
 
+/**
+ * Of nodes within `m` of each other, the first (highest) — except that a
+ * name beats no name: an unnamed top from OpenStreetMap a metre higher than
+ * the point Kartverket names there gives way to the name.
+ */
 function dedupeByDistance(sortedHighFirst, m) {
   const kept = [];
   const grid = new Map();
   const cellLat = m / 111320;
-  for (const p of sortedHighFirst) {
+  const cellOf = (p) => {
     const cellLon = cellLat / Math.max(0.05, Math.cos(p.lat * Math.PI / 180));
-    const gx = Math.floor(p.lon / cellLon), gy = Math.floor(p.lat / cellLat);
-    let dup = false;
-    for (let dx = -1; dx <= 1 && !dup; dx++) {
-      for (let dy = -1; dy <= 1 && !dup; dy++) {
+    return `${Math.floor(p.lon / cellLon)},${Math.floor(p.lat / cellLat)}`;
+  };
+  const add = (p) => {
+    const k = cellOf(p);
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(p);
+  };
+  for (const p of sortedHighFirst) {
+    const [gx, gy] = cellOf(p).split(',').map(Number);
+    let dup = null, dupD = Infinity, named = false;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
         for (const q of grid.get(`${gx + dx},${gy + dy}`) ?? []) {
-          if (haversine(p.lat, p.lon, q.lat, q.lon) < m) { dup = true; break; }
+          const d = haversine(p.lat, p.lon, q.lat, q.lon);
+          if (d >= m) continue;
+          named ||= !!q.name;
+          if (d < dupD) { dup = q; dupD = d; }
         }
       }
     }
-    if (dup) continue;
-    kept.push(p);
-    const k = `${gx},${gy}`;
-    if (!grid.has(k)) grid.set(k, []);
-    grid.get(k).push(p);
+    if (!dup) { kept.push(p); add(p); continue; }
+    if (p.name && !named) {
+      kept[kept.indexOf(dup)] = p;
+      const cell = grid.get(cellOf(dup));
+      cell.splice(cell.indexOf(dup), 1);
+      add(p);
+    }
   }
   return kept;
 }
