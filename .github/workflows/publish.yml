@@ -1,0 +1,127 @@
+# Publishes SkylineAR with GitHub Pages, together with its own summit and
+# place packs, so the app reads names from its own site and asks the public
+# name servers only for what the packs cannot give. See README.md, "Publish
+# the app and its names together".
+#
+#   · every push to main publishes the app with the packs last built;
+#   · the packs are rebuilt on the 4th of each month (the whole world), when
+#     you ask (Actions → Publish SkylineAR → Run workflow), and on the first
+#     run, when there are none yet (Norway, which takes a few minutes);
+#   · between builds they wait as one file, packs.tar, on a release named
+#     "packs" in this repository.
+#
+# The build is summit-pack/build.sh: OpenStreetMap's planet streamed through
+# the builder (never stored), GeoNames downloaded, read and deleted.
+name: Publish SkylineAR
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '37 2 4 * *'          # the 4th of every month, 02:37 UTC
+  workflow_dispatch:
+    inputs:
+      packs:
+        description: 'Rebuild the name packs too? keep = no, norway = a few minutes, world = about an hour'
+        type: choice
+        options: [keep, norway, world]
+        default: keep
+
+permissions:
+  contents: write                 # the "packs" release
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  packs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decide whether to build
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          ASKED: ${{ inputs.packs }}
+        run: |
+          set -euo pipefail
+          scope=keep
+          if [ "$EVENT" = schedule ]; then
+            scope=world
+          elif [ "$EVENT" = workflow_dispatch ] && [ "${ASKED:-keep}" != keep ]; then
+            scope=$ASKED
+          elif ! gh release view packs --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            scope=norway            # the first run: something to show in minutes
+          fi
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          echo "Name packs: $scope"
+
+      - uses: actions/setup-python@v5
+        if: steps.plan.outputs.scope != 'keep'
+        with:
+          python-version: '3.12'
+
+      - name: Build the packs
+        if: steps.plan.outputs.scope != 'keep'
+        working-directory: summit-pack
+        env:
+          SCOPE: ${{ steps.plan.outputs.scope }}
+        run: |
+          set -euo pipefail
+          pip install -r requirements.txt
+          python test_build_pack.py
+          python test_build_places.py
+          bash build.sh "$SCOPE" ../_packs
+
+      - name: Keep them on the "packs" release
+        if: steps.plan.outputs.scope != 'keep'
+        run: |
+          set -euo pipefail
+          tar -C _packs -cf packs.tar peaks places
+          ls -l packs.tar
+          if gh release view packs > /dev/null 2>&1; then
+            gh release upload packs packs.tar --clobber
+          else
+            gh release create packs packs.tar --target "$GITHUB_SHA" --latest=false \
+              --title 'Name packs' \
+              --notes 'Summits (OpenStreetMap, ODbL) and places (GeoNames, CC BY 4.0) for SkylineAR, rebuilt monthly by the Publish SkylineAR workflow. Not a release of the app.'
+          fi
+
+  site:
+    needs: packs
+    if: ${{ !cancelled() }}         # a failed build still publishes the app, with the packs already kept
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Put the site together
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          cp -r index.html sw.js manifest.webmanifest js css fonts vendor _site/
+          if gh release download packs --pattern packs.tar --dir "$RUNNER_TEMP" 2> /dev/null; then
+            tar -C _site -xf "$RUNNER_TEMP/packs.tar"
+            echo "With the name packs: $(find _site/peaks _site/places -type f | wc -l) files"
+          else
+            echo "No name packs yet: the app asks the name servers meanwhile."
+          fi
+          touch _site/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

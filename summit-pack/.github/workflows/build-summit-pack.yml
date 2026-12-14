@@ -1,0 +1,85 @@
+# Builds the SkylineAR summit and place packs once a month and publishes
+# them with GitHub Pages, for an app hosted somewhere else. See README.md in
+# this repository. (To publish the app and its packs together from one
+# repository, use the workflow at the app's root instead.) The build itself
+# is build.sh, shared by both.
+#
+#   peaks/v1/   every named summit, from the OpenStreetMap planet. The file
+#               (about 86 GB) is streamed straight into the builder and never
+#               stored: the runner keeps only the summits.
+#   places/v1/  towns, villages, islands and the names on the water, from
+#               the GeoNames gazetteer (a few hundred MB, downloaded once).
+name: Build the summit and place packs
+
+on:
+  schedule:
+    - cron: '37 2 4 * *'          # the 4th of every month, 02:37 UTC
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 'The whole world (about an hour), or Norway only (a few minutes: try this first)'
+        type: choice
+        options: [world, norway]
+        default: world
+      osm_source:
+        description: 'Optional: another OSM file for the summits (.osm.pbf address)'
+        required: false
+        default: ''
+      geonames_source:
+        description: 'Optional: another GeoNames file for the places (.zip address)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: summit-pack
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pyosmium
+        run: pip install -r requirements.txt
+
+      - name: Test the builders
+        run: |
+          python test_build_pack.py
+          python test_build_places.py
+
+      - name: Build both packs
+        env:
+          SCOPE: ${{ inputs.scope || 'world' }}
+          OSM_SOURCE: ${{ inputs.osm_source }}
+          GEONAMES_SOURCE: ${{ inputs.geonames_source }}
+        run: bash build.sh "$SCOPE" site
+
+      - name: Add the front page
+        run: |
+          cp site-index.html site/index.html
+          touch site/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
