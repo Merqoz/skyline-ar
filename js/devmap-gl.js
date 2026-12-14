@@ -18,6 +18,12 @@
 // around), so the open map's own peak labels are hidden while the map looks
 // at the area the app has names for. Kartverket's topo map letters its own
 // names into the picture, so there the app draws the marks alone.
+//
+// Hiking trails, when switched on, are drawn into the open map from its own
+// tiles — red and dashed, over its paths, everywhere the tiles hold them
+// (the marked ones from zoom 12, every path from 14). Kartverket's topo map
+// draws its own; the terrain-only map gets the app's ways (ways.js) around
+// the viewpoint instead, on the overlay.
 // Zoom figures outside this file use the 256-px scale DevMap uses; MapLibre
 // counts one less (its tiles are 512 px), converted at the edges here.
 // ---------------------------------------------------------------------------
@@ -58,6 +64,50 @@ const HILLSHADE = {
     'hillshade-accent-color': 'rgba(36, 44, 56, 0.22)',
   },
 };
+
+/** The open map's trail layers: a pale edge, then the trail itself. */
+export const TRAIL_LAYERS = ['skyline-trail-edge', 'skyline-trail'];
+// The same ways ways.js calls trails: paths and tracks, but no tunnels, and
+// footways and cycleways only unpaved (paved, they are a town's pavements).
+const TRAIL_FILTER = ['all',
+  ['!=', ['get', 'brunnel'], 'tunnel'],
+  ['any',
+    ['==', ['get', 'class'], 'track'],
+    ['all',
+      ['==', ['get', 'class'], 'path'],
+      ['!', ['in', ['get', 'subclass'], ['literal', ['corridor', 'platform', 'pedestrian']]]],
+      ['any',
+        ['!', ['in', ['get', 'subclass'], ['literal', ['footway', 'cycleway', 'steps']]]],
+        ['==', ['get', 'surface'], 'unpaved'],
+        ['all', ['==', ['get', 'subclass'], 'steps'], ['!=', ['get', 'surface'], 'paved']],
+      ],
+    ],
+  ],
+];
+
+/**
+ * A vector style with the app's trail layers slid in under its labels,
+ * shown or not as `trails` says. They read the style's own vector source;
+ * a style without one is left as it is.
+ */
+export function withTrails(style, { trails = false } = {}) {
+  const source = Object.keys(style.sources ?? {}).find(k => style.sources[k]?.type === 'vector');
+  if (!source) return style;
+  const layers = [...(style.layers ?? [])];
+  const at = layers.findIndex(l => l.type === 'symbol');
+  const visibility = trails ? 'visible' : 'none';
+  const base = { type: 'line', source, 'source-layer': 'transportation', minzoom: 11, filter: TRAIL_FILTER };
+  layers.splice(at < 0 ? layers.length : at, 0,
+    { ...base, id: TRAIL_LAYERS[0], layout: { visibility, 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': 'rgba(255,255,255,0.85)', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 2.2, 16, 5.5] } },
+    { ...base, id: TRAIL_LAYERS[1], layout: { visibility, 'line-join': 'round' },
+      paint: {
+        'line-color': ['match', ['get', 'class'], 'track', '#b0652e', '#d8322a'],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.1, 16, 2.8],
+        'line-dasharray': [2.2, 1.4],
+      } });
+  return { ...style, layers };
+}
 
 /** Can this browser draw WebGL 2 at all? MapLibre needs it. */
 export function hasWebGL() {
@@ -126,6 +176,23 @@ export class GlDevMap {
     this.lastDraw = 0;
     this.topo = { errors: 0, ok: false };
     this.light = false;            // is the base map light (overlay drawn darker)?
+    this.trails = false;           // the open map's trail layers shown
+    this.ownWays = false;          // the style draws ways itself (the open map, Kartverket's topo)
+  }
+
+  /**
+   * Trails switched on or off: the open map shows them from its own tiles;
+   * other base maps get the app's ways on the overlay (getScene().ways).
+   */
+  setTrails(on) {
+    this.trails = !!on;
+    const map = this.map;
+    if (map?.isStyleLoaded?.()) {
+      for (const id of TRAIL_LAYERS) {
+        try { if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'); } catch { /* the style changed under us */ }
+      }
+    }
+    this.invalidate();
   }
 
   /** The view in the 256-px scale: { center: { lat, lon }, zoom }. */
@@ -246,15 +313,18 @@ export class GlDevMap {
     if (base === 'topo') {
       this.topo = { errors: 0, ok: false };
       this._setStyle(this._topoStyle(), true);
+      this.ownWays = true;                               // Kartverket's map draws its paths and roads
       return;
     }
     try {
       const style = await this._detailStyle();
       if (this.base !== base || !this.map) return;        // switched meanwhile
-      this._setStyle(withShading(style, this._dem()), true);
+      this._setStyle(withTrails(withShading(style, this._dem()), { trails: this.trails }), true);
+      this.ownWays = true;
     } catch {
       if (this.base !== base || !this.map) return;
       this._setStyle(this._terrainStyle(), false);
+      this.ownWays = false;
       this.onNotice?.('No connection for map details, so this is terrain only.');
     }
   }
@@ -370,8 +440,10 @@ export class GlDevMap {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     const z = map.getZoom() + 1;
-    const scene = this.getScene() ?? {};
+    let scene = this.getScene() ?? {};
     this._showOwnPeakLabels(!coversCentre(scene.namesArea, map.getCenter()));
+    // A base map with paths and roads of its own needs none of the app's.
+    if (this.ownWays && scene.ways) scene = { ...scene, ways: null };
     this.hits = drawOverlay(ctx, w, h, scene, {
       project: (lat, lon) => { const p = map.project([lon, lat]); return { x: p.x, y: p.y }; },
       metresPerPx: (lat) => metresPerPx(lat, z),

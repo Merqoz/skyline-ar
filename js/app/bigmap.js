@@ -14,6 +14,7 @@ import { $, app, location, minimap, noGps, renderer, store, ui } from './state.j
 import { invalidate } from './loop.js';
 import { recomputeView } from './viewpoint.js';
 import { openDetail } from './cards.js';
+import { mapWays } from './waysflow.js';
 
 // The big map draws from the same elevation mirror the skyline chose.
 const terrainMap = new DevMap($('devMapCanvas'), {
@@ -100,6 +101,7 @@ const devScene = () => {
     viewshed: viewshedRing(),
     focus: it && app.pos ? { id: it.id, title: mapFocus.title || trafficSubject(it).title, sub: focusSub(it) } : null,
     selectedId: renderer.selectedId,
+    ways: mapWays(),
     layers: noGps.layers?.map ? [noGps.layers.map] : [],
   };
 };
@@ -116,6 +118,12 @@ for (const m of [terrainMap]) {
 }
 
 export const devMapOpen = () => devMap.isOpen;
+
+/** Trails or roads switched on or off: the big map follows. */
+export function syncMapWays() {
+  glMap?.setTrails(!!settings.showPaths);
+  devMap.invalidate?.();
+}
 
 /** First opening: try the detailed map; keep the terrain map if it cannot run. */
 async function chooseDevMap() {
@@ -136,6 +144,7 @@ async function chooseDevMap() {
     glMap.onNotice = (text) => ui.toast(text, { ttl: 5000 });
     glMap.marker = devMap.marker;
     glMap.lastView = devMap.view;
+    glMap.setTrails(!!settings.showPaths);
     devMap = glMap;
   } catch (e) {
     console.warn('[SkylineAR] detailed map unavailable, using the terrain map:', e);

@@ -139,6 +139,8 @@ const DEFAULTS = {
   photoTerrain: true,      // the 3D view drawn photo-like on the GPU (photoview.js)
   showHills: true,         // small tops (natural=hill), with the summit names
   namesSource: 'kartverket',  // names in Norway: 'kartverket' first, or 'osm' first; the other stands in (nameflow.js)
+  showPaths: false,        // hiking trails, on the big map and in the view (ways.js)
+  showRoads: false,        // roads in the view
   showTowns: true,         // towns and villages (placenames.js)
   showIslands: true,       // islands, fjords, sounds, headlands and lakes (placenames.js)
   lastLat: null,

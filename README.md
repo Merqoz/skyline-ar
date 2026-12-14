@@ -44,7 +44,7 @@ skyline-ar/
 │   │   ├── state.js        what they share: the screen, renderer, maps, terrain store, `app`
 │   │   ├── session.js      start to ✕: position, sensors, camera, loading the terrain
 │   │   ├── loop.js         the render loop and invalidate()
-│   │   ├── nameflow.js     names: saved, packs, name servers, Settings → Names
+│   │   ├── nameflow.js     names: Kartverket first in Norway, saved answers, packs, name servers
 │   │   ├── viewpoint.js    following GPS, walking and flying, the compass correction
 │   │   ├── cards.js        the tag beside the crosshair, its ring, the full card
 │   │   ├── cardactions.js  what a card can do: turn to it, extras, stand there, share
@@ -52,8 +52,9 @@ skyline-ar/
 │   │   ├── sunbar.js       the sun and its time slider
 │   │   ├── trafficui.js    live traffic's settings, status and side notes
 │   │   ├── bigmap.js       the small and the big map, search, base maps
+│   │   ├── waysflow.js     trails and roads: fetched when switched on, draped with each view
 │   │   └── controls.js     touch, the small map's gestures, height buttons, keyboard
-│   ├── status.js           what Settings says about names and traffic, worded from plain facts
+│   ├── status.js           what Settings says about names, trails and roads, and traffic, from plain facts
 │   ├── config.js           data sources, constants, persisted settings
 │   ├── geo.js              geodesy: bearings, mercator, formatting
 │   ├── elevation.js        DEM tile store (fetch, decode, LRU, sampling)
@@ -68,6 +69,8 @@ skyline-ar/
 │   ├── peaks.js            named summits and small tops: reading them, saved answers, visibility
 │   ├── falsepeaks.js       a summit hidden behind a top of its own mountain, named on that top
 │   ├── placenames.js       towns, islands, fjords, sounds, lakes: reading them, visibility
+│   ├── ways.js             trails and roads: the open map's tiles around you, draped on the terrain, in sight
+│   ├── mvt.js              reading vector map tiles (just what the trails and roads need)
 │   ├── photoview.js        the photo-like 3D view: a WebGL2 shader over the horizon's own ray samples
 │   ├── sensors.js          device orientation → camera basis, GPS
 │   ├── camera.js           rear camera stream
@@ -108,24 +111,26 @@ skyline-ar/
     ├── names.test.mjs        the one question per area, with and without a summit pack, 48 checks
     ├── kartverket.test.mjs   Kartverket's register: municipality boxes, the questions, summits, towns and water, paging and splitting, failures, the setting, 73 checks
     ├── norway.test.mjs       Norway's border: which side, how far, when a view reaches over it, Kartverket's names joined with OpenStreetMap's, 19 checks
+    ├── ways.test.mjs         trails and roads: reading vector tiles, which ways count, the two rings, fetching and keeping tiles, draped and in sight on a fjord, 55 checks
     ├── peakpack.test.mjs     the summit pack: index, tiles a circle needs, gzip, stale and missing packs, 44 checks
     ├── placepack.test.mjs    the place pack: two layers, each kind's reach, GeoNames credit on cards, packs beside the app, 53 checks
     ├── placenames.test.mjs   towns, islands, fjords and lakes: the answer, a boat in a fjord, a lake at its own height, 37 checks
     ├── photoview.test.mjs    the photo-like view without a GPU: snow line, ray schedule, the per-pixel lookup, 23 checks
     ├── cards.test.mjs        every word and figure on the cards and the tag beside the crosshair, 174 checks
-    ├── status.test.mjs       the Settings status lines for names and live traffic, word for word, 45 checks
+    ├── status.test.mjs       the Settings status lines for names, trails and roads, and live traffic, word for word, 53 checks
     ├── traffic.test.mjs      traffic feed, trails, motion and visibility, 107 checks
     ├── relay.test.mjs        the relay against fake upstreams, 45 checks
-    ├── render.test.mjs       headless draw test, side notes too, 50 scenarios
+    ├── render.test.mjs       headless draw test, side notes, trails and roads too, 57 scenarios
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
-    ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, 143 checks
+    ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, 160 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
     ├── nogps.test.mjs        tracking without GPS on a synthetic fjord: motion filter, sensor, camera contour, snow, fixes, a run found by itself, 91 checks
     ├── integration.test.mjs  mocked-network data flow (npm test)
     └── browser/              the app itself in headless Chromium, on made-up terrain and names:
                               starting, names, the crosshair tag and cards, the sun, your points,
                               Settings, the big map, keys, leaving and starting again, Kartverket's
-                              names first, and standing in when the name servers are busy (npm run test:browser)
+                              names first, and standing in when the name servers are busy, trails
+                              and roads (npm run test:browser)
 ```
 
 ## Run it (2 minutes)
@@ -252,6 +257,32 @@ knows). **Names follow you**: walk, drive or sail, or jump with the big map's
 once while the names for the new area are fetched — the old ones never
 linger. In the camera view the whole view is worked out again every 50 m
 your GPS moves.
+
+### Trails and roads
+
+**Settings → Trails and roads** has two switches, both off until you turn
+them on:
+
+- **Hiking trails** — paths and tracks, red and dashed as maps draw them
+  (tracks brown), on the ground in the camera and 3D views, and on the big
+  map. Paved footways and cycleways are a town's pavements and are left
+  out; unpaved ones count.
+- **Roads** — pale, the main roads wider and yellow, in the views. (The big
+  map shows roads anyway.)
+
+Only the stretches you can see are drawn: each way is laid on the terrain
+model and tested for sight like everything else, so a trail that goes over
+a ridge stops at the ridge, and one in the next valley is not drawn at all.
+Close by they are wider; further off thinner and fainter. Within 3 km
+every path is there; out to 8 km, the ones that carry a name, a difficulty
+grade or a marked route — the hiking trails — and the roads. Tunnels are
+left out.
+
+They come from OpenStreetMap, through the same open vector map the big map
+uses (OpenFreeMap): about a hundred small map tiles for a new area,
+fetched once and kept while you move about (and asked for again when you
+have gone more than about a kilometre). That is why they are off by
+default. Settings says how many kilometres are in hand.
 
 ### Information cards
 
@@ -496,6 +527,11 @@ paths, contour lines and every farm, lake and summit name (Norway only).
   outline is the **viewshed** — the ground you can actually see from there
   (hidden ground is shaded) — the rose wedge is where you face, and aircraft
   and ships are drawn with their trails
+- **hiking trails**, when switched on in Settings: red and dashed over the
+  map's own paths, wherever its tiles hold them — the marked trails from
+  about 10 km across, every path closer in. Kartverket's topo map draws its
+  own; on the terrain-only map the app draws the trails and roads it has
+  around the viewpoint.
 - **summit names**: those seen from the viewpoint are named with their
   height under a solid mark; zoom in further and the others around appear
   too, quieter, under an open one. A name that would land on another waits
@@ -869,7 +905,19 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
    hillshade layer under roads and labels, and the viewpoint, viewshed,
    traffic and marker are drawn on a canvas laid over it with
    `map.project`. A topo base that loads no tile at all (no network, or no
-   CORS from the server) hands back to the open map.
+   CORS from the server) hands back to the open map. Hiking trails are two
+   line layers slid into that style under its labels, reading its own
+   vector tiles' `transportation` layer.
+   **Trails and roads in the view** (`js/ways.js`) come from the same
+   tiles: zoom 14 within 3 km (every path and track), zoom 13 out to 8 km
+   (named, graded and route-marked paths, and roads) — read by a small
+   vector-tile decoder (`js/mvt.js`), cut into the two rings with the
+   crossing step kept on both sides so they never gap. Each way is
+   resampled every 8–40 m (closer near by), set 2 m above the terrain
+   model, and tested against the horizon march's own samples: for each ray
+   the highest angle seen so far at each step, so a point is in sight when
+   it rises above everything nearer on the rays either side of it. The
+   stretches in sight are drawn in three distance bands.
 14. **Track without GPS** (`js/nogps/`) — a Kalman filter over position and
    drift, carried on by the entered speed and course. A fix reads the
    terrain once along rays from the estimate, then for a few hundred
@@ -1058,9 +1106,9 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1360 checks: maths, summit and place names, false peaks, Kartverket's names and Norway's border, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~1440 checks: maths, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 48 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 55 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ## Troubleshooting
@@ -1082,6 +1130,7 @@ npm run test:browser   # the app itself in a headless browser, 48 checks (once: 
 | Names come from ovp.dresel.systems at home but overpass.private.coffee abroad | Expected: the first holds Europe only, and is asked only for areas inside it. |
 | "The place pack at … could not be read" | The packs' repository has no `places/v1/` yet (run the workflow again: builds before 1.18 made summits only), or `PLACE_PACK_URL` points somewhere else. Meanwhile the app asks the name servers for the places too. |
 | "Town and island names didn't load" | The summits came from your pack, but there is no place pack, and the name servers are busy. They are asked again at the time shown. |
+| "Trails and roads could not be loaded" | The open map's tiles did not arrive (offline, or OpenFreeMap is down for a moment). A move of more than about a kilometre, or switching them off and on, asks again. |
 | "Names beyond the border didn't load" | In Norway near the border: Kartverket's names are up, but the name servers, which give the names in Sweden, Finland or Russia, are busy. They are asked again at the time shown, or on ⟳. |
 | "Kartverket's place-name register could not be asked" | Kartverket's services did not answer (offline, or down for a moment). Its saved names for the area stay up if there are any; otherwise OpenStreetMap's names stand in. The next visit asks Kartverket again. |
 | "Peak names didn't load" | The places came from your place pack, but the summit pack could not be read and the name servers are busy. |
@@ -1139,9 +1188,10 @@ npm run test:browser   # the app itself in a headless browser, 48 checks (once: 
 - Ships (optional, through your relay): open AIS data from the **Norwegian
   Coastal Administration (Kystverket)**, via **BarentsWatch**, under the
   Norwegian Licence for Open Government Data (NLOD).
-- The big map: **OpenFreeMap** (openfreemap.org) vector tiles and Liberty
-  style, © **OpenMapTiles**, data © **OpenStreetMap** contributors (ODbL) —
-  provided as is, free and without keys; drawn by **MapLibre GL JS** (BSD
+- The big map, and the trails and roads in the view: **OpenFreeMap**
+  (openfreemap.org) vector tiles and Liberty style, © **OpenMapTiles**, data
+  © **OpenStreetMap** contributors (ODbL) — provided as is, free and without
+  keys; drawn by **MapLibre GL JS** (BSD
   3-Clause, in `vendor/maplibre`). Norway topo: © **Kartverket**, CC BY 4.0.
   Place search: **Photon** by komoot (photon.komoot.io), falling back to
   **Nominatim** (nominatim.openstreetmap.org), both OpenStreetMap data —

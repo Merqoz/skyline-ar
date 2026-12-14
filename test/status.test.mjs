@@ -98,6 +98,22 @@ console.log('names — Kartverket first');
   eq(S.MISSING.abroad.what, 'Names beyond the border', 'what a toast calls it');
 }
 
+console.log('trails and roads');
+{
+  eq(S.waysStatus({}), 'Off. Each new area loads about a hundred small map tiles.', 'both off: what switching on costs');
+  eq(S.waysStatus({ paths: true, loading: true }), 'Loading the map tiles around you…', 'on, the first time: loading');
+  eq(S.waysStatus({ paths: true }), 'They load once a view is open.', 'on, no view yet');
+  const km = { trail: 41.25, track: 6, road: 123.4 };
+  eq(S.waysStatus({ paths: true, roads: true, km }),
+    '47 km of trails and tracks and 123 km of roads within 8 km — every path close by, the marked trails further out — from OpenStreetMap via OpenFreeMap. The big map shows them too.',
+    'both: how much, how far, from where');
+  eq(S.waysStatus({ roads: true, km: { trail: 0, track: 0, road: 4.26 } }),
+    '4.3 km of roads within 8 km — every path close by, the marked trails further out — from OpenStreetMap via OpenFreeMap.', 'roads alone: not on the big map (it has its own)');
+  has(S.waysStatus({ paths: true, km, missing: 3 }), '3 tiles could not be had.', 'some tiles missing: how many');
+  has(S.waysStatus({ paths: true, km, loading: true }), 'Loading the tiles for where you are now…', 'moved on: the next area loading');
+  eq(S.waysStatus({ paths: true, trouble: { error: 'HTTP 503' } }), 'They could not be loaded (HTTP 503). A move, or switching them on again, asks again.', 'none could be had: why, and what asks again');
+}
+
 console.log('live traffic');
 {
   const both = { aircraft: true, vessels: true };

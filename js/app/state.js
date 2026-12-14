@@ -75,6 +75,10 @@ export const app = {
   namesTold: false,      // a toast about it has been shown (once per round)
   namesRetryTimer: 0,
   rawPlaces: null,       // towns and water names for the circle in placeArea
+  rawWays: null,         // trails and roads around { lat, lon } (ways.js), when switched on
+  waysAsking: null,      // { lat, lon } being fetched now
+  waysAbort: null,
+  waysTrouble: null,     // { error } when they could not be had
   placeGen: 0,           // newest place re-test; older ones give way
   noGpsHold: false,      // tracking without GPS: GPS positions no longer move the view
   busy: false,           // a recompute is running

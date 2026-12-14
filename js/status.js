@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
-// What Settings says about names and live traffic, worded from plain facts so
-// that it can be tested without a page. js/app/nameflow.js and
-// js/app/trafficui.js gather the facts and put the words on screen.
+// What Settings says about names, trails and roads, and live traffic, worded
+// from plain facts so that it can be tested without a page.
+// js/app/nameflow.js, js/app/waysflow.js and js/app/trafficui.js gather the
+// facts and put the words on screen.
 // ---------------------------------------------------------------------------
 
 const groupDigits = (n) => n.toLocaleString('en-US').replace(/,/g, ' ');
@@ -103,6 +104,31 @@ export function namesStatus({
   }
   text += ` ${asked.count} of ${asked.cap} questions to the name servers today (one per new area; answers are kept for two months).`;
   return text.trim();
+}
+
+/**
+ * Settings → Trails and roads: what is in hand, from where, or why not.
+ *   paths, roads  the switches
+ *   loading       a fetch is under way
+ *   km            { trail, track, road } in hand, or null
+ *   missing       tiles that could not be had
+ *   trouble       { error } when none could be had
+ */
+export function waysStatus({ paths = false, roads = false, loading = false, km = null, missing = 0, trouble = null }) {
+  if (!paths && !roads) return 'Off. Each new area loads about a hundred small map tiles.';
+  if (loading && !km) return 'Loading the map tiles around you…';
+  if (trouble && !km) return `They could not be loaded (${trouble.error}). A move, or switching them on again, asks again.`;
+  if (!km) return 'They load once a view is open.';
+  const fmt = (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)} km`;
+  const have = [
+    paths && `${fmt(km.trail + km.track)} of trails and tracks`,
+    roads && `${fmt(km.road)} of roads`,
+  ].filter(Boolean);
+  let text = `${have.join(' and ')} within 8 km — every path close by, the marked trails further out — from OpenStreetMap via OpenFreeMap.`;
+  if (paths) text += ' The big map shows them too.';
+  if (missing) text += ` ${missing} ${missing === 1 ? 'tile' : 'tiles'} could not be had.`;
+  if (loading) text += ' Loading the tiles for where you are now…';
+  return text;
 }
 
 /**

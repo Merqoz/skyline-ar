@@ -11,6 +11,7 @@ import { OrientationTracker, VirtualOrientation } from '../sensors.js';
 import { $, app, camera, canvas, location, logFailure, noGps, renderer, store, traffic, ui } from './state.js';
 import { invalidate, startLoop } from './loop.js';
 import { loadNames, placesWanted, reAnnotatePeaks, reAnnotatePlaces } from './nameflow.js';
+import { refreshWays, stopWays } from './waysflow.js';
 import { applyDeclination, onPositionUpdate } from './viewpoint.js';
 import { refreshPois, setPlacing } from './points.js';
 import { startSunClock, updateSun } from './sunbar.js';
@@ -182,6 +183,7 @@ export function stopSession() {
   app.rawPlaces = null;
   app.placeArea = null;
   renderer.setPlaces([]);
+  stopWays();
   renderer.selectedPlaceId = null;
   app.namesAttempts = 0;
   renderer.setHorizon(null);
@@ -346,6 +348,8 @@ export async function loadTerrain(lat, lon) {
     // Names already in hand (⟳ where you stand) are tested from the new contour.
     if (app.rawPeaks) reAnnotatePeaks().catch(logFailure('marking the visible summits'));
     if (app.rawPlaces && placesWanted()) reAnnotatePlaces().catch(logFailure('marking the visible places'));
+    // Trails and roads, when switched on: fetched for here, or draped again.
+    refreshWays();
     return horizon;
   } catch (e) {
     if (e?.name === 'AbortError' || stale()) return null;

@@ -416,6 +416,96 @@ console.log('devmap-gl.js — the detailed map (fake MapLibre)');
   eq(shaded.layers.map(l => l.id), ['a', 'skyline-hillshade', 'labels'], 'shading always goes under the names');
 }
 
+console.log('devmap.js and devmap-gl.js — hiking trails and roads on the map');
+{
+  const G = await import('../js/devmap-gl.js');
+  const eq = (x, y, m) => ok(JSON.stringify(x) === JSON.stringify(y), `${m} (got ${JSON.stringify(x)})`);
+  // The open map: trail layers from its own tiles, under its names.
+  const style = { version: 8, sources: { dem: { type: 'raster-dem' }, openmaptiles: { type: 'vector', url: 'x' } },
+    layers: [{ id: 'water', type: 'fill' }, { id: 'road_path', type: 'line' }, { id: 'place_town', type: 'symbol' }] };
+  const off = G.withTrails(style, { trails: false });
+  eq(off.layers.map(l => l.id), ['water', 'road_path', ...G.TRAIL_LAYERS, 'place_town'], 'the trail layers go over the map’s own paths, under its names');
+  const trail = off.layers.find(l => l.id === G.TRAIL_LAYERS[1]);
+  eq([trail.source, trail['source-layer'], trail.layout.visibility], ['openmaptiles', 'transportation', 'none'], 'drawn from its vector tiles; hidden while switched off');
+  const f = JSON.stringify(trail.filter);
+  ok(f.includes('"track"') && f.includes('"path"') && f.includes('tunnel') && f.includes('"unpaved"'), 'paths and tracks, no tunnels, footways only unpaved');
+  ok(trail.paint['line-dasharray'] && /d8322a/.test(JSON.stringify(trail.paint['line-color'])), 'red and dashed, as maps draw trails');
+  eq(G.withTrails(style, { trails: true }).layers.find(l => l.id === G.TRAIL_LAYERS[0]).layout.visibility, 'visible', 'shown when switched on');
+  const plain = { version: 8, sources: { dem: { type: 'raster-dem' } }, layers: [{ id: 'bg', type: 'background' }] };
+  eq(G.withTrails(plain, { trails: true }), plain, 'a style without vector tiles is left alone');
+
+  // Switching them on and off, and which base map gets the app's own ways.
+  class FakeMap {
+    constructor(opts) {
+      Object.assign(this, { handlers: {}, layout: {}, layers: new Set() });
+      this.center = { lng: opts.center[0], lat: opts.center[1] };
+      this.zoom = opts.zoom;
+      this.touchZoomRotate = { disableRotation() {} };
+      FakeMap.last = this;
+    }
+    on(t, f) { (this.handlers[t] ??= []).push(f); }
+    setStyle(st) { this.style = st; this.layers = new Set(st.layers.map(l => l.id)); }
+    getStyle() { return this.style; }
+    getLayer(id) { return this.layers.has(id) ? { id } : undefined; }
+    isStyleLoaded() { return true; }
+    setLayoutProperty(id, k, v) { this.layout[id] = v; }
+    getCenter() { return this.center; }
+    getZoom() { return this.zoom; }
+    project([lon, lat]) { return { x: (lon - 7) * 400, y: (63 - lat) * 800 }; }
+    resize() {}
+    jumpTo() {}
+  }
+  const overlay = { clientWidth: 390, clientHeight: 760, width: 0, height: 0,
+    getContext: () => new Proxy({}, { get: (t, k) => (k in t ? t[k] : k === 'measureText' ? (q) => ({ width: q.length * 6 }) : () => ({ addColorStop() {} })), set: (t, k, v) => { t[k] = v; return true; } }) };
+  let online = true;
+  const gl = new G.GlDevMap({ clientWidth: 390, clientHeight: 760 }, overlay, { demTiles: () => 'x', maplibre: { Map: FakeMap },
+    fetchImpl: async () => { if (!online) throw new TypeError('offline'); return { ok: true, json: async () => style }; } });
+  globalThis.requestAnimationFrame = () => 0;
+  const ways = [{ kind: 'trail', grade: 2, name: 'Romsdalseggen', pts: new Float64Array([7.6, 62.55, 7.65, 62.6, 7.7, 62.62]) }];
+  gl.getScene = () => ({ pos: { lat: 62.56, lon: 7.69 }, maxDist: 50000, peaks: [], pois: [], traffic: [], ways });
+  gl.setTrails(true);
+  gl.open({ center: { lat: 62.56, lon: 7.69 }, fitRadius: 50000 });
+  await new Promise(r => setTimeout(r, 0));
+  const fm = FakeMap.last;
+  eq(fm.style.layers.find(l => l.id === G.TRAIL_LAYERS[1])?.layout.visibility, 'visible', 'switched on before the map opened: its trails are shown');
+  gl.setTrails(false);
+  eq([fm.layout[G.TRAIL_LAYERS[0]], fm.layout[G.TRAIL_LAYERS[1]]], ['none', 'none'], 'switched off: hidden at once');
+  gl.setTrails(true);
+  eq(fm.layout[G.TRAIL_LAYERS[1]], 'visible', 'and on again');
+  ok(gl.ownWays, 'the open map has paths and roads of its own…');
+  gl.render();
+  gl.setBase('topo');
+  ok(gl.ownWays, '…and so has Kartverket’s topo map');
+  online = false;
+  const gl2 = new G.GlDevMap({ clientWidth: 390, clientHeight: 760 }, overlay, { demTiles: () => 'x', maplibre: { Map: FakeMap },
+    fetchImpl: async () => { throw new TypeError('offline'); } });
+  gl2.open({ center: { lat: 62.56, lon: 7.69 }, fitRadius: 50000 });
+  await new Promise(r => setTimeout(r, 0));
+  ok(!gl2.ownWays, 'the terrain-only map has none, so the app’s ways are drawn on it');
+
+  // Drawn onto a map: grouped by kind, a pale or dark edge first, trails dashed.
+  const log = [];
+  let dash = [];
+  const rec = {
+    save() {}, restore() {}, beginPath() {}, moveTo(x, y) { log.push(['move', x, y]); }, lineTo(x, y) { log.push(['line', x, y]); },
+    setLineDash(d) { dash = d; }, stroke() { log.push(['stroke', this.strokeStyle, this.lineWidth, dash.length > 0]); },
+  };
+  const S = (lat, lon) => ({ x: (lon - 7) * 400, y: (63 - lat) * 800 });
+  M.drawMapWays(rec, 390, 760, [
+    ...ways,
+    { kind: 'road', grade: 0, name: 'E136', pts: new Float64Array([7.5, 62.5, 7.7, 62.56]) },
+    { kind: 'road', grade: 2, name: 'far', pts: new Float64Array([20, 70, 20.1, 70.1]) },
+  ], S, false);
+  const strokes = log.filter(l => l[0] === 'stroke');
+  eq(strokes.length, 4, 'two kinds on screen, each with its edge: four strokes (the road off screen is skipped)');
+  ok(strokes[2][1].startsWith('rgba(10,12,14') && strokes[3][1].startsWith('rgba(222,58,46') && strokes[3][3], 'the trail last, red and dashed, over its dark edge');
+  ok(strokes[1][1].startsWith('rgba(255,205,64') && !strokes[1][3], 'the main road yellow and solid');
+  ok(log.filter(l => l[0] === 'move').every(l => Number.isFinite(l[1]) && Number.isFinite(l[2])), 'every point on the map');
+  const light = [];
+  M.drawMapWays({ ...rec, stroke() { light.push(this.strokeStyle); } }, 390, 760, ways, S, true);
+  ok(light[0].startsWith('rgba(255,255,255'), 'on a light map the edge is pale');
+}
+
 console.log('devmap.js — the aircraft opened from its card, drawn on the map');
 {
   const texts = [], arcs = [];
