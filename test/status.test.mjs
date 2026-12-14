@@ -55,6 +55,22 @@ console.log('names — trouble');
   eq(S.MISSING.unnamed.what, 'Unnamed tops', 'what a toast calls what is missing');
 }
 
+console.log('names — from Kartverket');
+{
+  const kv = { named: 188, source: 'Kartverket', at: AT(12, 21), saved: false, fallback: true };
+  const base = { summits: kv, radiusM: 60000, asked: ASKED, now: NOW, kartverket: { trouble: null } };
+  eq(S.namesStatus(base), `188 named summits within 60 km, from Kartverket’s place-name register at 12:21. The OpenStreetMap name servers did not answer. Its names end at Norway’s border.${TAIL}`,
+    'standing in: from where, and why');
+  has(S.namesStatus({ ...base, summits: { ...kv, fallback: false, saved: true, at: AT(9, 5, -11) } }),
+    'from Kartverket’s place-name register, saved 3 Dec. Its names end at Norway’s border.', 'saved earlier: the date, no reason given');
+  has(S.namesStatus({ ...base, trouble: { kind: 'failed', error: 'x', retryAt: AT(12, 30), missing: 'places' } }),
+    'Its names end at Norway’s border. The name servers did not answer (x) — town and island names are missing. Asking again at 12:30.',
+    'with the places still missing, the servers’ trouble instead');
+  has(S.namesStatus({ asked: ASKED, now: NOW, trouble: { kind: 'failed', error: 'x', missing: 'names' }, kartverket: { trouble: { error: 'HTTP 503' } } }),
+    'Kartverket’s place-name register could not be asked either (HTTP 503).', 'when Kartverket could not be asked either');
+  ok(!S.namesStatus({ asked: ASKED, now: NOW, kartverket: null }).includes('Kartverket'), 'switched off: not mentioned');
+}
+
 console.log('live traffic');
 {
   const both = { aircraft: true, vessels: true };

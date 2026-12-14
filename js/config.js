@@ -138,6 +138,7 @@ const DEFAULTS = {
   includeUnnamed: false,
   photoTerrain: true,      // the 3D view drawn photo-like on the GPU (photoview.js)
   showHills: true,         // small tops (natural=hill), with the summit names
+  kartverketNames: true,   // in Norway, Kartverket's summits when the name servers fail (kartverket.js)
   showTowns: true,         // towns and villages (placenames.js)
   showIslands: true,       // islands, fjords, sounds and headlands (placenames.js)
   lastLat: null,

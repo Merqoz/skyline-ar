@@ -21,6 +21,23 @@ export const MISSING = {
   unnamed: { what: 'Unnamed tops', also: ' — unnamed tops are missing' },
 };
 
+/** Where the summits on screen came from, and when. */
+function summitsLine(summits, radiusM, trouble, now) {
+  const when = new Date(summits.at);
+  const today = new Date(now).toDateString() === when.toDateString();
+  const stamp = today
+    ? when.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+    : when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  const kv = summits.source === 'Kartverket';
+  const from = kv ? 'from Kartverket’s place-name register' : `from OpenStreetMap via ${summits.source}`;
+  let text = `${groupDigits(summits.named)} named summits within ${Math.round(radiusM / 1000)} km, ` +
+    `${from}${summits.saved ? `, saved ${stamp}` : ` at ${stamp}`}.`;
+  if (kv && summits.fallback && !trouble) text += ' The OpenStreetMap name servers did not answer.';
+  if (kv) text += ' Its names end at Norway’s border.';
+  if (trouble?.saved) text += ' A fresh copy could not be had just now.';
+  return text;
+}
+
 /**
  * Settings → Names: where the summits came from and when, the places around,
  * what went wrong (the servers, a pack that could not be read), and how many
@@ -32,23 +49,17 @@ export const MISSING = {
  *   places      { count, source } or null; placesWanted: whether places are switched on
  *   summitPack  { trouble: { error } | null, host } when a summit pack is in use, else null
  *   placePack   the same for the place pack
+ *   kartverket  { trouble: { error } | null } when Kartverket may stand in for the summits, else null
  *   asked       { count, cap } — the day's questions to the name servers
+ *
+ * summits.source 'Kartverket' (kartverket.js) means Kartverket's register
+ * gave them; summits.fallback, that it did because the name servers did not.
  */
 export function namesStatus({
   summits = null, radiusM = 0, trouble = null, places = null, placesWanted = true,
-  summitPack = null, placePack = null, asked = { count: 0, cap: 0 }, now = Date.now(),
+  summitPack = null, placePack = null, kartverket = null, asked = { count: 0, cap: 0 }, now = Date.now(),
 }) {
-  let text = '';
-  if (summits?.source) {
-    const when = new Date(summits.at);
-    const today = new Date(now).toDateString() === when.toDateString();
-    const stamp = today
-      ? when.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-      : when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-    text = `${groupDigits(summits.named)} named summits within ${Math.round(radiusM / 1000)} km, ` +
-      `from OpenStreetMap via ${summits.source}${summits.saved ? `, saved ${stamp}` : ` at ${stamp}`}.`;
-    if (trouble?.saved) text += ' A fresh copy could not be had just now.';
-  }
+  let text = summits?.source ? summitsLine(summits, radiusM, trouble, now) : '';
   if (placesWanted && places?.count != null) {
     const from = /GeoNames/.test(places.source ?? '') ? `, from ${places.source}` : '';
     text += places.count === 0 ? ` No towns, islands or fjords named around${from}.`
@@ -66,6 +77,9 @@ export function namesStatus({
   }
   if (placePack?.trouble && placesWanted) {
     text += ` The place pack at ${placePack.host} could not be read (${placePack.trouble.error}), so the name servers were asked for the places too.`;
+  }
+  if (kartverket?.trouble) {
+    text += ` Kartverket’s place-name register could not be asked either (${kartverket.trouble.error}).`;
   }
   text += ` ${asked.count} of ${asked.cap} questions to the name servers today (one per new area; answers are kept for two months).`;
   return text.trim();

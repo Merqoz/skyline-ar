@@ -70,6 +70,7 @@ export const app = {
   namesTrouble: null,    // { error, kind, retryAt, saved, missing } when they did not answer
   packTrouble: null,     // { error, kind } when the summit pack could not be read
   placePackTrouble: null, // … and the place pack
+  kvTrouble: null,       // { error } when Kartverket's register could not be asked
   namesTold: false,      // a toast about it has been shown (once per round)
   namesRetryTimer: 0,
   rawPlaces: null,       // towns and water names for the circle in placeArea

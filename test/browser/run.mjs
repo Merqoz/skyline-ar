@@ -65,7 +65,26 @@ const site = await serve(ROOT);
 const browser = await chromium.launch();
 const errors = [];
 
-async function openApp() {
+// Kartverket's two services, standing in: 120 municipalities in a grid
+// around the view, and three mountain names on its skyline.
+const MUNI_BOXES = [];
+for (let r = 0; r < 12; r++) {
+  for (let c = 0; c < 10; c++) MUNI_BOXES.push({ knr: String(5000 + r * 10 + c), box: [62.0 + r * 0.1, 7.0 + c * 0.2, 62.1 + r * 0.1, 7.2 + c * 0.2] });
+}
+const KV_PLACES = [['Kvasstinden', 'Fjell', 80, 801], ['Breidtoppen', 'Topp', 160, 802], ['Svartnebba', 'Høyde', 250, 803]].map(([name, type, az, no]) => {
+  const s = skylinePoint(az);
+  return { stedsnummer: no, navneobjekttype: type, stedstatus: 'aktiv', representasjonspunkt: { nord: +s.lat.toFixed(5), 'øst': +s.lon.toFixed(5) },
+    stedsnavn: [{ skrivemåte: name, navnestatus: 'hovednavn', skrivemåtestatus: 'godkjent', språk: 'Norsk' }] };
+});
+const inBox = (p, [s, w, n, e]) => p.representasjonspunkt.nord >= s && p.representasjonspunkt.nord < n && p.representasjonspunkt['øst'] >= w && p.representasjonspunkt['øst'] < e;
+const json = (body) => ({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+
+/**
+ * A page of the app. names: 'ok' — the name server answers; 'busy' — it
+ * says 429, and Kartverket stands in. `asked` counts what was asked where.
+ */
+async function openApp({ names = 'ok' } = {}) {
+  const asked = { overpass: 0, kommuner: 0, sted: 0 };
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', timezoneId: 'Europe/Oslo' });
   // Nothing leaves the machine (routes added later are tried first).
   await ctx.route((url) => !url.href.startsWith(site.url), (r) => r.abort());
@@ -73,10 +92,26 @@ async function openApp() {
     const [, z, x, y] = /terrarium\/(\d+)\/(\d+)\/(\d+)/.exec(r.request().url());
     return r.fulfill({ status: 200, contentType: 'image/png', body: terrariumTile(+z, +x, +y) });
   });
-  await ctx.route('**/api/interpreter', (r) => r.fulfill({
-    status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(NAMES),
-  }));
+  await ctx.route('**/api/interpreter', (r) => {
+    asked.overpass++;
+    return names === 'busy'
+      ? r.fulfill({ status: 429, contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: 'busy' })
+      : r.fulfill(json(NAMES));
+  });
+  await ctx.route('https://api.kartverket.no/kommuneinfo/v1/fylkerkommuner*', (r) => {
+    asked.kommuner++;
+    return r.fulfill(json([{ fylkesnummer: '15', kommuner: MUNI_BOXES.map(m => ({ kommunenummer: m.knr,
+      avgrensningsboks: { type: 'Polygon', coordinates: [[[m.box[1], m.box[0]], [m.box[1], m.box[2]], [m.box[3], m.box[2]], [m.box[3], m.box[0]], [m.box[1], m.box[0]]]] } })) }]));
+  });
+  await ctx.route('https://api.kartverket.no/stedsnavn/v1/sted*', (r) => {
+    asked.sted++;
+    const u = new URL(r.request().url());
+    const boxes = u.searchParams.getAll('knr').map(k => MUNI_BOXES.find(m => m.knr === k)?.box).filter(Boolean);
+    const hits = KV_PLACES.filter(p => boxes.some(b => inBox(p, b)));
+    return r.fulfill(json({ metadata: { totaltAntallTreff: hits.length, side: 1, treffPerSide: 500 }, navn: hits }));
+  });
   const page = await ctx.newPage();
+  page.asked = asked;
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${site.url}/?debug=1&lat=${VIEW.lat}&lon=${VIEW.lon}`, { waitUntil: 'load' });
   return page;
@@ -242,6 +277,37 @@ try {
     const eye1 = await inApp(page, () => window.__skylinear.settings.eyeOffset);
     ok(eye1 - eye0 === 25, `and one tap on ↑ climbs one step (${eye0} → ${eye1} m)`);
   }
+
+  console.log('when the name servers are busy: Kartverket’s names');
+  const kvPage = await openApp({ names: 'busy' });
+  await kvPage.click('#btnVirtual');
+  await hudUp(kvPage);
+  await kvPage.waitForFunction(() => window.__skylinear.renderer.peaks?.some(p => p.source === 'kartverket'), null, { timeout: 60000 });
+  const kvNames = await inApp(kvPage, () => window.__skylinear.renderer.peaks.filter(p => p.source === 'kartverket').map(p => p.name));
+  ok(kvNames.length >= 2, `the summits come from Kartverket’s register (${kvNames.join(', ')})`);
+  ok(kvPage.asked.overpass >= 1 && kvPage.asked.kommuner === 1 && kvPage.asked.sted >= 1,
+    `after the name servers were asked (${kvPage.asked.overpass} questions; Kartverket: ${kvPage.asked.kommuner} + ${kvPage.asked.sted})`);
+  const kvStatus = await inApp(kvPage, () => document.getElementById('peakStatus').textContent);
+  ok(/from Kartverket’s place-name register/.test(kvStatus) && /town and island names are missing/.test(kvStatus),
+    `Settings says where they came from, and what is still missing (“${kvStatus.slice(0, 90)}…”)`);
+  await kvPage.waitForFunction(() => performance.now() > window.__skylinear.app.cardArmedAt + 200, null, { timeout: 10000 });
+  const kvPeak = await inApp(kvPage, () => {
+    const p = window.__skylinear.renderer.peaks.find((q) => q.source === 'kartverket');
+    return { az: p.az, angle: p.angle, name: p.name };
+  });
+  await setView(kvPage, kvPeak.az, kvPeak.angle);
+  await kvPage.waitForFunction((n) => document.getElementById('peek').innerText.includes(n), kvPeak.name, { timeout: 10000 });
+  const kvTag = await tagBox(kvPage);
+  await kvPage.mouse.click(kvTag.x + kvTag.w / 2, kvTag.y + kvTag.h / 2);
+  await kvPage.waitForFunction(() => !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+  const kvSource = await inApp(kvPage, () => document.getElementById('dtSource').textContent);
+  ok(/Kartverket’s place-name register/.test(kvSource), `its card credits Kartverket (“${kvSource.slice(0, 70)}…”)`);
+  await kvPage.keyboard.press('Escape');
+  await kvPage.waitForTimeout(400);
+  await kvPage.click('#btnSettings');
+  await kvPage.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
+  await kvPage.click('#chkKartverket');
+  ok((await inApp(kvPage, () => window.__skylinear.settings.kartverketNames)) === false, 'and it can be switched off in Settings');
 
   ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {
