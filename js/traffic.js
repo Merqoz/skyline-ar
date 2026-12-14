@@ -28,14 +28,17 @@ export const FEEDS = {
 export const VESSEL_SIGHT_M = 6;
 
 /**
- * The line behind each target. The feeds carry no history, so a trail is
- * built from the positions reported while the view is open: it starts as a
- * stub and grows. Two minutes behind an airliner is about 28 km of sky;
- * a quarter of an hour behind a ferry is a few kilometres of fjord.
+ * The line behind each target: a point for every report, one every `stepS`
+ * seconds (the feed's own pace), `max` points at most — forty behind an
+ * aircraft, about seven minutes of sky (90 km behind an airliner, 25 km
+ * behind a helicopter), and sixty behind a ship, half an hour of fjord.
+ * The positions reported while the view is open are joined, at its start, by
+ * where each one was before: the relay asks BarentsWatch for a ship's AIS
+ * track and the OpenSky Network for an aircraft's (see "history" below).
  */
 export const TRAIL = {
-  aircraft: { keepS: 120, max: 40 },
-  vessels: { keepS: 900, max: 60 },
+  aircraft: { keepS: 400, max: 40, stepS: FEEDS.aircraft.every / 1000 },
+  vessels: { keepS: 1800, max: 60, stepS: FEEDS.vessels.every / 1000 },
 };
 // Reports closer together than this (a ship at anchor, a plane waiting at
 // the runway) refresh the last point instead of piling up on one spot.
@@ -121,6 +124,7 @@ export function normaliseAircraft(body, received = Date.now()) {
       desc: tidyName(a.desc),
       category: a.category ? String(a.category).toUpperCase() : null,
       lat, lon, alt, ground,
+      baro: ftBaro !== null ? ftBaro * FT : null,       // to bring a barometric track to the same heights
       speed: num(a.gs) !== null ? num(a.gs) * KT : null,
       track: num(a.track) ?? num(a.true_heading),
       vrate: rate !== null ? rate * FPM : null,
@@ -300,7 +304,8 @@ function trailPoint(h, q, height) {
  * `trailOf(id)`, when given, returns the reported positions behind a target
  * (oldest first); each placed target then carries them as `trail`, placed
  * in the view like the target itself. Aircraft points keep the height they
- * were reported at, so a climb-out draws as a climbing line.
+ * were reported at, so a climb-out draws as a climbing line from the
+ * runway, where the points on the ground lie on the terrain.
  */
 export function placeTraffic(items, h, t, groundAt, trailOf) {
   if (!h) return [];
@@ -327,7 +332,9 @@ export function placeTraffic(items, h, t, groundAt, trailOf) {
     if (pts?.length) {
       // On the water or the ground everything sits at one height.
       const flat = it.kind === 'vessel' || it.ground;
-      trail = pts.map(q => trailPoint(h, q, flat ? height : (q.alt ?? height)));
+      trail = pts.map(q => trailPoint(h, q, flat ? height
+        : q.ground ? (groundAt?.(q.lat, q.lon, haversine(h.lat, h.lon, q.lat, q.lon)) ?? 0) + 3
+          : (q.alt ?? height)));
     }
     out.push({
       ...it,
@@ -336,11 +343,83 @@ export function placeTraffic(items, h, t, groundAt, trailOf) {
       hidden: hiddenByTerrain(h, az, angle, dist),
       age: Math.max(0, (t - it.at) / 1000),
       trail,
+      trailFrom: trail ? pts.from ?? null : null,     // who gave the stretch from before the view opened
     });
   }
   out.sort((a, b) => b.dist - a.dist);
   return out;
 }
+
+// ---- where each one was before the view opened -----------------------------------
+
+/**
+ * A track from the relay (`/vessels/track`, `/aircraft/track`): its
+ * [time, lat, lon, height, on the ground] points as trail points on this
+ * phone's clock, oldest first.
+ */
+export function readTrack(body, received = Date.now()) {
+  const skew = clockSkew(body, received);
+  const out = [];
+  for (const p of Array.isArray(body?.points) ? body.points : []) {
+    if (!Array.isArray(p)) continue;
+    const at = num(p[0]), lat = num(p[1]), lon = num(p[2]);
+    if (at === null || lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
+    out.push({ lat, lon, alt: num(p[3]), at: at + skew, ground: p[4] === 1 || p[4] === true });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/** Linear between two reports: the track between them was straight. */
+function between(a, b, t) {
+  const f = b.at > a.at ? clamp((t - a.at) / (b.at - a.at), 0, 1) : 1;
+  const alt = a.alt !== null && a.alt !== undefined && b.alt !== null && b.alt !== undefined
+    ? a.alt + (b.alt - a.alt) * f : (f < 0.5 ? a.alt : b.alt) ?? null;
+  return {
+    lat: a.lat + (b.lat - a.lat) * f,
+    lon: a.lon + (b.lon - a.lon) * f,
+    alt,
+    at: t,
+    ground: (f < 0.5 ? a.ground : b.ground) || undefined,
+  };
+}
+
+/**
+ * The stretch of a trail from before the view opened, read off a reported
+ * track: a point every `stepS` seconds back from `join` (the first position
+ * heard live; without one, from the track's own last report), until there
+ * are `room` points, the track runs out or `keepS` seconds have gone by —
+ * just as if the view had been open all along. Where the track's reports
+ * are far apart (an aircraft's waypoints, a ship out of a station's range)
+ * the points lie on the straight line between them. A ship lying still
+ * stays one point, as it does live. Oldest first.
+ */
+export function trailBefore(track, join, { stepS, keepS, room }, now) {
+  if (!track?.length || room <= 0) return [];
+  const path = join ? track.filter(p => p.at < join.at).concat([join]) : track.slice();
+  if (path.length < (join ? 2 : 1)) return [];
+  const step = stepS * 1000;
+  const start = Math.max(path[0].at, now - keepS * 1000);
+  const out = [];
+  let prev = join, i = path.length - 2;
+  for (let t = join ? join.at - step : path[path.length - 1].at; t >= start && out.length < room; t -= step) {
+    while (i > 0 && path[i].at > t) i--;
+    const q = path.length === 1 ? { ...path[0] } : between(path[i], path[i + 1] ?? path[i], t);
+    if (prev && haversine(prev.lat, prev.lon, q.lat, q.lon) < TRAIL_STEP_M &&
+        Math.abs((q.alt ?? 0) - (prev.alt ?? 0)) < TRAIL_STEP_ALT_M) continue;
+    q.past = true;
+    out.push(q);
+    prev = q;
+  }
+  return out.reverse();
+}
+
+const trackQuery = (it) => (it.kind === 'aircraft'
+  ? (/^[0-9a-f]{6}$/.test(it.hex ?? '') ? `hex=${it.hex}` : null)
+  : (/^\d{9}$/.test(String(it.mmsi ?? '')) ? `mmsi=${it.mmsi}` : null));
+
+// Two at a time, nearest first: a view with fifty targets has all their
+// pasts in a few seconds without a burst of fifty requests.
+const HISTORY_PARALLEL = 2;
 
 // ---- polling the relay -------------------------------------------------------------
 
@@ -375,10 +454,22 @@ export class TrafficFeed {
     this.fails = { aircraft: 0, vessels: 0 };
     this.seq = { aircraft: 0, vessels: 0 };
     this.trails = new Map();          // id → reported positions, oldest first
+    this.trailsOn = true;             // no trails drawn: no pasts asked for
+    // Each target's past is asked for once: id → 'asking' | 'done' | 'none'.
+    this.history = new Map();
+    this.historyBusy = 0;
+    this.historyAsking = { aircraft: 0, vessels: 0 };
+    this.historyProven = { aircraft: false, vessels: false }; // the relay has answered one: ask freely
+    this.historyTicket = { aircraft: 0, vessels: 0 };   // answers to an older ticket are dropped
+    this.historyOff = { aircraft: null, vessels: null }; // 'old relay' | 'no client': not asked again
+    this.historyWait = { aircraft: 0, vessels: 0 };      // told to hold off until then
     this.onChange = null;
   }
 
-  /** Where this target has been reported since the view opened, oldest first. */
+  /**
+   * Where this target has been, oldest first: reported since the view
+   * opened, after where it was before that once the relay has said.
+   */
   trailOf(id) {
     return this.trails.get(id) ?? null;
   }
@@ -396,7 +487,7 @@ export class TrafficFeed {
         last.at = it.at;                                 // still there: keep it fresh
         continue;
       }
-      tr.push({ lat: it.lat, lon: it.lon, alt: it.alt ?? null, at: it.at });
+      tr.push({ lat: it.lat, lon: it.lon, alt: it.alt ?? null, at: it.at, ground: it.ground || undefined });
     }
     const cutoff = this.now() - keepS * 1000;
     const prefix = kind === 'aircraft' ? 'a:' : 'v:';
@@ -413,12 +504,113 @@ export class TrafficFeed {
   _forget(kind) {
     const prefix = kind === 'aircraft' ? 'a:' : 'v:';
     for (const id of [...this.trails.keys()]) if (id.startsWith(prefix)) this.trails.delete(id);
+    for (const id of [...this.history.keys()]) if (id.startsWith(prefix)) this.history.delete(id);
+    this.historyTicket[kind]++;
+    this.historyOff[kind] = null;
+    this.historyWait[kind] = 0;
+    this.historyProven[kind] = false;
   }
 
-  configure({ relay, aircraft, vessels }) {
+  // ---- where each one was before the view opened ----
+
+  /** Ask for the pasts not yet asked for, nearest first, a couple at a time. */
+  _pumpHistory() {
+    while (this.historyBusy < HISTORY_PARALLEL) {
+      const it = this._nextHistory();
+      if (!it) return;
+      this._fetchHistory(it.kind === 'aircraft' ? 'aircraft' : 'vessels', it);
+    }
+  }
+
+  _nextHistory() {
+    if (!this.trailsOn || !this.running || this.paused || !this.relay || !this.area) return null;
+    const t = this.now();
+    let best = null, bestD = Infinity;
+    for (const kind of ['aircraft', 'vessels']) {
+      if (!this.want[kind] || this.historyOff[kind] || t < this.historyWait[kind]) continue;
+      // One question first: a relay that cannot answer is found out with one request, not two.
+      if (!this.historyProven[kind] && this.historyAsking[kind]) continue;
+      const { keepS, stepS } = TRAIL[kind];
+      for (const it of this.data[kind]) {
+        if (this.history.has(it.id) || !trackQuery(it)) continue;
+        const tr = this.trails.get(it.id);
+        // Heard from for as long as a trail reaches back: nothing to add.
+        if (tr?.length && tr[tr.length - 1].at - tr[0].at >= (keepS - stepS) * 1000) { this.history.set(it.id, 'done'); continue; }
+        const d = haversine(this.area.lat, this.area.lon, it.lat, it.lon);
+        if (d < bestD) { bestD = d; best = it; }
+      }
+    }
+    return best;
+  }
+
+  async _fetchHistory(kind, it) {
+    const ticket = this.historyTicket[kind];
+    const current = () => ticket === this.historyTicket[kind];
+    this.history.set(it.id, 'asking');
+    this.historyBusy++;
+    this.historyAsking[kind]++;
+    try {
+      const res = await this.fetch(`${this.relay}/${FEEDS[kind].path}/track?${trackQuery(it)}`,
+        { cache: 'no-store', signal: timeoutSignal(15000) });
+      const body = await res.json().catch(() => null);
+      if (!current()) return;
+      if (res.status === 404 || res.status === 501) {
+        // A relay from before tracks, or one without a client for them:
+        // these trails start when the view opens, as they always did.
+        this.historyOff[kind] = res.status === 404 ? 'old relay' : 'no client';
+        this.history.delete(it.id);
+        this._changed();
+      } else if (res.status === 429) {
+        this.historyWait[kind] = this.now() + clamp(num(body?.retryAfter) ?? 600, 60, 86400) * 1000;
+        this.history.delete(it.id);
+      } else if (!res.ok) {
+        this.history.set(it.id, 'none');
+      } else {
+        this.history.set(it.id, 'done');
+        this.historyProven[kind] = true;
+        if (this._addHistory(kind, it.id, readTrack(body, this.now()), body?.source ?? null)) this._changed();
+      }
+    } catch {
+      // No answer at all: try again in a minute rather than give up on everyone.
+      if (current()) {
+        this.history.delete(it.id);
+        this.historyWait[kind] = this.now() + 60000;
+      }
+    } finally {
+      this.historyBusy--;
+      this.historyAsking[kind]--;
+      this._pumpHistory();
+    }
+  }
+
+  /** Put a reported track in front of a trail. True when the trail grew. */
+  _addHistory(kind, id, track, source) {
+    if (!track.length) return false;
+    const item = this.data[kind].find(x => x.id === id);
+    let tr = this.trails.get(id);
+    if (!tr) {
+      if (!item) return false;                       // gone from the view meanwhile
+      tr = [];
+      this.trails.set(id, tr);
+    }
+    let pts = track;
+    // An aircraft's track has barometric heights; the live ones are its GPS
+    // height where it sends one. Shift the track by the difference it reports now.
+    const shift = kind === 'aircraft' && item && !item.ground && Number.isFinite(item.alt) && Number.isFinite(item.baro) ? item.alt - item.baro : 0;
+    if (shift) pts = track.map(p => (p.alt === null || p.ground ? p : { ...p, alt: p.alt + shift }));
+    const { keepS, max, stepS } = TRAIL[kind];
+    const before = trailBefore(pts, tr[0] ?? null, { stepS, keepS, room: max - tr.length }, this.now());
+    if (!before.length) return false;
+    tr.unshift(...before);
+    if (source) tr.from = source;
+    return true;
+  }
+
+  configure({ relay, aircraft, vessels, trails = true }) {
     const base = relayBase(relay);
     const moved = base !== this.relay;
     this.relay = base;
+    this.trailsOn = trails !== false;
     for (const [kind, on] of [['aircraft', !!aircraft], ['vessels', !!vessels]]) {
       const was = this.want[kind];
       this.want[kind] = on;
@@ -436,6 +628,7 @@ export class TrafficFeed {
         this._schedule(kind, 0);
       }
     }
+    this._pumpHistory();
     this._changed();
   }
 
@@ -478,17 +671,21 @@ export class TrafficFeed {
       const stale = this.now() - this.state[kind].at > FEEDS[kind].every;
       this._schedule(kind, stale ? 0 : FEEDS[kind].every);
     }
+    this._pumpHistory();
   }
 
-  /** Ask again now — after the relay was fixed or given credentials. */
+  /** Ask again now — after the relay was fixed, updated or given credentials. */
   retry() {
     for (const kind of ['aircraft', 'vessels']) {
       if (this.state[kind].status === 'unconfigured' || this.state[kind].status === 'error') {
         this.state[kind] = blank(this.want[kind] && this.relay ? 'idle' : 'off');
       }
       this.fails[kind] = 0;
+      this.historyOff[kind] = null;
+      this.historyWait[kind] = 0;
       this._schedule(kind, 0);
     }
+    this._pumpHistory();
     this._changed();
   }
 
@@ -511,7 +708,11 @@ export class TrafficFeed {
       const res = await this.fetch(`${base}/`, { cache: 'no-store', signal: timeoutSignal(10000) });
       const body = await res.json().catch(() => null);
       if (!res.ok || !body?.ok) return { ok: false, error: body?.error ?? `The relay answered HTTP ${res.status}.` };
-      return { ok: true, aircraft: !!body.aircraft, vessels: !!body.vessels, version: body.version ?? null };
+      return {
+        ok: true, aircraft: !!body.aircraft, vessels: !!body.vessels, version: body.version ?? null,
+        // A relay from before tracks says nothing about them.
+        tracks: body.tracks ? { aircraft: !!body.tracks.aircraft, vessels: !!body.tracks.vessels } : null,
+      };
     } catch (e) {
       return { ok: false, error: describe(e) };
     }
@@ -555,6 +756,7 @@ export class TrafficFeed {
       const items = kind === 'aircraft' ? normaliseAircraft(body, received) : normaliseVessels(body, received);
       this.data[kind] = items;
       this._record(kind, items);
+      this._pumpHistory();
       this.fails[kind] = 0;
       this._set(kind, {
         status: 'ok', count: items.length, error: null, unreachable: false, at: received,

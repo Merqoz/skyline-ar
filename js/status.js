@@ -132,6 +132,31 @@ export function waysStatus({ paths = false, roads = false, loading = false, km =
 }
 
 /**
+ * What the Settings "Test" button found: which kinds the relay serves, and
+ * whether their trails can start from where each one was before the view
+ * opened (ship tracks come with the BarentsWatch client, aircraft tracks
+ * need an OpenSky client). `r` is TrafficFeed.test()'s answer; `tracks` is
+ * null for a relay from before tracks.
+ */
+export function relayTestLine(r) {
+  const base = r.vessels
+    ? 'The relay works: aircraft and ships are ready.'
+    : 'The relay works for aircraft. Ships need a BarentsWatch client on it — see the README.';
+  if (!r.tracks) {
+    return `${base} Paste the new relay code into it for trails that start where each one was before you opened the view.`;
+  }
+  const { aircraft, vessels } = r.tracks;
+  if (aircraft && vessels) return `${base} Trails start where each one was before you opened the view.`;
+  if (vessels) {
+    return `${base} Ships’ trails start where they were before you opened the view; for aircraft that takes an OpenSky client on the relay — see the README.`;
+  }
+  if (aircraft) return `${base} Aircraft trails start where they were before you opened the view.`;
+  return r.vessels
+    ? `${base} With an OpenSky client on it, aircraft trails start where they were before you opened the view — see the README.`
+    : 'The relay works for aircraft. Ships need a BarentsWatch client on it, and an OpenSky client starts aircraft trails where they were before you opened the view — see the README.';
+}
+
+/**
  * Settings → Live traffic: what is in range and from where, or what is wrong.
  * Returns { text, tone: 'ok' | 'warn' | '', count: '' | 'n' } for the line and
  * its badge.
@@ -141,8 +166,10 @@ export function waysStatus({ paths = false, roads = false, loading = false, km =
  *   typed     the address as typed in Settings
  *   aircraft, vessels   the feed's state for each: { status, count, error, source, unreachable }
  *   running   whether a view is open
+ *   history   traffic.historyOff when trails are drawn: 'old relay' for a kind
+ *             means the relay's code is from before tracks
  */
-export function trafficStatus({ show, relay, typed, aircraft: a, vessels: v, running }) {
+export function trafficStatus({ show, relay, typed, aircraft: a, vessels: v, running, history = null }) {
   if (!show.aircraft && !show.vessels) return { text: 'Both switched off.', tone: '', count: '' };
   if (!relay) {
     return typed
@@ -178,7 +205,10 @@ export function trafficStatus({ show, relay, typed, aircraft: a, vessels: v, run
   } else {
     text = '';
   }
-  text = [text, ...problems].filter(Boolean).join(' ');
+  // A relay from before tracks still works; it just cannot say where each one was.
+  const stale = history && ((show.aircraft && history.aircraft === 'old relay') || (show.vessels && history.vessels === 'old relay'));
+  const update = stale ? 'Paste the new relay code into it for trails that start where each one was before you opened the view.' : '';
+  text = [text, ...problems, update].filter(Boolean).join(' ');
   const total = (a.status === 'ok' ? a.count : 0) + (v.status === 'ok' ? v.count : 0);
   return { text, tone: problems.length ? 'warn' : have.length ? 'ok' : '', count: have.length ? String(total) : '' };
 }

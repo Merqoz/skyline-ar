@@ -6,7 +6,7 @@
 import { saveSettings, settings } from '../config.js';
 import { $, app, traffic, ui } from './state.js';
 import { invalidate } from './loop.js';
-import { trafficStatus } from '../status.js';
+import { relayTestLine, trafficStatus } from '../status.js';
 
 traffic.onChange = () => { showTrafficStatus(); invalidate(); };
 
@@ -17,13 +17,20 @@ export function configureTraffic() {
     relay: settings.trafficRelay,
     aircraft: settings.showAircraft,
     vessels: settings.showVessels,
+    trails: settings.showTrails,
   });
   showTrafficStatus();
   syncSideNotes();
 }
 
+// What Test found stays up a little while before the live count takes it
+// over: with a view open the relay answers within a second of the tap.
+const TEST_SHOWN_MS = 8000;
+let testShownUntil = 0;
+
 /** One sentence on what the traffic layer is doing, for the Settings sheet. */
 function showTrafficStatus() {
+  if (Date.now() < testShownUntil) return;
   const line = trafficStatus({
     show: { aircraft: settings.showAircraft, vessels: settings.showVessels },
     relay: traffic.relay,
@@ -31,6 +38,7 @@ function showTrafficStatus() {
     aircraft: traffic.state.aircraft,
     vessels: traffic.state.vessels,
     running: app.running,
+    history: settings.showTrails ? traffic.historyOff : null,
   });
   ui.setTrafficStatus(line.text, line.tone, line.count);
 }
@@ -65,11 +73,12 @@ ui.onTrafficSettings = () => {
 };
 
 ui.onRelayTest = async (address) => {
+  testShownUntil = 0;
   ui.setTrafficStatus('Testing the relay…');
   const r = await traffic.test(address);
+  testShownUntil = Date.now() + TEST_SHOWN_MS;
+  setTimeout(showTrafficStatus, TEST_SHOWN_MS + 50);
   if (!r.ok) { ui.setTrafficStatus(r.error, 'warn'); return; }
   traffic.retry();
-  ui.setTrafficStatus(r.vessels
-    ? 'The relay works: aircraft and ships are ready.'
-    : 'The relay works for aircraft. Ships need a BarentsWatch client on it — see the README.', 'ok');
+  ui.setTrafficStatus(relayTestLine(r), 'ok');
 };

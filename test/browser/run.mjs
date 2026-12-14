@@ -27,6 +27,7 @@ const ok = (cond, what) => {
   pass++;
   console.log(`  ✓ ${what}`);
 };
+const eq = (a, b, what) => ok(a === b, `${what} (got ${JSON.stringify(a)})`);
 
 // Where the tests stand: on the synthetic fjord, at sea level.
 const VIEW = { lat: 62.5660, lon: 7.9500 };
@@ -523,6 +524,71 @@ try {
   await kvPage.click('#chkPaths');
   await kvPage.click('#chkRoads');
   ok((await inApp(kvPage, () => window.__skylinear.renderer.ways.length)) === 0, 'switched off, they are gone from the view');
+
+  console.log('live traffic: a ship’s trail from before the view opened, and its own page');
+  const tPage = await openApp();
+  const relayAsked = [];
+  // A ferry 5 km west steaming east at 12 kn; its AIS track, every 10 s for 35 minutes.
+  const SHIP = { mmsi: 257123450, lat: VIEW.lat + 0.01, lon: VIEW.lon - 0.1 };
+  await tPage.context().route('https://relay.test/**', (r) => {
+    const u = new URL(r.request().url());
+    relayAsked.push(u.pathname + u.search);
+    const now = Date.now();
+    if (u.pathname === '/') return r.fulfill(json({ ok: true, relay: 'skylinear-traffic', version: 2, aircraft: true, vessels: true, tracks: { aircraft: false, vessels: true } }));
+    if (u.pathname === '/aircraft') return r.fulfill(json({ source: 'airplanes.live', globe: 'https://globe.airplanes.live/', now, served: now, ac: [] }));
+    if (u.pathname === '/vessels') {
+      return r.fulfill(json({ source: 'BarentsWatch', served: now, vessels: [{ mmsi: SHIP.mmsi, name: 'MS TESTFJORD', lat: SHIP.lat, lon: SHIP.lon,
+        sog: 12, cog: 80, hdg: 80, type: 60, nav: 0, len: 95, dest: 'MOLDE', msgtime: new Date(now - 5000).toISOString() }] }));
+    }
+    if (u.pathname === '/vessels/track') {
+      const points = [];
+      for (let k = 210; k >= 1; k--) points.push([now - 5000 - k * 10000, SHIP.lat - k * 0.00002, SHIP.lon - k * 0.0012]);
+      return r.fulfill(json({ source: 'BarentsWatch', mmsi: SHIP.mmsi, served: now, points }));
+    }
+    if (u.pathname === '/aircraft/track') return r.fulfill({ ...json({ error: 'Aircraft tracks need an OpenSky API client on the relay.', configured: false }), status: 501 });
+    return r.fulfill({ ...json({ error: 'Not found.' }), status: 404 });
+  });
+  await tPage.click('#btnVirtual');
+  await hudUp(tPage);
+  await tPage.click('#btnSettings');
+  await tPage.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
+  await tPage.fill('#inRelay', 'https://relay.test');
+  await tPage.click('#btnRelayTest');
+  await tPage.waitForFunction(() => /Ships’ trails start where they were before you opened the view/.test(document.getElementById('trafficStatus').textContent), null, { timeout: 10000 });
+  ok(true, 'Test says ships’ trails start where they were before the view opened, and what aircraft trails take');
+  await tPage.click('#btnCloseSettings');
+  await tPage.waitForSelector('#settingsPanel.hidden', { state: 'attached', timeout: 5000 });
+  const opened = Date.now();
+  await tPage.waitForFunction((id) => (window.__skylinear.renderer.traffic.find(t => t.id === id)?.trail?.length ?? 0) >= 50, `v:${SHIP.mmsi}`, { timeout: 20000 });
+  const wake = await inApp(tPage, (id) => {
+    const S = window.__skylinear, t = S.renderer.traffic.find(q => q.id === id), tr = S.traffic.trailOf(id);
+    return { drawn: t.trail.length, from: t.trailFrom, first: tr[0].at, past: tr.filter(p => p.past).length };
+  }, `v:${SHIP.mmsi}`);
+  ok(wake.drawn === 60 && wake.past === 59, `the ship’s trail is full at once: ${wake.past} points from before the view opened, and the live one`);
+  ok(Math.abs(opened - wake.first - 30 * 60000) < 90000, `reaching back half an hour (${Math.round((opened - wake.first) / 60000)} min)`);
+  eq(wake.from, 'BarentsWatch', 'told by BarentsWatch');
+  eq(relayAsked.filter(q => q.startsWith('/vessels/track')).join(), `/vessels/track?mmsi=${SHIP.mmsi}`, 'the relay is asked about the ship once');
+  ok(relayAsked.filter(q => q.startsWith('/aircraft/track')).length === 0, 'and about no aircraft, none being in range');
+
+  await tPage.click('#map');
+  await tPage.waitForFunction(() => window.__skylinear.devMap?.isOpen, null, { timeout: 20000 });
+  const shipPos = await inApp(tPage, (id) => {
+    const S = window.__skylinear, t = S.renderer.traffic.find(q => q.id === id);
+    S.devMap.centreOn(t.pos.lat, t.pos.lon);
+    return t.pos;
+  }, `v:${SHIP.mmsi}`);
+  await tPage.waitForTimeout(900);
+  const shipSpot = await inApp(tPage, ([la, lo]) => {
+    const m = window.__skylinear.devMap, p = m.screenOf(la, lo), r = document.getElementById('devMap').getBoundingClientRect();
+    return { x: r.left + p.x, y: r.top + p.y };
+  }, [shipPos.lat, shipPos.lon]);
+  await tPage.mouse.click(shipSpot.x, shipSpot.y);
+  await tPage.waitForFunction(() => /Testfjord/i.test(document.getElementById('dtName').textContent) && !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+  const goLabel = await inApp(tPage, () => document.querySelector('#btnDtGo span').textContent);
+  eq(goLabel, 'MyShipTracking', 'the ship’s card offers MyShipTracking');
+  await inApp(tPage, () => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
+  await tPage.click('#btnDtGo');
+  eq((await inApp(tPage, () => window.__opened.join())), `https://www.myshiptracking.com/vessels/mmsi-${SHIP.mmsi}`, 'which opens the ship’s own page, found by its MMSI');
 
   ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {

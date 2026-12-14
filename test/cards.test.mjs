@@ -194,6 +194,8 @@ console.log('details.js — aircraft and ships');
   eq(D.trafficDetail(plane), 'Boeing 737-800, LN-RRA', 'type and registration');
   eq(D.trafficLinks(plane)[0].href, 'https://globe.airplanes.live/?icao=4ac9e1', 'a link to follow it on the feed’s own map');
   ok(D.trafficSource(plane).includes('airplanes.live') && D.trafficSource(plane).includes('4 s old'), 'the card says where the position came from and how old it is');
+  ok(D.trafficSource({ ...plane, trailFrom: 'OpenSky Network' }).endsWith('Its trail from before you opened the view: the OpenSky Network.'),
+    'and where the start of its trail came from, when another service told');
   ok(D.shareText(plane).startsWith('SAS4YR (Boeing 737-800) at 11 080 m, 26.4 km to the north-east of me.'), `share text: “${D.shareText(plane).split('\n')[0]}”`);
 
   const hidden = D.trafficSubject({ ...plane, kind: 'aircraft', id: 'a:1', hex: '1', pos: plane, hidden: true, dist: 30000, az: 180, track: 90, speed: 50 });
@@ -214,7 +216,9 @@ console.log('details.js — aircraft and ships');
   eq(D.facts(ship).map(x => x.id).join(','), 'dist,bearing,speed,track,len', 'its figures');
   eq(D.facts(ship).find(x => x.id === 'speed').value, '12 kn', 'speed in knots');
   eq(D.trafficDetail(ship), 'Passenger ship, 110 m long, bound for Molde', 'kind, size and destination');
-  ok(D.trafficLinks(ship)[0].href.endsWith('mmsi:257000001'), 'a link to its page by MMSI');
+  eq(D.trafficLinks(ship)[0].href, 'https://www.myshiptracking.com/vessels/mmsi-257000001', 'a link to the ship’s own page by MMSI (MarineTraffic’s land on its front map)');
+  eq(D.trafficLinks(ship)[0].label, 'MyShipTracking', 'named for where it goes');
+  eq(D.trafficLinks({ ...ship, mmsi: 25 }).length, 0, 'no link for an MMSI that is not nine digits');
   ok(/open AIS data via BarentsWatch, 40 s old/.test(D.trafficSource(ship)), 'sourced to the Coastal Administration’s open data');
   ok(/leisure craft under 45 m are not included/.test(D.trafficSource(ship)), 'and honest about what that data leaves out');
   const anchored = { ...ship, speed: 0, navStatus: 1, track: null };

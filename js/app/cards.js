@@ -267,7 +267,7 @@ function trafficView(s) {
       // (its full history, its route) is one tap further.
       primary: { id: 'onmap', label: 'Show on map', icon: 'i-onmap' },
       go: links.length
-        ? { id: 'tracker', label: s.kind === 'vessel' ? 'MarineTraffic' : 'Live tracker', icon: 'i-external' }
+        ? { id: 'tracker', label: s.kind === 'vessel' ? 'MyShipTracking' : 'Live tracker', icon: 'i-external' }
         : null,
     },
     lightTitle: '',
