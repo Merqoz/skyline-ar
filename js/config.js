@@ -135,14 +135,18 @@ const DEFAULTS = {
   showTrafficEdges: true,  // pointers at the screen's edge to traffic out of view
   trafficRelay: '',        // address of your own relay (relay/worker.js)
   noGps: false,            // Track without GPS (js/nogps/): loaded only while on
-  includeUnnamed: false,
   photoTerrain: true,      // the 3D view drawn photo-like on the GPU (photoview.js)
   showHills: true,         // small tops (natural=hill), with the summit names
+  everySmallTop: false,    // off: six or more small tops close together are named once (truepeaks.js)
   namesSource: 'kartverket',  // names in Norway: 'kartverket' first, or 'osm' first; the other stands in (nameflow.js)
   showPaths: false,        // hiking trails, on the big map and in the view (ways.js)
   showRoads: false,        // roads in the view
   showTowns: true,         // towns and villages (placenames.js)
-  showIslands: true,       // islands, fjords, sounds, headlands and lakes (placenames.js)
+  showIslands: true,       // islands and islets (placenames.js)
+  showFjords: true,        // fjords
+  showSounds: true,        // sounds: narrow sea between islands
+  showLakes: true,         // lakes
+  showCoast: true,         // bays and headlands
   lastLat: null,
   lastLon: null,
 };
@@ -154,23 +158,34 @@ export const settings = loadSettings();
 function loadSettings() {
   try {
     const raw = localStorage.getItem(LS_KEY);
-    if (raw) return upgradeSettings({ ...DEFAULTS, ...JSON.parse(raw) });
+    if (raw) {
+      const saved = JSON.parse(raw);
+      return upgradeSettings({ ...DEFAULTS, ...saved }, saved);
+    }
   } catch (_) { /* private mode etc. — run on defaults */ }
   return { ...DEFAULTS };
 }
 
 /**
- * Settings saved by an earlier version, in this one's terms. 1.21–1.22 had
- * a switch for Kartverket's names standing in when OpenStreetMap failed;
- * whoever switched it off wanted OpenStreetMap's names, and keeps them
- * first.
+ * Settings saved by an earlier version (`saved`, as stored), in this one's
+ * terms (`s`: those merged over the defaults).
+ *   · 1.21–1.22 had a switch for Kartverket's names standing in when
+ *     OpenStreetMap failed; whoever switched it off wanted OpenStreetMap's
+ *     names, and keeps them first.
+ *   · Up to 1.24 one switch, "Islands, fjords, lakes and sounds", held every
+ *     name on the water; switched off, all of them stay off.
+ *   · Up to 1.24 "Unnamed peaks too" added tops with no name; it is gone.
  */
-export function upgradeSettings(s) {
+export function upgradeSettings(s, saved = s) {
   if ('kartverketNames' in s) {
     if (s.kartverketNames === false) s.namesSource = 'osm';
     delete s.kartverketNames;
   }
   if (s.namesSource !== 'osm') s.namesSource = 'kartverket';
+  if (saved.showIslands === false && !('showFjords' in saved)) {
+    s.showFjords = s.showSounds = s.showLakes = s.showCoast = false;
+  }
+  delete s.includeUnnamed;
   return s;
 }
 

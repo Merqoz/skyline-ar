@@ -318,6 +318,14 @@ console.log('the setting');
   eq(C.upgradeSettings({ kartverketNames: true }).namesSource, 'kartverket', 'left on: Kartverket first');
   eq(C.upgradeSettings({ namesSource: 'osm' }).namesSource, 'osm', 'a choice made is kept');
   eq(C.upgradeSettings({ namesSource: 'something' }).namesSource, 'kartverket', 'anything else: the default');
+  const oldWater = { showIslands: false };
+  const w = C.upgradeSettings({ showIslands: false, showFjords: true, showSounds: true, showLakes: true, showCoast: true }, oldWater);
+  eq([w.showIslands, w.showFjords, w.showSounds, w.showLakes, w.showCoast], [false, false, false, false, false],
+    'up to 1.24, one switch for all names on the water: off, every one of them stays off');
+  const nowWater = { showIslands: false, showFjords: true };
+  eq(C.upgradeSettings({ ...nowWater, showSounds: true }, nowWater).showFjords, true, 'saved by this version: each as it was set');
+  ok(!('includeUnnamed' in C.upgradeSettings({ includeUnnamed: true })), '“Unnamed peaks too” is gone');
+  eq(C.settings.everySmallTop, false, 'crowds of small tops named once, by default');
 }
 
 console.log(`\nKARTVERKET: ${pass} checks passed`);

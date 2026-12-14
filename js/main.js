@@ -96,7 +96,7 @@ ui.onSettingsChanged = (what) => {
   syncSideNotes();
   invalidate();
   if (what === 'peaks' && app.horizon && app.pos) {
-    // Unnamed tops are only fetched when asked for.
+    // Small tops, and crowds of them: the list in hand, named again.
     if (peaksCover(app.pos.lat, app.pos.lon)) reAnnotatePeaks();
     else loadNames(app.pos.lat, app.pos.lon, { settle: true });
   }

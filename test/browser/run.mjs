@@ -11,6 +11,7 @@
 // npx playwright install chromium. PLAYWRIGHT=<path to playwright/index.js>
 // uses a copy installed elsewhere.
 import path from 'node:path';
+import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { serve } from './server.mjs';
 import { terrariumTile, height } from './terrain.mjs';
@@ -262,14 +263,46 @@ try {
   await page.click('#chkLabels');
   ok((await inApp(page, () => window.__skylinear.settings.showLabels)) === !labels0, 'a switch in Settings changes the setting');
   await page.click('#chkLabels');
+  const tops = await inApp(page, () => ({
+    every: document.getElementById('chkEveryTop')?.checked, unnamed: !!document.getElementById('chkUnnamed'),
+    water: ['chkIslands', 'chkFjords', 'chkSounds', 'chkLakes', 'chkCoast'].map(id => document.getElementById(id)?.checked),
+  }));
+  ok(tops.every === false && !tops.unnamed, '“Every small top” is there, off: crowds of small tops are named once');
+  ok(tops.water.every(v => v === true), 'islands, fjords, sounds, lakes, bays and headlands each have a switch of their own, on');
+  await page.click('#chkHills');
+  ok(await inApp(page, () => document.getElementById('chkEveryTop').disabled), 'with small tops off, “Every small top” has no say');
+  await page.click('#chkHills');
   await page.click('#btnCloseSettings');
   await page.waitForSelector('#settingsPanel.hidden', { state: 'attached', timeout: 5000 });
   ok(true, 'and ✕ closes Settings');
 
   console.log('the big map');
+  // A summit looked at in the view first: its card opened and closed.
+  const viewPeak = await inApp(page, () => {
+    const p = window.__skylinear.renderer.peaks.find((q) => q.name && !q.behind);
+    return { az: p.az, angle: p.angle, name: p.name, id: p.id, lat: p.lat, lon: p.lon };
+  });
+  await setView(page, viewPeak.az, viewPeak.angle);
+  await page.waitForFunction((n) => document.getElementById('peek').innerText.includes(n), viewPeak.name, { timeout: 10000 });
+  const peakTag = await tagBox(page);
+  await page.mouse.click(peakTag.x + peakTag.w / 2, peakTag.y + peakTag.h / 2);
+  await page.waitForFunction(() => !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
   await page.click('#map');                            // a tap on the small map
   await page.waitForFunction(() => window.__skylinear.devMap?.isOpen, null, { timeout: 20000 });
   ok(true, 'a tap on the small map opens the big map');
+  const shownOnMap = await inApp(page, () => {
+    const m = window.__skylinear.devMap;
+    return { marker: m.marker, selected: m.getScene().selectedId, place: document.getElementById('dmPlace').textContent };
+  });
+  ok(shownOnMap.marker?.name === viewPeak.name && Math.abs(shownOnMap.marker.lat - viewPeak.lat) < 1e-9 && shownOnMap.selected === viewPeak.id &&
+    shownOnMap.place.startsWith(viewPeak.name), `…on the summit just looked at in the view: marked, ringed and named (“${shownOnMap.place}”)`);
+  const inFrame = await inApp(page, ([la, lo]) => {
+    const m = window.__skylinear.devMap, { w, h } = m.size(), p = m.screenOf(la, lo);
+    return p.x > 0 && p.x < w && p.y > 0 && p.y < h;
+  }, [viewPeak.lat, viewPeak.lon]);
+  ok(inFrame, 'framed in sight, with you');
   await page.fill('#dmQuery', 'Kvit');
   await page.waitForFunction(() => /Kvitnosi/.test(document.getElementById('dmResults').textContent), null, { timeout: 10000 });
   ok(true, 'its search finds a summit by name');
@@ -324,10 +357,38 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
   ok(/TST123/.test(await inApp(page, () => document.getElementById('dmPlace').textContent)), 'and the map follows it, named in its own card');
-  await inApp(page, () => { window.__skylinear.traffic.data.aircraft = []; });
   await page.click('#btnDmClose');
   await page.waitForFunction(() => !window.__skylinear.devMap?.isOpen, null, { timeout: 5000 });
   ok(true, '✕ closes it');
+
+  // ✕ went back to the aircraft's card, where the map was opened from: close it.
+  if (await cardOpen(page)) { await page.keyboard.press('Escape'); await page.waitForTimeout(400); }
+
+  // The aircraft looked at in the view (lower in the sky now, where the 3D
+  // view can look): the map opens ringing it.
+  await inApp(page, () => {
+    const S = window.__skylinear, c = S.app.pos, it = S.traffic.data.aircraft[0];
+    S.traffic.data.aircraft = [{ ...it, lat: c.lat + 0.12, lon: c.lon - 0.15, alt: 2500, at: Date.now() + 600000 }];
+  });
+  await page.waitForFunction(() => window.__skylinear.renderer.traffic.some(t => t.id === 'a:4ca7e1' && t.angle < 30), null, { timeout: 10000 });
+  const planeView = await inApp(page, () => { const t = window.__skylinear.renderer.traffic.find(q => q.id === 'a:4ca7e1'); return { az: t.az, angle: t.angle }; });
+  await setView(page, planeView.az, planeView.angle);
+  await page.waitForFunction(() => {
+    const e = document.getElementById('peek');
+    return !e.classList.contains('hidden') && /TST123/.test(e.innerText);
+  }, null, { timeout: 10000 });
+  const planeTag = await tagBox(page);
+  await page.mouse.click(planeTag.x + planeTag.w / 2, planeTag.y + planeTag.h / 2);
+  await page.waitForFunction(() => /TST123/.test(document.getElementById('dtName').textContent) && !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  await page.click('#map');
+  await page.waitForFunction(() => window.__skylinear.devMap?.isOpen, null, { timeout: 20000 });
+  const planeFocus = await inApp(page, () => ({ focus: window.__skylinear.devMap.getScene().focus?.id, place: document.getElementById('dmPlace').textContent }));
+  ok(planeFocus.focus === 'a:4ca7e1' && /TST123/.test(planeFocus.place), `the aircraft looked at in the view: the map opens ringing and following it (“${planeFocus.place.slice(0, 40)}…”)`);
+  await inApp(page, () => { window.__skylinear.traffic.data.aircraft = []; });
+  await page.click('#btnDmClose');
+  await page.waitForFunction(() => !window.__skylinear.devMap?.isOpen, null, { timeout: 5000 });
 
   console.log('keys in camera view');
   await inApp(page, () => { window.__skylinear.app.mode = 'ar'; });   // as the camera view would be
@@ -396,6 +457,12 @@ try {
   await kvPage.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
   const chosen = await inApp(kvPage, () => document.querySelector('#selNames [aria-checked="true"]')?.textContent);
   ok(chosen === 'Kartverket', `Settings → Names in Norway from: ${chosen}`);
+  await kvPage.click('#chkLakes');
+  await kvPage.waitForFunction(() => !window.__skylinear.renderer.places.some(p => p.kind === 'lake'), null, { timeout: 10000 });
+  ok(await inApp(kvPage, () => window.__skylinear.renderer.places.some(p => p.kind === 'town')), 'Lakes off: the lake’s name goes, the town’s stays');
+  await kvPage.click('#chkLakes');
+  await kvPage.waitForFunction(() => window.__skylinear.renderer.places.some(p => p.kind === 'lake'), null, { timeout: 10000 });
+  ok(true, 'and on again, it is back');
   const stedBefore = kvPage.asked.sted;
   await kvPage.click('#selNames button[data-v="osm"]');
   ok((await inApp(kvPage, () => window.__skylinear.settings.namesSource)) === 'osm', 'a tap makes OpenStreetMap first');

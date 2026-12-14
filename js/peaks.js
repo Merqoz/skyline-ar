@@ -19,6 +19,7 @@ import { PEAK_CACHE_NAME, PEAK_FRESH_MS, zoomForDistance } from './config.js';
 import { DEG, bearing, haversine, wrap360 } from './geo.js';
 import { apparentAngle, horizonAngleAt, isPeakVisible } from './horizon.js';
 import { falsePeaks } from './falsepeaks.js';
+import { crowdsOf, onTheLine, thinCrowds } from './truepeaks.js';
 
 /** Overpass refuses nothing this size, but beyond it the answer gets heavy. */
 export const MAX_PEAK_RADIUS = 100000;
@@ -372,6 +373,7 @@ async function placeSummit(p0, store, horizon) {
     ele,
     eleSource: p.ele != null ? 'map' : 'dem',
     eleGeom,
+    eleDem: demEle,
     dist,
     az: bearing(lat, lon, p.lat, p.lon),
     angle: apparentAngle(eleGeom, obsElev, dist),
@@ -398,9 +400,16 @@ const nameRank = (p) => (p.source !== 'kartverket' ? 0 : p.tags?.ssrType === 'fj
  * Names from Kartverket are first moved to the top they name (topNear). And
  * a named summit out of sight behind a top of its own mountain is drawn on
  * that top, marked `behind` (falsepeaks.js) — unless `falsePeaks` is false.
+ *
+ * Then only true peaks keep their names (truepeaks.js): a summit seen in the
+ * middle of a mountain face, on no line you see, is left out — unless
+ * `trueTops` is false. And small tops and hills crowded together are named
+ * once, by the highest you can see — unless `everySmallTop`. Those left out
+ * go with the summits out of sight, for the big map, except a crowd's.
  */
 export async function annotatePeaks(rawPeaks, store, horizon, {
   includeUnnamed = false, includeHills = true, maxTrace = 2500, falsePeaks: behindTops = true,
+  trueTops = true, everySmallTop = false, crowd = {},
 } = {}) {
   const peaks = [];
   for (const p0 of rawPeaks) {
@@ -442,7 +451,14 @@ export async function annotatePeaks(rawPeaks, store, horizon, {
     p.visible = await isPeakVisible(store, horizon.lat, horizon.lon, horizon.obsElev, { ...p, ele: p.eleGeom });
   }
 
-  const visible = deduped.filter(p => p.visible);
+  let visible = deduped.filter(p => p.visible);
+  // True peaks only: a summit on no line you see — a name in the middle of a
+  // mountain face — is not named in the view.
+  const offLine = trueTops ? visible.filter(p => p.kind === 'peak' && !p.onSkyline && !onTheLine(horizon, p)) : [];
+  if (offLine.length) {
+    const off = new Set(offLine);
+    visible = visible.filter(p => !off.has(p));
+  }
   // A named summit hidden behind a top of its own mountain: its name on that top.
   let named = new Set();
   if (behindTops) {
@@ -454,8 +470,14 @@ export async function annotatePeaks(rawPeaks, store, horizon, {
       visible.sort((a, b) => (b.eleGeom ?? 0) - (a.eleGeom ?? 0));
     }
   }
-  // The named summits left out of sight, for the big map to letter more quietly.
-  visible.hidden = deduped.filter(p => !p.visible && p.name && !named.has(p.id));
+  // Small tops crowded together: one name for the crowd.
+  if (!everySmallTop && includeHills) {
+    const { kept, dropped } = thinCrowds(visible, crowdsOf(deduped, crowd));
+    if (dropped.length) visible = kept;
+  }
+  // The named summits left out of sight (and those on no line you see), for
+  // the big map to letter more quietly.
+  visible.hidden = [...deduped.filter(p => !p.visible && p.name && !named.has(p.id)), ...offLine.filter(p => p.name)];
   for (const p of visible) {
     // Label priority. "Relief" is how far the summit stands clear of the
     // horizon a couple of degrees to either side — a cheap prominence proxy.

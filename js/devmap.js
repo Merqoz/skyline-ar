@@ -759,10 +759,12 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
   // (they win a place for their names), then the others around, quieter
   const first = (p) => (p.id === selectedId ? 1 : 0);
   const seen = [...(peaks ?? [])].sort((a, b) => first(b) - first(a) || (b.score ?? 0) - (a.score ?? 0));
-  for (const p of seen) drawSummit(ctx, p, S(p.lat, p.lon), { w, h, light, named: names.seen, placed, hits, hidden: false });
+  for (const p of seen) {
+    drawSummit(ctx, p, S(p.lat, p.lon), { w, h, light, named: names.seen || p.id === selectedId, placed, hits, hidden: false, selected: p.id === selectedId });
+  }
   if (names.hidden && hiddenPeaks?.length) {
     const others = [...(hiddenPeaks ?? [])].sort((a, b) => first(b) - first(a) || (b.eleGeom ?? 0) - (a.eleGeom ?? 0)).slice(0, MAX_HIDDEN);
-    for (const p of others) drawSummit(ctx, p, S(p.lat, p.lon), { w, h, light, named: names.hidden, placed, hits, hidden: true });
+    for (const p of others) drawSummit(ctx, p, S(p.lat, p.lon), { w, h, light, named: names.hidden, placed, hits, hidden: true, selected: p.id === selectedId });
   }
 
   // your own points
@@ -833,10 +835,20 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
 /**
  * One summit: its mark (solid when seen from the viewpoint, open when not)
  * and, when there is room, its name and height. Adds what a tap can pick.
+ * The one you picked (`selected`) is ringed in rose and always named, its
+ * name moved clear of the marker's pin.
  */
-function drawSummit(ctx, p, s, { w, h, light, named, placed, hits, hidden }) {
+function drawSummit(ctx, p, s, { w, h, light, named, placed, hits, hidden, selected = false }) {
   if (s.x < -20 || s.y < -20 || s.x > w + 20 || s.y > h + 20) return;
   const ink = light ? '26,32,44' : '244,241,234', edge = light ? '255,255,255' : '8,10,13';
+  if (selected) {
+    ctx.lineWidth = 4.2;
+    ctx.strokeStyle = `rgba(${edge},${light ? 0.85 : 0.6})`;
+    ctx.beginPath(); ctx.arc(s.x, s.y, 10, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = 'rgba(255,143,163,0.98)';
+    ctx.stroke();
+  }
   ctx.lineWidth = hidden ? 1.4 : 1;
   ctx.beginPath();
   ctx.moveTo(s.x, s.y - 4.4); ctx.lineTo(s.x + 4, s.y + 3); ctx.lineTo(s.x - 4, s.y + 3);
@@ -859,13 +871,14 @@ function drawSummit(ctx, p, s, { w, h, light, named, placed, hits, hidden }) {
   const height = Number.isFinite(p.ele) ? `${Math.round(p.ele)} m` : '';
   ctx.font = HEIGHT_FONT;
   const wh = height && !hidden ? ctx.measureText(height).width : 0;
-  const box = { x: s.x + 6, y: s.y - 8, w: Math.max(wn, wh) + 6, h: wh ? 23 : 13 };
-  if (box.x + box.w > w - 4 || placed.some(o => boxesMeet(o, box))) return;
+  const dx = selected ? 13 : 6;
+  const box = { x: s.x + dx, y: s.y - 8, w: Math.max(wn, wh) + 6, h: wh ? 23 : 13 };
+  if (!selected && (box.x + box.w > w - 4 || placed.some(o => boxesMeet(o, box)))) return;
   placed.push(box);
   hit.box = box;
   const halo = `rgba(${edge},${light ? 0.9 : 0.75})`;
-  label(ctx, p.name, s.x + 7, s.y + 3, `rgba(${ink},${hidden ? 0.72 : 0.97})`, hidden ? HIDDEN_FONT : NAME_FONT, 'left', halo);
-  if (wh) label(ctx, height, s.x + 7, s.y + 14, `rgba(${ink},0.75)`, HEIGHT_FONT, 'left', halo);
+  label(ctx, p.name, s.x + dx + 1, s.y + 3, `rgba(${ink},${hidden ? 0.72 : 0.97})`, hidden ? HIDDEN_FONT : NAME_FONT, 'left', halo);
+  if (wh) label(ctx, height, s.x + dx + 1, s.y + 14, `rgba(${ink},0.75)`, HEIGHT_FONT, 'left', halo);
 }
 
 const boxesMeet = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;

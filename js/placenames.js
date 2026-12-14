@@ -4,10 +4,15 @@
 // register in Norway (kartverket.js) and from OpenStreetMap via the Overpass
 // API, tested for sight from where you stand like the summits are.
 //
-// Two groups, each with its own switch in Settings:
-//   towns   city · town · village · hamlet
-//   sea     island · islet · fjord · bay · sound (natural=strait) · headland
-//           · lake (Kartverket's only)
+// Each kind has its switch in Settings (`layer`):
+//   towns    city · town · village · hamlet
+//   islands  island · islet
+//   fjords   fjord
+//   sounds   sound (natural=strait): narrow sea between islands
+//   lakes    lake (Kartverket's only)
+//   coast    bay · headland
+// and for telling apart two names at one spot, two groups: the towns, and
+// the names on the water (`group`).
 //
 // The small kinds only matter close by — a hamlet 40 km off is noise — so
 // each kind has a distance it is shown to, and the question asks for each
@@ -36,18 +41,30 @@ export const PLACE_MARGIN_M = 10000;
  *   showM named up to this far from you (and never beyond the view's reach)
  */
 export const PLACE_KINDS = {
-  city:    { group: 'towns', label: 'City',     rank: 0, showM: Infinity, lift: 30 },
-  town:    { group: 'towns', label: 'Town',     rank: 1, showM: Infinity, lift: 20 },
-  village: { group: 'towns', label: 'Village',  rank: 3, showM: 25000,    lift: 12 },
-  hamlet:  { group: 'towns', label: 'Hamlet',   rank: 5, showM: 8000,     lift: 8 },
-  island:  { group: 'sea',   label: 'Island',   rank: 2, showM: Infinity, lift: 8 },
-  islet:   { group: 'sea',   label: 'Islet',    rank: 5, showM: 8000,     lift: 4 },
-  fjord:   { group: 'sea',   label: 'Fjord',    rank: 1, showM: Infinity, lift: 30, water: true },
-  strait:  { group: 'sea',   label: 'Sound',    rank: 3, showM: 30000,    lift: 30, water: true },
-  bay:     { group: 'sea',   label: 'Bay',      rank: 4, showM: 25000,    lift: 30, water: true },
-  cape:    { group: 'sea',   label: 'Headland', rank: 4, showM: 15000,    lift: 8 },
-  lake:    { group: 'sea',   label: 'Lake',     rank: 4, showM: 20000,    lift: 6, water: true },
+  city:    { group: 'towns', layer: 'towns',   label: 'City',     rank: 0, showM: Infinity, lift: 30 },
+  town:    { group: 'towns', layer: 'towns',   label: 'Town',     rank: 1, showM: Infinity, lift: 20 },
+  village: { group: 'towns', layer: 'towns',   label: 'Village',  rank: 3, showM: 25000,    lift: 12 },
+  hamlet:  { group: 'towns', layer: 'towns',   label: 'Hamlet',   rank: 5, showM: 8000,     lift: 8 },
+  island:  { group: 'sea',   layer: 'islands', label: 'Island',   rank: 2, showM: Infinity, lift: 8 },
+  islet:   { group: 'sea',   layer: 'islands', label: 'Islet',    rank: 5, showM: 8000,     lift: 4 },
+  fjord:   { group: 'sea',   layer: 'fjords',  label: 'Fjord',    rank: 1, showM: Infinity, lift: 30, water: true },
+  strait:  { group: 'sea',   layer: 'sounds',  label: 'Sound',    rank: 3, showM: 30000,    lift: 30, water: true },
+  bay:     { group: 'sea',   layer: 'coast',   label: 'Bay',      rank: 4, showM: 25000,    lift: 30, water: true },
+  cape:    { group: 'sea',   layer: 'coast',   label: 'Headland', rank: 4, showM: 15000,    lift: 8 },
+  lake:    { group: 'sea',   layer: 'lakes',   label: 'Lake',     rank: 4, showM: 20000,    lift: 6, water: true },
 };
+
+/** Each layer's switch in Settings. */
+export const PLACE_SWITCHES = {
+  towns: 'showTowns', islands: 'showIslands', fjords: 'showFjords', sounds: 'showSounds', lakes: 'showLakes', coast: 'showCoast',
+};
+
+/** Which layers the settings show: { towns: true, islands: false, … } (a switch never set is on). */
+export const placeLayers = (settings) =>
+  Object.fromEntries(Object.entries(PLACE_SWITCHES).map(([layer, key]) => [layer, settings?.[key] !== false]));
+
+/** Is a place of this kind shown, by the settings? */
+export const placeShown = (kind, settings) => settings?.[PLACE_SWITCHES[PLACE_KINDS[kind]?.layer]] !== false;
 
 /** The kind of an OSM element's tags, or null if it is none of ours. */
 export function placeKindOf(t = {}) {
@@ -133,14 +150,21 @@ const now = () => (globalThis.performance?.now?.() ?? Date.now());
  * islet, a mast on the fjord, the far shore of a lake. An outline's middle
  * that lands on land is no place to letter a fjord, so such water is left
  * out.
+ *
+ * `layers` says which kinds are wanted ({ towns, islands, fjords, sounds,
+ * lakes, coast }, each on unless false); `towns` and `sea` set the towns and
+ * every layer on the water at once.
  */
-export async function annotatePlaces(raw, store, horizon, { towns = true, sea = true, maxTrace = 900 } = {}) {
+export async function annotatePlaces(raw, store, horizon, { layers = {}, towns, sea, maxTrace = 900 } = {}) {
   const { lat, lon, obsElev, maxDist } = horizon;
   const list = [];
+  const on = { ...layers };
+  if (towns !== undefined) on.towns = towns;
+  if (sea !== undefined) for (const l of ['islands', 'fjords', 'sounds', 'lakes', 'coast']) on[l] = sea;
 
   for (const p of raw ?? []) {
     const k = PLACE_KINDS[p.kind];
-    if (!k || (k.group === 'towns' ? !towns : !sea)) continue;
+    if (!k || on[k.layer] === false) continue;
     const dist = haversine(lat, lon, p.lat, p.lon);
     if (dist < 250 || dist > Math.min(maxDist, k.showM)) continue;
     const dem = await store.sample(p.lat, p.lon, dist);

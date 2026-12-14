@@ -24,6 +24,7 @@ import { DEG, RAD, bearing, cardinal, clamp, destPoint, dirFromAzEl, fmtDist, fm
 import { EFFECTIVE_EARTH_RADIUS } from './config.js';
 import { apparentAngle, sampleHorizon } from './horizon.js';
 import { kindOf } from './poi.js';
+import { placeShown } from './placenames.js';
 import { trafficTitle } from './traffic.js';
 import { mixRGB, distColor } from './palette.js';
 import { strokeTrail, trafficRGB } from './mapmarks.js';
@@ -955,7 +956,7 @@ export class Renderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
     for (const p of this.places) {                    // best first
-      if (p.group === 'towns' ? settings.showTowns === false : settings.showIslands === false) continue;
+      if (!placeShown(p.kind, settings)) continue;
       const s = P(dirFromAzEl(p.az, p.angle));
       if (!s || s.x < -20 || s.x > w + 20 || s.y < -20 || s.y > h + 20) continue;
 

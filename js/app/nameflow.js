@@ -16,7 +16,7 @@ import { Kartverket, KV_SOURCE, withAbroad } from '../kartverket.js';
 import { reachesAbroad } from '../norway.js';
 import { SummitPack } from '../peakpack.js';
 import { PlacePack } from '../placepack.js';
-import { PLACE_MARGIN_M, annotatePlaces } from '../placenames.js';
+import { PLACE_MARGIN_M, annotatePlaces, placeLayers } from '../placenames.js';
 import { app, logFailure, renderer, store, ui } from './state.js';
 import { invalidate } from './loop.js';
 import { clockAt, MISSING, namesStatus } from '../status.js';
@@ -98,8 +98,7 @@ function namesWell() {
 
 /** Does an answer (or a question under way) for this circle cover the view from (lat, lon)? */
 function circleCovers(c, lat, lon) {
-  return !!c && (c.unnamed || !settings.includeUnnamed) &&
-    haversine(c.lat, c.lon, lat, lon) + settings.maxDist <= c.radius + 250;
+  return !!c && haversine(c.lat, c.lon, lat, lon) + settings.maxDist <= c.radius + 250;
 }
 
 /** Everything wanted for the view from (lat, lon) is in hand. */
@@ -125,7 +124,7 @@ export function loadNames(lat, lon, { settle = false, user = false, again = fals
   if (!renew && !missingPart && namesCover(lat, lon)) return;
   if (!renew && !missingPart && (askCovers(app.namesAsking, lat, lon) || askCovers(app.namesNext, lat, lon))) return;
   app.namesNext = {
-    lat, lon, radius: peakRadius(), unnamed: !!settings.includeUnnamed, places: placesWanted(),
+    lat, lon, radius: peakRadius(), unnamed: false, places: placesWanted(),
     notBefore: settle ? Date.now() + NAMES_SETTLE_MS : 0,
   };
   pumpNames();
@@ -507,7 +506,7 @@ export function showPeakStatus() {
 // Asked for with the summits, in the same question (names.js); fetched once
 // for both switches, so turning one on is instant.
 
-export const placesWanted = () => settings.showTowns !== false || settings.showIslands !== false;
+export const placesWanted = () => Object.values(placeLayers(settings)).some(Boolean);
 
 /**
  * Does a place answer (or a question under way) for this circle cover the
@@ -541,10 +540,7 @@ export async function reAnnotatePlaces() {
   if (!horizon) return;
   const gen = ++app.placeGen;
   if (!raw || !placesWanted()) { renderer.setPlaces([]); invalidate(); return; }
-  const list = await annotatePlaces(raw, store, horizon, {
-    towns: settings.showTowns !== false,
-    sea: settings.showIslands !== false,
-  });
+  const list = await annotatePlaces(raw, store, horizon, { layers: placeLayers(settings) });
   if (gen !== app.placeGen || horizon !== app.horizon || raw !== app.rawPlaces || !app.running) return;
   app.placeStats = { candidates: raw.length, visible: list.length };
   renderer.setPlaces(list);
@@ -556,8 +552,8 @@ export async function reAnnotatePeaks(epoch = app.epoch, { quiet = false } = {})
   if (!horizon || !raw) return;
   const t0 = performance.now();
   const peaks = await annotatePeaks(raw, store, horizon, {
-    includeUnnamed: settings.includeUnnamed,
     includeHills: settings.showHills !== false,
+    everySmallTop: !!settings.everySmallTop,
   });
   app.peakStats = { candidates: raw.length, visible: peaks.length, ms: Math.round(performance.now() - t0) };
   // Measured from a view (or with a list) that has since been replaced: the
