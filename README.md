@@ -75,7 +75,7 @@ skyline-ar/
 │   ├── ways.js             trails and roads: the open map's tiles around you, draped on the terrain, in sight
 │   ├── mvt.js              reading vector map tiles (just what the trails and roads need)
 │   ├── photoview.js        the photo-like 3D view: a WebGL2 shader over the horizon's own ray samples
-│   ├── sensors.js          device orientation → camera basis, GPS
+│   ├── sensors.js          device orientation → camera basis, the iPhone's compass, GPS
 │   ├── camera.js           rear camera stream
 │   ├── align.js            auto-align: skyline detection + matching
 │   ├── renderer.js         canvas: contour, 3D terrain, sky, labels, instruments
@@ -105,9 +105,10 @@ skyline-ar/
 │   └── maplibre/           MapLibre GL JS 6.21 (BSD-3), loaded with the big map
 └── test/
     ├── geomagnetic.test.mjs  official NOAA WMM test values, 21 checks
+    ├── sensors.test.mjs      the iPhone's compass made up from known poses: across the horizon, either Euler form, landscape, a shaky compass, a real change, 17 checks
     ├── sun.test.mjs          solar geometry from first principles, 31 checks
     ├── poi.test.mjs          points of interest, 40 checks
-    ├── engine.test.mjs       93 checks on the horizon engine
+    ├── engine.test.mjs       94 checks on the horizon engine
     ├── peaks.test.mjs        summit names: reading them, saved answers, small tops, a Romsdalen-like valley, 60 checks
     ├── falsepeaks.test.mjs   a summit behind its own false peak, the 1 000 m and 30 m rules, Kartverket names moved to their top, 30 checks
     ├── truepeaks.test.mjs    true peaks on the line you see (not mid-face), crowds of small tops named once, 21 checks
@@ -932,7 +933,14 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
 4. **Projection** — device orientation (W3C Euler angles → rotation matrix,
    iOS compass correction via `webkitCompassHeading`) yields a true camera
    basis; every terrain point is projected through a pinhole model, so
-   pitch, yaw *and roll* behave exactly like the real camera.
+   pitch, yaw *and roll* behave exactly like the real camera. On an iPhone
+   alpha starts from an arbitrary zero, and the compass is the heading of
+   the phone's top edge — which, held upright, points almost straight up
+   and swaps sides as the camera tips across the horizon. The correction is
+   therefore solved from that edge's own heading (from all three angles, so
+   either of the equivalent Euler forms gives the same edge), never lets a
+   half-turn through near upright or while looking up, and takes a real
+   change of the compass only once it holds.
 5. **3D terrain** — the march keeps the height it found at every step of
    every ray. The photo-like view (`photoview.js`) uploads them to the GPU
    as one texture — a ray per row, with each step's height and the highest
@@ -1229,7 +1237,7 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1610 checks: maths, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~1730 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
 npm run test:browser   # the app itself in a headless browser, 68 checks (once: npm install, then npx playwright install chromium)
 ```
@@ -1240,6 +1248,7 @@ npm run test:browser   # the app itself in a headless browser, 68 checks (once: 
 |---|---|
 | "Camera API unavailable" | You're on plain HTTP. Host on HTTPS (see above). |
 | Contour rotated vs reality | Normal compass error — tap ⌖, or drag sideways to align. |
+| On an iPhone, the view turned round (west became east) as the camera crossed the horizon | Fixed in 1.28.1: the compass correction took the phone's top edge for the camera. Update the app (reload it once). |
 | Compass ribbon is dashed | You're aiming too far up/down for the horizon to be in frame; it has pinned to the edge of the view. Azimuth is still correct. |
 | ⌖ says "no confident match" | Point at a well-lit, jagged ridge (not clouds, fog, or a flat horizon); calibrate FOV with a pinch first; or align by hand. |
 | Contour wrong shape entirely | GPS fix was bad; tap ⟳ after getting a better fix, or enter coordinates manually. |

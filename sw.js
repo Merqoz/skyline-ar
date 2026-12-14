@@ -19,7 +19,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v24';  // bumped for whole paths and islands named by their land (1.28)
+const SHELL_CACHE = 'skylinear-shell-v25';  // bumped for the iPhone compass across the horizon (1.28.1)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 
