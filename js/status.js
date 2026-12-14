@@ -1,0 +1,124 @@
+// ---------------------------------------------------------------------------
+// What Settings says about names and live traffic, worded from plain facts so
+// that it can be tested without a page. js/app/nameflow.js and
+// js/app/trafficui.js gather the facts and put the words on screen.
+// ---------------------------------------------------------------------------
+
+const groupDigits = (n) => n.toLocaleString('en-US').replace(/,/g, ' ');
+
+/** "14:05" today, "14:05 tomorrow" otherwise. */
+export function clockAt(t, now = Date.now()) {
+  const d = new Date(t);
+  const hm = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date(now).toDateString() ? hm : `${hm} tomorrow`;
+}
+
+/** Which names could not be had, for a toast (`what`) and for Settings (`also`). */
+export const MISSING = {
+  names: { what: 'Names', also: '' },
+  peaks: { what: 'Peak names', also: ' — peak names are missing' },
+  places: { what: 'Town and island names', also: ' — town and island names are missing' },
+  unnamed: { what: 'Unnamed tops', also: ' — unnamed tops are missing' },
+};
+
+/**
+ * Settings → Names: where the summits came from and when, the places around,
+ * what went wrong (the servers, a pack that could not be read), and how many
+ * of the day's questions are used.
+ *
+ *   summits     { named, source, at, saved } — the summit list on screen, or null
+ *   radiusM     the circle it covers
+ *   trouble     { kind: 'failed'|'resting'|'cap', error, retryAt, saved, missing } or null
+ *   places      { count, source } or null; placesWanted: whether places are switched on
+ *   summitPack  { trouble: { error } | null, host } when a summit pack is in use, else null
+ *   placePack   the same for the place pack
+ *   asked       { count, cap } — the day's questions to the name servers
+ */
+export function namesStatus({
+  summits = null, radiusM = 0, trouble = null, places = null, placesWanted = true,
+  summitPack = null, placePack = null, asked = { count: 0, cap: 0 }, now = Date.now(),
+}) {
+  let text = '';
+  if (summits?.source) {
+    const when = new Date(summits.at);
+    const today = new Date(now).toDateString() === when.toDateString();
+    const stamp = today
+      ? when.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+      : when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    text = `${groupDigits(summits.named)} named summits within ${Math.round(radiusM / 1000)} km, ` +
+      `from OpenStreetMap via ${summits.source}${summits.saved ? `, saved ${stamp}` : ` at ${stamp}`}.`;
+    if (trouble?.saved) text += ' A fresh copy could not be had just now.';
+  }
+  if (placesWanted && places?.count != null) {
+    const from = /GeoNames/.test(places.source ?? '') ? `, from ${places.source}` : '';
+    text += places.count === 0 ? ` No towns, islands or fjords named around${from}.`
+      : ` ${groupDigits(places.count)} ${places.count === 1 ? 'name' : 'names'} of towns, islands and fjords around${from}.`;
+  }
+  if (trouble && !trouble.saved) {
+    const missing = (MISSING[trouble.missing] ?? MISSING.names).also;
+    text += trouble.kind === 'cap' ? ` Today’s questions to the name servers are used up${missing}.`
+      : trouble.kind === 'resting' ? ` The name servers asked for a pause${missing}.`
+      : ` The name servers did not answer (${trouble.error})${missing}.`;
+    text += trouble.retryAt ? ` Asking again at ${clockAt(trouble.retryAt, now)}.` : ' Tap ⟳ to try again later.';
+  }
+  if (summitPack?.trouble) {
+    text += ` The summit pack at ${summitPack.host} could not be read (${summitPack.trouble.error}), so the name servers were asked for the summits too.`;
+  }
+  if (placePack?.trouble && placesWanted) {
+    text += ` The place pack at ${placePack.host} could not be read (${placePack.trouble.error}), so the name servers were asked for the places too.`;
+  }
+  text += ` ${asked.count} of ${asked.cap} questions to the name servers today (one per new area; answers are kept for two months).`;
+  return text.trim();
+}
+
+/**
+ * Settings → Live traffic: what is in range and from where, or what is wrong.
+ * Returns { text, tone: 'ok' | 'warn' | '', count: '' | 'n' } for the line and
+ * its badge.
+ *
+ *   show      { aircraft, vessels } — which are switched on
+ *   relay     the relay's address as the app understood it ('' if none or not a web address)
+ *   typed     the address as typed in Settings
+ *   aircraft, vessels   the feed's state for each: { status, count, error, source, unreachable }
+ *   running   whether a view is open
+ */
+export function trafficStatus({ show, relay, typed, aircraft: a, vessels: v, running }) {
+  if (!show.aircraft && !show.vessels) return { text: 'Both switched off.', tone: '', count: '' };
+  if (!relay) {
+    return typed
+      ? { text: 'That does not look like a web address — it should start with https://.', tone: 'warn', count: '' }
+      : { text: 'Add your relay’s address to see aircraft and ships.', tone: '', count: '' };
+  }
+  const have = [], problems = [];
+  if (show.aircraft) {
+    if (a.status === 'ok') have.push(`${a.count} aircraft`);
+    else if (a.status === 'error') problems.push(`Aircraft: ${a.error}`);
+  }
+  if (show.vessels) {
+    if (v.status === 'ok') have.push(`${v.count} ${v.count === 1 ? 'ship' : 'ships'}`);
+    else if (v.status === 'unconfigured') problems.push('Ships need a BarentsWatch client on your relay — see the README.');
+    // The same relay answering for aircraft but not at all for ships is, on
+    // Cloudflare's free plan, almost always its CPU limit: the ship list is
+    // the heavy job. Say so rather than "check the address".
+    else if (v.status === 'error') {
+      problems.push(v.unreachable && show.aircraft && a.status === 'ok'
+        ? 'Ships: the relay works for aircraft but failed on the ship list — on Cloudflare’s free plan that is usually its CPU limit (see the README).'
+        : `Ships: ${v.error}`);
+    }
+  }
+  const from = [
+    show.aircraft && a.status === 'ok' && a.source ? `aircraft from ${a.source}` : null,
+    show.vessels && v.status === 'ok' ? 'ships from BarentsWatch' : null,
+  ].filter(Boolean);
+  let text;
+  if (have.length) {
+    text = `${have.join(' and ')} in range.${from.length ? ` ${from.join(', ').replace(/^./, c => c.toUpperCase())}.` : ''}`;
+  } else if (!problems.length) {
+    text = running ? 'Asking the relay…' : 'Ready. Traffic appears once a view is open.';
+  } else {
+    text = '';
+  }
+  text = [text, ...problems].filter(Boolean).join(' ');
+  const total = (a.status === 'ok' ? a.count : 0) + (v.status === 'ok' ? v.count : 0);
+  return { text, tone: problems.length ? 'warn' : have.length ? 'ok' : '', count: have.length ? String(total) : '' };
+}

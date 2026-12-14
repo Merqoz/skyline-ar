@@ -1,0 +1,115 @@
+// ---------------------------------------------------------------------------
+// The render loop: one frame whenever something has changed (invalidate), the
+// readout and the photo-like view, and how much of the screen's foot the
+// bottom controls cover.
+// ---------------------------------------------------------------------------
+
+import { settings } from '../config.js';
+import { DEG } from '../geo.js';
+import { PhotoView } from '../photoview.js';
+import { placeTraffic } from '../traffic.js';
+import { $, TRAFFIC_FRAME_MS, app, camera, canvas, groundAt, renderer, traffic, trailOf, ui } from './state.js';
+import { updateAim } from './cards.js';
+import { drawMap } from './bigmap.js';
+
+// Render-on-change: the loop only redraws when the view moved or something
+// below called invalidate(). Cuts battery drain massively on a still phone.
+let needsRedraw = true;
+export const invalidate = () => { needsRedraw = true; };
+
+// ===========================================================================
+// Render loop
+// ===========================================================================
+
+export function focalPx() {
+  return (canvas.clientHeight / 2) / Math.tan((settings.vFovDeg / 2) * DEG);
+}
+
+let lastPill = 0;
+
+// The photo-like 3D view (photoview.js): made the first time the 3D view is
+// drawn with the look on, if the GPU can draw it at all. Until then — and
+// on a GPU that cannot — the drawn look stays.
+let photoTried = false;
+function ensurePhoto(mode) {
+  if (photoTried || mode !== 'virtual' || settings.photoTerrain === false) return;
+  photoTried = true;
+  const el = document.getElementById('photo');
+  if (!el) return;
+  const pv = new PhotoView(el);
+  pv.onRedraw = invalidate;
+  if (pv.ready) renderer.photo = pv;
+}
+
+// The view counts as "moved" past ~0.03° of rotation — under that, sensor
+// smoothing has converged and redrawing identical pixels just burns battery.
+const COS_STILL = Math.cos(0.03 * DEG);
+
+export function startLoop() {
+  let sig = null; // last-rendered view signature
+
+  const frame = (t) => {
+    if (!app.running) return;
+
+    const basis = app.tracker.getBasis();
+    const focal = focalPx();
+    const mode = app.mode === 'ar' && camera.stream ? 'ar' : 'virtual';
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+
+    const still = sig &&
+      (basis.f.x * sig.f.x + basis.f.y * sig.f.y + basis.f.z * sig.f.z) > COS_STILL &&
+      (basis.u.x * sig.u.x + basis.u.y * sig.u.y + basis.u.z * sig.u.z) > COS_STILL &&
+      focal === sig.focal && w === sig.w && h === sig.h && mode === sig.mode;
+    if (!still) needsRedraw = true;
+    // Aircraft and ships keep moving when the view does not.
+    const live = traffic.data.aircraft.length + traffic.data.vessels.length > 0;
+    if (!needsRedraw && (live || renderer.traffic.length) && t - app.trafficAt > TRAFFIC_FRAME_MS) needsRedraw = true;
+
+    if (needsRedraw) {
+      needsRedraw = false;
+      sig = { f: basis.f, u: basis.u, focal, w, h, mode };
+      ensurePhoto(mode);
+      renderer.insets.bottom = bottomInset();
+      app.trafficAt = t;
+      renderer.traffic = live
+        ? placeTraffic(traffic.items(), app.horizon, Date.now(), groundAt, settings.showTrails ? trailOf : null)
+        : [];
+      app.lastResult = renderer.render({ basis, focal, mode, settings });
+      updateAim();
+      drawMap();
+    }
+
+    if (t - lastPill > 250) {
+      lastPill = t;
+      const r = app.lastResult;
+      ui.readout({
+        heading: r?.heading,
+        pitch: r?.pitch,
+        ground: app.horizon?.obsGround,
+        altitude: app.mode === 'virtual' ? settings.eyeOffset : 0,
+        gps: app.mode === 'ar' ? app.gpsAccuracy : null,
+        busy: app.busy,
+      });
+    }
+    app.raf = requestAnimationFrame(frame);
+  };
+  app.raf = requestAnimationFrame(frame);
+}
+
+/** How much of the screen bottom the map and sun bar currently cover. */
+function bottomInset() {
+  const h = canvas.clientHeight;
+  let top = h;
+  for (const id of ['sunBar', 'mapWrap']) {
+    const el = $(id);
+    if (!el || el.classList.contains('hidden')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.height > 0) top = Math.min(top, r.top);
+  }
+  const inset = Math.max(0, Math.round(h - top));
+  if (inset !== app._dockH) {
+    app._dockH = inset;
+    document.body.style.setProperty('--dock-h', `${inset}px`);
+  }
+  return inset;
+}

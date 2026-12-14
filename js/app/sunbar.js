@@ -1,0 +1,79 @@
+// ---------------------------------------------------------------------------
+// The sun: where it is at the chosen time, its path and when it reaches you
+// over the terrain, the time slider and its clock.
+// ---------------------------------------------------------------------------
+
+import { settings } from '../config.js';
+import { startOfLocalDay, sunPath, sunPosition, terrainSunEvents } from '../sun.js';
+import { app, renderer, ui } from './state.js';
+import { invalidate } from './loop.js';
+
+ui.onSunToggled = () => updateSun({ full: true });
+ui.onSunNow = () => { app.sunTime = null; updateSun(); };
+ui.onTimeScrubbed = (minutes) => {
+  const d = startOfLocalDay(sunMoment());
+  d.setMinutes(minutes);
+  app.sunTime = d;
+  updateSun();
+};
+
+// ===========================================================================
+// The sun
+// ===========================================================================
+
+/** The moment the sun layer is showing: the real clock, or a scrubbed time. */
+export function sunMoment() {
+  return app.sunTime ?? new Date();
+}
+
+/**
+ * Recompute the sun layer. The track and the terrain crossings only change
+ * when the day or the viewpoint does; the disc moves with the clock, so the
+ * two are refreshed on different schedules.
+ */
+export function updateSun({ full = false } = {}) {
+  if (!app.pos) {
+    renderer.setSun(null);
+    renderer.skySun = null;
+    ui.setSunState({ visible: false });
+    return;
+  }
+  const when = sunMoment();
+  const { lat, lon } = app.pos;
+  // The sky takes its colour from the sun whether or not the sun's track is
+  // being drawn — switching the layer off should not turn dusk into noon.
+  renderer.skySun = sunPosition(when, lat, lon);
+  renderer.skyDate = when;
+  if (!settings.showSun) {
+    renderer.setSun(null);
+    ui.setSunState({ visible: false });
+    invalidate();
+    return;
+  }
+
+  if (full || !app.sun || !sameDay(app.sun.day, when)) {
+    const path = sunPath(when, lat, lon, app.horizon, 10);
+    const events = terrainSunEvents(when, lat, lon, app.horizon);
+    app.sun = { day: startOfLocalDay(when), path, events };
+  }
+  app.sun.position = sunPosition(when, lat, lon);
+  renderer.setSun(app.sun);
+
+  ui.setSunState({
+    visible: true,
+    minutes: when.getHours() * 60 + when.getMinutes(),
+    following: app.sunTime === null,
+    events: app.sun.events,
+  });
+  invalidate();
+}
+
+export const sameDay = (a, b) => a && b && startOfLocalDay(a).getTime() === startOfLocalDay(b).getTime();
+
+/** Keep the disc honest while the clock runs. */
+export function startSunClock() {
+  clearInterval(app.sunTimer);
+  app.sunTimer = setInterval(() => {
+    if (app.running && app.sunTime === null) updateSun();
+  }, 30000);
+}

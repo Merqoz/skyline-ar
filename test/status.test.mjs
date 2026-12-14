@@ -1,0 +1,79 @@
+// Settings status-line tests: what the app says about where the names came
+// from, what went wrong with the name servers or the packs, and what live
+// traffic is doing. These lines are how a problem is reported from a phone,
+// so each case is checked word for word.
+import assert from 'node:assert';
+
+const S = await import('../js/status.js');
+
+let pass = 0;
+const ok = (c, m) => { assert(c, m); pass++; console.log('  ✓', m); };
+const eq = (a, b, m) => ok(a === b, `${m} (got ${JSON.stringify(a)})`);
+const has = (text, part, m) => ok(text.includes(part), `${m} (got ${JSON.stringify(text)})`);
+
+// A Monday at 12:21, local time, wherever the tests run.
+const NOW = new Date(2026, 11, 14, 12, 21).getTime();
+const AT = (h, m, dayShift = 0) => new Date(2026, 11, 14 + dayShift, h, m).getTime();
+const ASKED = { count: 2, cap: 50 };
+const TAIL = ' 2 of 50 questions to the name servers today (one per new area; answers are kept for two months).';
+
+console.log('names — where they came from');
+{
+  const base = { summits: { named: 5, source: 'ovp.dresel.systems', at: AT(12, 21), saved: false }, radiusM: 60000, asked: ASKED, now: NOW };
+  eq(S.namesStatus(base), `5 named summits within 60 km, from OpenStreetMap via ovp.dresel.systems at 12:21.${TAIL}`, 'fresh today: the time');
+  has(S.namesStatus({ ...base, summits: { ...base.summits, saved: true, at: AT(9, 5, -11) } }), ', saved 3 Dec.', 'saved on another day: the date');
+  has(S.namesStatus({ ...base, summits: { ...base.summits, named: 1234 } }), '1 234 named summits', 'thousands grouped with a space');
+  has(S.namesStatus({ ...base, trouble: { saved: true } }), 'A fresh copy could not be had just now.', 'a saved copy when the servers would not answer');
+  eq(S.namesStatus({ asked: { count: 0, cap: 50 }, now: NOW }), '0 of 50 questions to the name servers today (one per new area; answers are kept for two months).', 'nothing yet: only the count');
+}
+
+console.log('names — places');
+{
+  const base = { asked: ASKED, now: NOW };
+  has(S.namesStatus({ ...base, places: { count: 0, source: 'ovp.dresel.systems' } }), 'No towns, islands or fjords named around.', 'none around');
+  has(S.namesStatus({ ...base, places: { count: 1, source: 'ovp.dresel.systems' } }), '1 name of towns, islands and fjords around.', 'one, in the singular');
+  has(S.namesStatus({ ...base, places: { count: 4, source: 'GeoNames, in your place pack (built 10 Dec 2026)' } }),
+    '4 names of towns, islands and fjords around, from GeoNames, in your place pack (built 10 Dec 2026).', 'from GeoNames: credited');
+  ok(!S.namesStatus({ ...base, placesWanted: false, places: { count: 4, source: 'x' } }).includes('towns'), 'switched off: not mentioned');
+}
+
+console.log('names — trouble');
+{
+  const base = { asked: ASKED, now: NOW };
+  has(S.namesStatus({ ...base, trouble: { kind: 'failed', error: 'ovp.dresel.systems: busy (HTTP 429)', retryAt: AT(12, 30), missing: 'peaks' } }),
+    'The name servers did not answer (ovp.dresel.systems: busy (HTTP 429)) — peak names are missing. Asking again at 12:30.', 'no answer: why, what is missing, when again');
+  has(S.namesStatus({ ...base, trouble: { kind: 'resting', retryAt: AT(12, 40) } }), 'The name servers asked for a pause. Asking again at 12:40.', 'a pause asked for');
+  has(S.namesStatus({ ...base, trouble: { kind: 'cap', retryAt: AT(0, 5, 1), missing: 'places' } }),
+    'Today’s questions to the name servers are used up — town and island names are missing. Asking again at 00:05 tomorrow.', 'the day’s questions used up: tomorrow');
+  has(S.namesStatus({ ...base, trouble: { kind: 'failed', error: 'x' } }), 'Tap ⟳ to try again later.', 'no time to try again: ⟳');
+  has(S.namesStatus({ ...base, summitPack: { trouble: { error: 'there is no summit pack at this address' }, host: 'kari.github.io' } }),
+    'The summit pack at kari.github.io could not be read (there is no summit pack at this address), so the name servers were asked for the summits too.', 'a summit pack that could not be read');
+  ok(!S.namesStatus({ ...base, summitPack: { trouble: null, host: 'kari.github.io' } }).includes('pack'), 'a pack that worked: nothing to say');
+  ok(!S.namesStatus({ ...base, placesWanted: false, placePack: { trouble: { error: 'x' }, host: 'h' } }).includes('place pack'), 'the place pack, with places off: not mentioned');
+  eq(S.clockAt(AT(18, 15), NOW), '18:15', 'the clock: today');
+  eq(S.clockAt(AT(6, 0, 1), NOW), '06:00 tomorrow', 'and tomorrow');
+  eq(S.MISSING.unnamed.what, 'Unnamed tops', 'what a toast calls what is missing');
+}
+
+console.log('live traffic');
+{
+  const both = { aircraft: true, vessels: true };
+  const ok3 = { status: 'ok', count: 3, source: 'airplanes.live' };
+  const ship1 = { status: 'ok', count: 1 };
+  const T = (o) => S.trafficStatus({ show: both, relay: 'https://relay.example', typed: 'https://relay.example', aircraft: { status: 'idle' }, vessels: { status: 'idle' }, running: true, ...o });
+  eq(S.trafficStatus({ show: { aircraft: false, vessels: false } }).text, 'Both switched off.', 'both off');
+  const none = T({ relay: '', typed: '' });
+  ok(none.text === 'Add your relay’s address to see aircraft and ships.' && none.tone === '', 'no relay yet: how to get one, not a warning');
+  const bad = T({ relay: '', typed: 'relay.example' });
+  ok(/should start with https/.test(bad.text) && bad.tone === 'warn', 'not a web address: a warning');
+  const live = T({ aircraft: ok3, vessels: ship1 });
+  eq(live.text, '3 aircraft and 1 ship in range. Aircraft from airplanes.live, ships from BarentsWatch.', 'what is in range, and from where');
+  ok(live.tone === 'ok' && live.count === '4', 'a green line, and the count for the badge');
+  has(T({ aircraft: ok3, vessels: { status: 'unconfigured' } }).text, 'Ships need a BarentsWatch client on your relay', 'ships not set up on the relay');
+  has(T({ aircraft: ok3, vessels: { status: 'error', error: 'HTTP 503', unreachable: true } }).text, 'usually its CPU limit', 'aircraft fine, ships failing: the likely cause');
+  eq(T({ aircraft: ok3, vessels: { status: 'error', error: 'HTTP 503' } }).tone, 'warn', 'a problem makes it a warning');
+  eq(T({}).text, 'Asking the relay…', 'nothing yet, a view open: asking');
+  eq(T({ running: false }).text, 'Ready. Traffic appears once a view is open.', 'nothing yet, no view: ready');
+}
+
+console.log(`\nSTATUS LINES: ${pass} checks passed`);

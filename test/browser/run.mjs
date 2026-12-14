@@ -1,0 +1,252 @@
+// Browser tests: the app itself in headless Chromium, on made-up terrain and
+// made-up names, with nothing fetched from the internet. They check what the
+// module tests cannot reach: that main.js and the files it starts wire
+// everything together — a session starts, names arrive, the crosshair tag
+// and the card work, and leaving and starting again leaves the controls as
+// they were.
+//
+//   npm run test:browser
+//
+// Needs Playwright and its Chromium once: npm install, then
+// npx playwright install chromium. PLAYWRIGHT=<path to playwright/index.js>
+// uses a copy installed elsewhere.
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { serve } from './server.mjs';
+import { terrariumTile, height } from './terrain.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const pw = await import(process.env.PLAYWRIGHT ?? 'playwright');
+const { chromium } = pw.default ?? pw;
+
+let pass = 0;
+const ok = (cond, what) => {
+  if (!cond) throw new Error(`FAILED: ${what}`);
+  pass++;
+  console.log(`  ✓ ${what}`);
+};
+
+// Where the tests stand: on the synthetic fjord, at sea level.
+const VIEW = { lat: 62.5660, lon: 7.9500 };
+
+// The point of the skyline seen from VIEW in a direction: a summit put there
+// is in plain view, whatever the roughness of the terrain in between.
+function skylinePoint(az) {
+  const R = 6371000, k = Math.PI / 180, eye = height(VIEW.lat, VIEW.lon) + 2;
+  let best = null;
+  for (let d = 300; d < 30000; d += 40) {
+    const dr = d / R, b = az * k, p1 = VIEW.lat * k, l1 = VIEW.lon * k;
+    const p2 = Math.asin(Math.sin(p1) * Math.cos(dr) + Math.cos(p1) * Math.sin(dr) * Math.cos(b));
+    const l2 = l1 + Math.atan2(Math.sin(b) * Math.sin(dr) * Math.cos(p1), Math.cos(dr) - Math.sin(p1) * Math.sin(p2));
+    const lat = p2 / k, lon = l2 / k, h = height(lat, lon);
+    const ang = Math.atan2(h - eye - (d * d) / (2 * R), d);
+    if (!best || ang > best.ang) best = { lat, lon, h, ang };
+  }
+  return best;
+}
+
+// Four summits on that skyline and a town on the fjord, as a name server
+// would send them.
+const summit = (id, name, az) => {
+  const s = skylinePoint(az);
+  return { type: 'node', id, lat: +s.lat.toFixed(6), lon: +s.lon.toFixed(6), tags: { natural: 'peak', name, ele: String(Math.round(s.h + 25)) } };
+};
+const NAMES = {
+  elements: [
+    summit(1, 'Storhornet', 80),
+    summit(2, 'Vesletind', 160),
+    summit(3, 'Kvitnosi', 250),
+    summit(4, 'Breakslen', 330),
+    { type: 'node', id: 6, lat: 62.567, lon: 7.690, tags: { place: 'town', name: 'Fjordvik', population: '2300' } },
+  ],
+};
+
+const site = await serve(ROOT);
+const browser = await chromium.launch();
+const errors = [];
+
+async function openApp() {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', timezoneId: 'Europe/Oslo' });
+  // Nothing leaves the machine (routes added later are tried first).
+  await ctx.route((url) => !url.href.startsWith(site.url), (r) => r.abort());
+  await ctx.route('**/terrarium/**', (r) => {
+    const [, z, x, y] = /terrarium\/(\d+)\/(\d+)\/(\d+)/.exec(r.request().url());
+    return r.fulfill({ status: 200, contentType: 'image/png', body: terrariumTile(+z, +x, +y) });
+  });
+  await ctx.route('**/api/interpreter', (r) => r.fulfill({
+    status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(NAMES),
+  }));
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${site.url}/?debug=1&lat=${VIEW.lat}&lon=${VIEW.lon}`, { waitUntil: 'load' });
+  return page;
+}
+
+const inApp = (page, fn, arg) => page.evaluate(fn, arg);
+const hudUp = (page) => page.waitForFunction(() => !document.getElementById('hud').classList.contains('hidden'), null, { timeout: 60000 });
+const cardOpen = (page) => inApp(page, () => !document.getElementById('detailSheet').classList.contains('hidden'));
+const setView = (page, heading, pitch) => inApp(page, ([h, p]) => {
+  const t = window.__skylinear.app.tracker; t.heading = h; t.pitch = p;
+}, [heading, pitch]);
+const tagBox = (page) => inApp(page, () => {
+  const e = document.getElementById('peek');
+  if (e.classList.contains('hidden')) return null;
+  const b = e.getBoundingClientRect();
+  return { x: b.x, y: b.y, w: b.width, h: b.height, side: e.dataset.side, text: e.innerText.replace(/\s+/g, ' ').trim() };
+});
+
+try {
+  const page = await openApp();
+
+  console.log('starting the 3D view');
+  await page.click('#btnVirtual');
+  await hudUp(page);
+  ok(true, 'the 3D view starts');
+  await page.waitForFunction(() => (window.__skylinear.renderer.peaks?.length ?? 0) > 0, null, { timeout: 30000 });
+  ok(true, 'summits from the name server are drawn');
+  const status = await inApp(page, () => document.getElementById('peakStatus').textContent);
+  ok(/named summits/.test(status), `Settings → Names says where they came from ("${status.slice(0, 60)}…")`);
+
+  console.log('the crosshair on the skyline');
+  // The tag waits until the view has settled after the start.
+  await page.waitForFunction(() => performance.now() > window.__skylinear.app.cardArmedAt + 200, null, { timeout: 10000 });
+  await setView(page, 20, 0);
+  await page.waitForTimeout(600);
+  const sky = await inApp(page, () => window.__skylinear.app.lastResult.center);
+  await setView(page, 20, sky.angle);
+  await page.waitForFunction(() => !document.getElementById('peek').classList.contains('hidden'), null, { timeout: 10000 });
+  const tag = await tagBox(page);
+  ok(/Skyline ridge|Sea horizon/.test(tag.text), `a tag says what it is on ("${tag.text}")`);
+  const tone = await inApp(page, () => window.__skylinear.renderer.aimTone);
+  ok(tone === 'ridge' || tone === 'water', `and the ring turns blue (${tone})`);
+  const W = 390, H = 844;
+  ok(tag.side === 'r' ? tag.x > W / 2 + 10 : tag.x + tag.w < W / 2 - 10, `the tag sits beside the ring, not on it (side ${tag.side})`);
+  ok(tag.y < H / 2 && tag.y + tag.h > H / 2, 'level with it');
+
+  await page.mouse.click(tag.x + tag.w / 2, tag.y + tag.h / 2);
+  await page.waitForTimeout(800);
+  ok(await cardOpen(page), 'a tap on the tag opens the full card');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(500);
+  ok(!(await cardOpen(page)), 'Escape closes it');
+
+  await setView(page, 20, sky.angle);
+  await page.waitForTimeout(800);
+  const t2 = await tagBox(page);
+  const before = await inApp(page, () => window.__skylinear.app.tracker.heading);
+  await page.mouse.move(t2.x + t2.w / 2, t2.y + t2.h / 2);
+  await page.mouse.down();
+  for (let k = 1; k <= 8; k++) { await page.mouse.move(t2.x + t2.w / 2 + k * 12, t2.y + t2.h / 2); await page.waitForTimeout(16); }
+  await page.mouse.up();
+  await page.waitForTimeout(600);
+  const after = await inApp(page, () => window.__skylinear.app.tracker.heading);
+  ok(Math.abs(after - before) > 2, `a drag that starts on the tag turns the view (${before.toFixed(1)}° → ${after.toFixed(1)}°)`);
+  ok(!(await cardOpen(page)), 'and opens no card');
+
+  console.log('a summit under the crosshair');
+  const peak = await inApp(page, () => {
+    const p = window.__skylinear.renderer.peaks.find((q) => q.name && q.status !== 'hidden');
+    return p ? { az: p.az, angle: p.angle, name: p.name } : null;
+  });
+  ok(!!peak, `a named summit is in view (${peak?.name})`);
+  await setView(page, peak.az, peak.angle);
+  await page.waitForFunction((n) => document.getElementById('peek').innerText.includes(n), peak.name, { timeout: 10000 });
+  ok(true, 'its tag names it');
+  ok((await inApp(page, () => window.__skylinear.renderer.aimTone)) === 'peak', 'and the ring takes the summit colour');
+  const pt = await tagBox(page);
+  await page.mouse.click(pt.x + pt.w / 2, pt.y + pt.h / 2);
+  await page.waitForTimeout(800);
+  const card = await inApp(page, () => ({ name: document.getElementById('dtName').textContent, ele: document.getElementById('dtEle').textContent }));
+  ok(card.name.includes(peak.name), `its card opens (${card.name})`);
+  ok(/\d/.test(card.ele), `with its height (${card.ele.replace(/\s+/g, ' ').trim()})`);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+
+  console.log('the sun');
+  const clock0 = await inApp(page, () => document.getElementById('sunClock').textContent);
+  await inApp(page, () => {
+    const r = document.getElementById('rngTime');
+    r.value = String((Number(r.value) + 360) % 1440);
+    r.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.waitForTimeout(400);
+  const clock1 = await inApp(page, () => document.getElementById('sunClock').textContent);
+  ok(clock0 !== clock1, `the time slider moves the clock (${clock0} → ${clock1})`);
+  await page.click('#btnSunNow');
+  await page.waitForTimeout(300);
+  ok(await inApp(page, () => window.__skylinear.app.sunTime === null), '"now" goes back to the real time');
+
+  console.log('your own point');
+  await setView(page, 20, sky.angle - 4);             // the crosshair on the slope below the skyline
+  await page.waitForTimeout(600);
+  await page.click('#btnAddPoi');
+  ok(await inApp(page, () => window.__skylinear.app.placing), '+ arms the crosshair for a new point');
+  await page.mouse.click(W / 2, H / 2);
+  await page.waitForSelector('#poiSheet:not(.hidden)', { timeout: 10000 });
+  ok(true, 'a tap on the terrain opens the new point');
+  await page.fill('#poiTitle', 'Test camp');
+  await page.click('#btnPoiSave');
+  await page.waitForFunction(() => /1/.test(document.getElementById('poiCount').textContent), null, { timeout: 10000 });
+  ok(true, 'saving it counts it among your points');
+
+  console.log('Settings');
+  await page.click('#btnSettings');
+  await page.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
+  const labels0 = await inApp(page, () => window.__skylinear.settings.showLabels);
+  await page.click('#chkLabels');
+  ok((await inApp(page, () => window.__skylinear.settings.showLabels)) === !labels0, 'a switch in Settings changes the setting');
+  await page.click('#chkLabels');
+  await page.click('#btnCloseSettings');
+  await page.waitForSelector('#settingsPanel.hidden', { state: 'attached', timeout: 5000 });
+  ok(true, 'and ✕ closes Settings');
+
+  console.log('the big map');
+  await page.click('#map');                            // a tap on the small map
+  await page.waitForFunction(() => window.__skylinear.devMap?.isOpen, null, { timeout: 20000 });
+  ok(true, 'a tap on the small map opens the big map');
+  await page.fill('#dmQuery', 'Kvit');
+  await page.waitForFunction(() => /Kvitnosi/.test(document.getElementById('dmResults').textContent), null, { timeout: 10000 });
+  ok(true, 'its search finds a summit by name');
+  await page.click('#btnDmClose');
+  await page.waitForFunction(() => !window.__skylinear.devMap?.isOpen, null, { timeout: 5000 });
+  ok(true, '✕ closes it');
+
+  console.log('keys in camera view');
+  await inApp(page, () => { window.__skylinear.app.mode = 'ar'; });   // as the camera view would be
+  const here = await inApp(page, () => ({ ...window.__skylinear.app.pos }));
+  for (const key of ['ArrowUp', 'w', 'ArrowLeft', 'e']) await page.keyboard.press(key);
+  await page.waitForTimeout(1500);
+  const still = await inApp(page, () => ({ ...window.__skylinear.app.pos }));
+  ok(still.lat === here.lat && still.lon === here.lon, 'arrows and W A S D Q E do not move you where you stand');
+  await inApp(page, () => { window.__skylinear.app.mode = 'virtual'; });
+  await page.keyboard.press('ArrowUp');
+  await page.waitForFunction((h) => window.__skylinear.app.pos.lat !== h.lat || window.__skylinear.app.pos.lon !== h.lon, here, { timeout: 30000 });
+  ok(true, 'in the 3D view the arrows walk');
+
+  console.log('leaving and starting again');
+  for (const round of ['the second session', 'the third session']) {
+    await page.click('#btnExit');
+    await page.waitForSelector('#btnVirtual', { state: 'visible' });
+    await page.click('#btnVirtual');
+    await hudUp(page);
+    await page.waitForTimeout(1200);
+    const map0 = await inApp(page, () => window.__skylinear.settings.showMap);
+    await page.keyboard.press('m');
+    await page.waitForTimeout(200);
+    const map1 = await inApp(page, () => window.__skylinear.settings.showMap);
+    ok(map0 !== map1, `in ${round}, M switches the map once`);
+    const eye0 = await inApp(page, () => window.__skylinear.settings.eyeOffset);
+    await page.dispatchEvent('#btnUp', 'pointerdown');
+    await page.dispatchEvent('#btnUp', 'pointerup');
+    await page.waitForTimeout(200);
+    const eye1 = await inApp(page, () => window.__skylinear.settings.eyeOffset);
+    ok(eye1 - eye0 === 25, `and one tap on ↑ climbs one step (${eye0} → ${eye1} m)`);
+  }
+
+  ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
+} finally {
+  await browser.close();
+  await site.close();
+}
+
+console.log(`\nBROWSER: ${pass} checks passed`);

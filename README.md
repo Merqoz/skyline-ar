@@ -38,7 +38,22 @@ skyline-ar/
 │   └── style.css           the toposcope look: tokens, chrome, sheets
 ├── fonts/                  Archivo + Martian Mono (SIL OFL 1.1, licences inside)
 ├── js/
-│   ├── main.js             app state machine, gestures, render loop
+│   ├── main.js             the start: start screen, the buttons along the top, auto-align,
+│   │                       tracking without GPS, a hidden or turned page
+│   ├── app/                the app's parts, wired together (each file says what it holds):
+│   │   ├── state.js        what they share: the screen, renderer, maps, terrain store, `app`
+│   │   ├── session.js      start to ✕: position, sensors, camera, loading the terrain
+│   │   ├── loop.js         the render loop and invalidate()
+│   │   ├── nameflow.js     names: saved, packs, name servers, Settings → Names
+│   │   ├── viewpoint.js    following GPS, walking and flying, the compass correction
+│   │   ├── cards.js        the tag beside the crosshair, its ring, the full card
+│   │   ├── cardactions.js  what a card can do: turn to it, extras, stand there, share
+│   │   ├── points.js       your own points
+│   │   ├── sunbar.js       the sun and its time slider
+│   │   ├── trafficui.js    live traffic's settings, status and side notes
+│   │   ├── bigmap.js       the small and the big map, search, base maps
+│   │   └── controls.js     touch, the small map's gestures, height buttons, keyboard
+│   ├── status.js           what Settings says about names and traffic, worded from plain facts
 │   ├── config.js           data sources, constants, persisted settings
 │   ├── geo.js              geodesy: bearings, mercator, formatting
 │   ├── elevation.js        DEM tile store (fetch, decode, LRU, sampling)
@@ -92,6 +107,7 @@ skyline-ar/
     ├── placenames.test.mjs   towns, islands and fjords: the answer, a boat in a fjord, 34 checks
     ├── photoview.test.mjs    the photo-like view without a GPU: snow line, ray schedule, the per-pixel lookup, 23 checks
     ├── cards.test.mjs        every word and figure on the cards and the tag beside the crosshair, 163 checks
+    ├── status.test.mjs       the Settings status lines for names and live traffic, word for word, 29 checks
     ├── traffic.test.mjs      traffic feed, trails, motion and visibility, 107 checks
     ├── relay.test.mjs        the relay against fake upstreams, 45 checks
     ├── render.test.mjs       headless draw test, side notes too, 50 scenarios
@@ -99,7 +115,10 @@ skyline-ar/
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, 120 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
     ├── nogps.test.mjs        tracking without GPS on a synthetic fjord: motion filter, sensor, camera contour, snow, fixes, a run found by itself, 91 checks
-    └── integration.test.mjs  mocked-network data flow (npm test)
+    ├── integration.test.mjs  mocked-network data flow (npm test)
+    └── browser/              the app itself in headless Chromium, on made-up terrain and names:
+                              starting, names, the crosshair tag and cards, the sun, your points,
+                              Settings, the big map, keys, leaving and starting again (npm run test:browser)
 ```
 
 ## Run it (2 minutes)
@@ -947,8 +966,9 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1150 checks: maths, summit and place names, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~1180 checks: maths, summit and place names, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
+npm run test:browser   # the app itself in a headless browser, 33 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ## Troubleshooting
