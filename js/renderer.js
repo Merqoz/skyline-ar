@@ -24,7 +24,7 @@ import { DEG, RAD, bearing, cardinal, clamp, destPoint, dirFromAzEl, fmtDist, fm
 import { EFFECTIVE_EARTH_RADIUS } from './config.js';
 import { apparentAngle, sampleHorizon } from './horizon.js';
 import { kindOf } from './poi.js';
-import { placeShown } from './placenames.js';
+import { PLACE_KINDS, placeShown } from './placenames.js';
 import { trafficTitle } from './traffic.js';
 import { mixRGB, distColor } from './palette.js';
 import { strokeTrail, trafficRGB } from './mapmarks.js';
@@ -261,6 +261,19 @@ export function projectDir(d, basis, focal, w, h) {
  * leaves `box`; behind, it goes to the side you would turn to, nudged up or
  * down by how high it is. Gives the spot on the box and the unit direction.
  */
+/**
+ * The middle of the view, kept clear of side notes: the crosshair ring, and
+ * with the tag switched on the room on either side of it where the tag
+ * stands (ui.placePeek: from 22 px beside the ring's centre, its top 15 px
+ * above it, up to min(66vw, 280px) wide and some 50 px tall).
+ */
+export function aimZone(w, h, withTag) {
+  const cx = w / 2, cy = h / 2;
+  if (!withTag) return { x: cx - 26, y: cy - 26, w: 52, h: 52 };
+  const reach = 22 + Math.min(0.66 * w, 280);
+  return { x: cx - reach, y: cy - 26, w: 2 * reach, h: 84 };
+}
+
 export function edgeSpot(cx, cy, cz, box, w, h) {
   let vx = cx, vy = -cy;
   if (cz <= 0.05) {
@@ -454,11 +467,15 @@ export class Renderer {
     // traffic goes on top of the instruments so a hull is never overprinted.
     const trafficHits = this._drawTraffic(ctx, P, w, h, placed);
     // Side notes come last and give way: they slide along the edge rather
-    // than cover a summit's name, and drop out when there is no room.
-    const trafficEdgeHits = settings.showTrafficEdges !== false ? this._drawTrafficEdges(ctx, basis, focal, w, h, placed) : [];
+    // than cover a summit's name, the crosshair or the tag beside it, and
+    // drop out when there is no room. Each kind is switched on with its own
+    // button; they share the edges.
+    const taken = [aimZone(w, h, !!settings.showTag)];
+    const trafficEdgeHits = settings.showTrafficEdges ? this._drawTrafficEdges(ctx, basis, focal, w, h, placed, taken) : [];
+    const nameEdgeHits = settings.showNameEdges ? this._drawNameEdges(ctx, basis, focal, w, h, placed, taken, settings) : [];
     this._drawCrosshair(ctx, w, h);
 
-    return { center, peakHits, poiHits, placeHits, trafficHits, trafficEdgeHits, heading, pitch, hfov };
+    return { center, peakHits, poiHits, placeHits, trafficHits, trafficEdgeHits, nameEdgeHits, heading, pitch, hfov };
   }
 
   // ----- trails and roads on the ground ------------------------------------------
@@ -1416,49 +1433,46 @@ export class Renderer {
   }
 
   /**
-   * Aircraft and ships outside the frame: a pointer on the screen's edge for
-   * each, aimed the way to turn, carrying its icon, name and distance — so
-   * what the map shows around you can be found through the camera too. The
-   * chosen one first, then what can be seen before what is hidden, nearest
-   * first; at most six, never two on top of each other, and never over a
-   * label already placed (`placed`: summit names, your points, traffic in
-   * the frame) — except the chosen one. Kept clear of the readout, the
-   * buttons on the right, the compass map and the dock.
-   * Returns tap targets: { item, x, y, rect }.
+   * Side notes: for what lies outside the frame, a pointer on the screen's
+   * edge, aimed the way to turn, carrying its icon, name and distance — so
+   * what the maps show around you can be found through the camera too.
+   * `notes` come best first ({ id, az, angle, dist, title, hidden, sel,
+   * tone, icon(ctx, spot) drawn about the origin, ...rest for the tap });
+   * at most `max` of them, never two on top of each other (`taken`, shared
+   * by every kind of note in a frame), and never over a label already
+   * placed — except the chosen one. Kept clear of the readout, the buttons
+   * on the right, the compass map and the dock.
+   * Returns tap targets: { ...note, x, y, rect }.
    */
-  _drawTrafficEdges(ctx, basis, focal, w, h, placed = []) {
+  _drawEdgeNotes(ctx, basis, focal, w, h, placed, notes, { max = 6, taken = [] } = {}) {
     const hits = [];
-    if (!this.traffic.length) return hits;
+    if (!notes.length) return hits;
     const box = { left: 12, right: w - 66, top: 96, bottom: h - 206 };
     if (box.right - box.left < 140 || box.bottom - box.top < 120) return hits;
     const dot = (d, v) => d.x * v.x + d.y * v.y + d.z * v.z;
-    const sel = this.selectedTrafficId;
     const out = [];
-    for (const it of this.traffic) {
-      const d = dirFromAzEl(it.az, it.angle);
+    for (const n of notes) {
+      const d = dirFromAzEl(n.az, n.angle);
       const cx = dot(d, basis.r), cy = dot(d, basis.u), cz = dot(d, basis.f);
       if (cz > 0.05) {
         const x = w / 2 + (cx / cz) * focal, y = h / 2 - (cy / cz) * focal;
-        if (x >= 0 && x <= w && y >= 0 && y <= h) continue;          // in the frame: it has its icon
+        if (x >= 0 && x <= w && y >= 0 && y <= h) continue;          // in the frame: it has its own mark
       }
-      out.push({ it, cx, cy, cz });
+      out.push({ n, cx, cy, cz });
     }
-    out.sort((a, b) => (b.it.id === sel) - (a.it.id === sel) || a.it.hidden - b.it.hidden || a.it.dist - b.it.dist);
 
-    const taken = [];
     const hitsAny = (list, r, pad) => list.some(q => r.x < q.x + q.w + pad && q.x < r.x + r.w + pad && r.y < q.y + q.h + pad && q.y < r.y + r.h + pad);
     let mine = false;          // the chosen one may sit over a label
     const overlaps = (r) => hitsAny(taken, r, 4) || (!mine && hitsAny(placed, r, 2));
     ctx.save();
     ctx.textBaseline = 'middle';
     for (const o of out) {
-      if (hits.length >= 6) break;
-      const it = o.it, isSel = it.id === sel;
+      if (hits.length >= max) break;
+      const n = o.n, isSel = !!n.sel;
       mine = isSel;
       const spot = edgeSpot(o.cx, o.cy, o.cz, box, w, h);
-      const title = trafficTitle(it);
-      const name = title.length > 11 ? `${title.slice(0, 10)}…` : title;
-      const dist = fmtDist(it.dist);
+      const name = n.title.length > 11 ? `${n.title.slice(0, 10)}…` : n.title;
+      const dist = fmtDist(n.dist);
       ctx.font = `600 11.5px ${F_UI}`;
       const nameW = ctx.measureText(name).width;
       ctx.font = `500 10px ${F_MONO}`;
@@ -1477,7 +1491,7 @@ export class Renderer {
         // Slide along the edge for room; give up after a few tries.
         const along = side === 'r' || side === 'l';
         let slot = null;
-        for (const k of [1, -1, 2, -2, 3, -3]) {
+        for (const k of [1, -1, 2, -2, 3, -3, 4, -4, 5, -5]) {
           const r = along
             ? { ...rect, y: clamp(y + k * (ch + 6), box.top, box.bottom - ch) }
             : { ...rect, x: clamp(x + k * (cw + 6), box.left, box.right - cw) };
@@ -1488,12 +1502,15 @@ export class Renderer {
       }
       taken.push(rect);
 
-      const tone = isSel ? ALPEN : it.kind === 'vessel' ? GLACIER : it.emergency ? 'rgba(255,124,110,' : SNOW;
-      const fade = it.hidden && !isSel ? 0.62 : 1;
+      const tone = isSel ? ALPEN : n.tone;
+      const fade = n.hidden && !isSel ? 0.62 : 1;
       ctx.globalAlpha = fade;
-      // the pointer: a small arrowhead at the edge, aimed the way to turn
-      const ax = clamp(spot.x, rect.x - gap + 2, rect.x + rect.w + gap - 2);
-      const ay = clamp(spot.y, rect.y - gap + 2, rect.y + rect.h + gap - 2);
+      // the pointer: a small arrowhead at the edge, aimed the way to turn —
+      // beside its own chip, even when the chip has slid along the edge
+      // for room, so it is never taken for its neighbour's
+      const sideways = side === 'l' || side === 'r';
+      const ax = sideways ? clamp(spot.x, rect.x - gap + 2, rect.x + rect.w + gap - 2) : clamp(spot.x, rect.x + 8, rect.x + rect.w - 8);
+      const ay = sideways ? clamp(spot.y, rect.y + 7, rect.y + rect.h - 7) : clamp(spot.y, rect.y - gap + 2, rect.y + rect.h + gap - 2);
       ctx.save();
       ctx.translate(ax, ay);
       ctx.rotate(Math.atan2(spot.dy, spot.dx));
@@ -1512,22 +1529,13 @@ export class Renderer {
       ctx.fill();
       ctx.lineWidth = isSel ? 1.6 : 1;
       ctx.strokeStyle = `${tone}${isSel ? 0.9 : 0.5})`;
-      if (it.hidden) ctx.setLineDash([3, 3]);
+      if (n.hidden) ctx.setLineDash([3, 3]);
       ctx.stroke();
       ctx.setLineDash([]);
-      // its icon, pointing the way too (a ship stays upright, bow that way)
+      // its icon
       ctx.save();
       ctx.translate(rect.x + 8 + 8, rect.y + ch / 2);
-      ctx.scale(0.66, 0.66);
-      if (it.kind === 'vessel') {
-        if (spot.dx < 0) ctx.scale(-1, 1);
-        traceShip(ctx);
-      } else {
-        ctx.rotate(Math.atan2(spot.dy, spot.dx));
-        if (it.category === 'A7') traceHeli(ctx); else tracePlane(ctx);
-      }
-      ctx.fillStyle = `${tone}1)`;
-      ctx.fill();
+      n.icon(ctx, spot, tone);
       ctx.restore();
       // name and distance
       ctx.textAlign = 'left';
@@ -1538,10 +1546,103 @@ export class Renderer {
       ctx.fillStyle = `${SNOW}0.7)`;
       ctx.fillText(dist, rect.x + 8 + 16 + 6 + nameW + 6, rect.y + ch / 2 + 0.5);
       ctx.globalAlpha = 1;
-      hits.push({ item: it, x: rect.x + rect.w / 2, y: rect.y + rect.h / 2, rect });
+      hits.push({ ...n, x: rect.x + rect.w / 2, y: rect.y + rect.h / 2, rect });
     }
     ctx.restore();
     return hits;
+  }
+
+  /**
+   * Aircraft and ships outside the frame (side notes): the chosen one first,
+   * then what can be seen before what is hidden, nearest first. Returns
+   * tap targets: { item, x, y, rect }.
+   */
+  _drawTrafficEdges(ctx, basis, focal, w, h, placed = [], taken = []) {
+    const sel = this.selectedTrafficId;
+    const list = [...this.traffic]
+      .sort((a, b) => (b.id === sel) - (a.id === sel) || a.hidden - b.hidden || a.dist - b.dist)
+      .map(it => ({
+        id: it.id, item: it, az: it.az, angle: it.angle, dist: it.dist, hidden: it.hidden,
+        title: trafficTitle(it), sel: it.id === sel,
+        tone: it.kind === 'vessel' ? GLACIER : it.emergency ? 'rgba(255,124,110,' : SNOW,
+        icon: (c, spot, tone) => {
+          // its icon, pointing the way too (a ship stays upright, bow that way)
+          c.scale(0.66, 0.66);
+          if (it.kind === 'vessel') {
+            if (spot.dx < 0) c.scale(-1, 1);
+            traceShip(c);
+          } else {
+            c.rotate(Math.atan2(spot.dy, spot.dx));
+            if (it.category === 'A7') traceHeli(c); else tracePlane(c);
+          }
+          c.fillStyle = `${tone}1)`;
+          c.fill();
+        },
+      }));
+    return this._drawEdgeNotes(ctx, basis, focal, w, h, placed, list, { max: 6, taken });
+  }
+
+  /**
+   * Summits, islands, towns and your own points outside the frame (side
+   * notes for names): the chosen one first, then your points, the summits
+   * highest first, towns and the main islands, the water, and the rest,
+   * nearest first. Each kind only while it is shown. Returns tap targets:
+   * { kind: 'peak' | 'place' | 'poi', item, x, y, rect }.
+   */
+  _drawNameEdges(ctx, basis, focal, w, h, placed = [], taken = [], settings = {}) {
+    const notes = [];
+    const add = (kind, item, title, tier, order, tone, icon, sel) => {
+      if (!title || !Number.isFinite(item.az) || !Number.isFinite(item.angle)) return;
+      notes.push({ kind, id: item.id, item, az: item.az, angle: item.angle, dist: item.dist, hidden: item.visible === false || item.status === 'hidden',
+        title, tier: sel ? -1 : tier, order, tone, icon, sel });
+    };
+    const peakIcon = (open) => (c, spot, tone) => {
+      c.beginPath(); c.moveTo(0, -6); c.lineTo(6.2, 4.8); c.lineTo(-6.2, 4.8); c.closePath();
+      if (open) { c.strokeStyle = `${tone}1)`; c.lineWidth = 1.6; c.stroke(); } else { c.fillStyle = `${tone}1)`; c.fill(); }
+    };
+    const townIcon = (c, spot, tone) => {
+      c.beginPath(); c.arc(0, 0, 4.2, 0, Math.PI * 2);
+      c.fillStyle = `${tone}1)`; c.fill();
+      c.strokeStyle = `${INK}0.8)`; c.lineWidth = 1.2; c.stroke();
+    };
+    const islandIcon = (c, spot, tone) => {
+      c.beginPath(); c.ellipse(0, 1, 6.5, 3.6, -0.25, 0, Math.PI * 2);
+      c.fillStyle = `${tone}0.95)`; c.fill();
+    };
+    const waterIcon = (c, spot, tone) => {
+      c.beginPath();
+      for (const dy of [-2.5, 2.5]) {
+        c.moveTo(-6, dy);
+        c.quadraticCurveTo(-3, dy - 3, 0, dy);
+        c.quadraticCurveTo(3, dy + 3, 6, dy);
+      }
+      c.strokeStyle = `${tone}1)`; c.lineWidth = 1.5; c.stroke();
+    };
+    const poiIcon = (c, spot, tone) => {
+      c.rotate(Math.PI / 4);
+      c.fillStyle = `${tone}1)`; c.strokeStyle = `${INK}0.85)`; c.lineWidth = 1;
+      c.beginPath(); c.rect(-3.8, -3.8, 7.6, 7.6); c.fill(); c.stroke();
+    };
+    if (settings.showPois !== false) {
+      for (const p of this.pois ?? []) add('poi', p, p.title || 'Your point', 1, p.dist, POI, poiIcon, this.selectedPoiId === p.id);
+    }
+    if (settings.showLabels !== false) {
+      for (const p of this.peaks ?? []) {
+        if (!p.name) continue;
+        const hill = p.kind === 'hill';
+        add('peak', p, p.name, hill ? 5 : 2, hill ? p.dist : -(p.ele ?? 0), SNOW, peakIcon(hill), this.selectedId === p.id);
+      }
+    }
+    for (const p of this.places ?? []) {
+      if (!placeShown(p.kind, settings)) continue;
+      const k = PLACE_KINDS[p.kind] ?? {};
+      const sea = k.group === 'sea';
+      const tier = p.kind === 'city' || p.kind === 'town' || (p.kind === 'island' && p.isle?.main) ? 3 : k.water ? 4 : 5;
+      add('place', p, p.name, tier, p.dist, sea ? GLACIER : LAMP,
+        k.water ? waterIcon : sea ? islandIcon : townIcon, this.selectedPlaceId === p.id);
+    }
+    notes.sort((a, b) => a.tier - b.tier || a.order - b.order);
+    return this._drawEdgeNotes(ctx, basis, focal, w, h, placed, notes, { max: 6, taken });
   }
 
   _drawTraffic(ctx, P, w, h, placed) {

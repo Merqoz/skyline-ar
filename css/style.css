@@ -435,6 +435,11 @@ button { cursor: pointer; }
 .rail.tools { top: calc(64px + var(--safe-top)); }
 .rail.fly { top: 50%; transform: translateY(-6%); }
 .rail.fly .ic { width: 20px; height: 20px; }
+/* A short screen (an iPhone SE): the buttons a little shorter, so the
+   tools (up to six in 3D) end before the height buttons begin. */
+@media (max-height: 760px) {
+  .rail .rb { height: 40px; }
+}
 
 .hint {
   position: fixed; z-index: 20;

@@ -27,7 +27,7 @@ ui.onDetailClosed = () => {
   select(null);
   app.aimed = null;              // what the crosshair rests on lights up again on the next frame
   // In 3D, settle the view back so the subject sits under the crosshair —
-  // lit up again, its tag a tap away.
+  // lit up again (and named beside it, if the tag is on).
   if (s && app.mode === 'virtual' && app.tracker instanceof VirtualOrientation &&
       Math.abs(((app.tracker.heading - s.az + 540) % 360) - 180) < 3) {
     swingTo(s.az, clamp(s.angle, -55, 75), 380);

@@ -23,6 +23,7 @@ import { autoFov, cancelLoading, initFromUrlAndSettings, keepAwake, loadTerrain,
 import { kvCache, kvPCache, loadNames, namesCache, namesPCache, peakCache, peaksCover, placesCover, placesWanted, reAnnotatePeaks, reAnnotatePlaces, showPeakStatus } from './app/nameflow.js';
 import { applyDeclination, queueRecompute, recomputeView } from './app/viewpoint.js';
 import { configureTraffic, syncSideNotes } from './app/trafficui.js';
+import { applyTag, syncOnScreen } from './app/onscreen.js';
 import { backToGps, devMap, syncMapChrome, syncMapWays } from './app/bigmap.js';
 import { refreshWays, showWaysStatus } from './app/waysflow.js';
 import { resetAlignment } from './app/controls.js';
@@ -94,6 +95,8 @@ ui.onViewDistChanged = () => {
 ui.onSettingsChanged = (what) => {
   ui.syncFov();
   syncSideNotes();
+  syncOnScreen();
+  if (what === 'tag') applyTag();
   invalidate();
   if (what === 'peaks' && app.horizon && app.pos) {
     // Small tops, and crowds of them: the list in hand, named again.
@@ -192,6 +195,7 @@ ui.onNoGpsChanged = (on) => setNoGps(on);
 if (settings.noGps) setNoGps(true);
 
 configureTraffic();
+syncOnScreen();
 
 // ===========================================================================
 // Auto-align: match the computed contour against the camera image (align.js)

@@ -781,7 +781,9 @@ export class UI {
     $('chkAircraft').checked = settings.showAircraft;
     $('chkVessels').checked = settings.showVessels;
     $('chkTrails').checked = settings.showTrails;
-    $('chkTrafficEdges').checked = settings.showTrafficEdges;
+    $('chkTrafficEdges').checked = !!settings.showTrafficEdges;
+    $('chkTag').checked = !!settings.showTag;
+    $('chkNameEdges').checked = !!settings.showNameEdges;
     $('chkNoGps').checked = !!settings.noGps;
     $('inRelay').value = settings.trafficRelay ?? '';
     e.selDist.value = String(settings.maxDist);
@@ -889,6 +891,16 @@ export class UI {
       settings.showTrails = $('chkTrails').checked;
       saveSettings();
       this.onTrafficSettings?.();
+      this.onSettingsChanged?.();
+    };
+    $('chkTag').onchange = () => {
+      settings.showTag = $('chkTag').checked;
+      saveSettings();
+      this.onSettingsChanged?.('tag');
+    };
+    $('chkNameEdges').onchange = () => {
+      settings.showNameEdges = $('chkNameEdges').checked;
+      saveSettings();
       this.onSettingsChanged?.();
     };
     $('chkTrafficEdges').onchange = () => {

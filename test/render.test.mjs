@@ -348,8 +348,64 @@ console.log('renderer.js — the user\'s own points');
     renderer.selectedTrafficId = leftIds[0];
     const chosen = renderer._drawTrafficEdges(renderer.ctx, basis, 680, W, H, [column]);
     eq(chosen[0]?.item.id, leftIds[0], 'the chosen one is still pointed at, over the names');
-    renderer.traffic = [];
     renderer.selectedTrafficId = null;
+
+    // Side notes for names: summits, islands, towns and your points out of view.
+    const named = (az, dist, extra) => ({ az, angle: 1.5, dist, ...extra });
+    const savedPeaks = renderer.peaks, savedPlaces = renderer.places, savedPois = renderer.pois;
+    renderer.peaks = [
+      named(170, 9000, { id: 'p:front', name: 'Framfjellet', kind: 'peak', ele: 1200 }),       // in the frame
+      named(20, 12000, { id: 'p:high', name: 'Høgtind', kind: 'peak', ele: 1900 }),
+      named(80, 6000, { id: 'p:low', name: 'Lågfjellet', kind: 'peak', ele: 900 }),
+      named(300, 3000, { id: 'p:hill', name: 'Haugen', kind: 'hill', ele: 300 }),
+    ];
+    renderer.places = [
+      named(250, 14000, { id: 'l:isle', name: 'Storøya', kind: 'island', isle: { main: true } }),
+      named(120, 22000, { id: 'l:town', name: 'Fjordvik', kind: 'town' }),
+      named(330, 5000, { id: 'l:fjord', name: 'Langfjorden', kind: 'fjord' }),
+    ];
+    renderer.pois = [named(45, 2000, { id: 'o:hut', title: 'The hut', visible: true })];
+    const names = renderer.render({ basis, focal: 680, mode: 'ar', settings: { ...settings, showTrafficEdges: false, showNameEdges: true } });
+    const nids = names.nameEdgeHits.map(n => n.id);
+    ok(!nids.includes('p:front'), 'a summit in the frame has its name, not a side note');
+    eq(nids[0], 'o:hut', 'your own point first');
+    // Best first: your points, summits highest first, the main islands and towns, the water, small tops.
+    // One that finds no room on its edge is left out; the order of the rest holds.
+    const best = ['o:hut', 'p:high', 'p:low', 'l:isle', 'l:town', 'l:fjord', 'p:hill'];
+    ok(nids.length >= 5 && nids.every((id, i) => i === 0 || best.indexOf(id) > best.indexOf(nids[i - 1])),
+      `then the summits, the highest first, the main islands and towns, the water, small tops last (${nids.join(', ')})`);
+    ok(names.nameEdgeHits.every(n => n.kind && n.item && n.rect), 'each a tap target that knows what it points at');
+    const offNames = renderer.render({ basis, focal: 680, mode: 'ar', settings: { ...settings, showNameEdges: false } });
+    eq(offNames.nameEdgeHits.length, 0, 'switched off, there are none');
+    const noPeaks = renderer.render({ basis, focal: 680, mode: 'ar', settings: { ...settings, showNameEdges: true, showLabels: false } });
+    ok(!noPeaks.nameEdgeHits.some(n => n.kind === 'peak'), 'with the peaks switched off, no summit is pointed at');
+    renderer.selectedPlaceId = 'l:fjord';
+    const chosenName = renderer.render({ basis, focal: 680, mode: 'ar', settings: { ...settings, showNameEdges: true } });
+    eq(chosenName.nameEdgeHits[0]?.id, 'l:fjord', 'the chosen one first');
+    renderer.selectedPlaceId = null;
+    // Both kinds at once share the edges: never on top of each other.
+    const both = renderer.render({ basis, focal: 680, mode: 'ar', settings: { ...settings, showTrafficEdges: true, showNameEdges: true } });
+    const all = [...both.trafficEdgeHits, ...both.nameEdgeHits].map(h => h.rect);
+    ok(both.trafficEdgeHits.length > 0 && both.nameEdgeHits.length > 0, `aircraft and names both (${both.trafficEdgeHits.length} + ${both.nameEdgeHits.length})`);
+    ok(all.every((a, i) => all.every((b, j) => i === j || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)),
+      'sharing the edges, none on top of another');
+    // None covers the crosshair; with the tag on, none covers the room beside it where the tag stands.
+    const { aimZone } = await import('../js/renderer.js');
+    const CW = canvas.clientWidth, CH = canvas.clientHeight;
+    const clearOf = (rs, z) => rs.every(a => a.x + a.w <= z.x || z.x + z.w <= a.x || a.y + a.h <= z.y || z.y + z.h <= a.y);
+    for (const showTag of [false, true]) {
+      const rr = renderer.render({ basis, focal: 680, mode: 'ar', settings: { ...settings, showTrafficEdges: true, showNameEdges: true, showTag } });
+      const rs = [...rr.trafficEdgeHits, ...rr.nameEdgeHits].map(h => h.rect);
+      ok(rs.length >= 6 && clearOf(rs, aimZone(CW, CH, showTag)),
+        `${showTag ? 'the tag on: none where the tag stands, beside the crosshair' : 'none over the crosshair'} (${rs.length} notes)`);
+    }
+    const ring = aimZone(CW, CH, false), wide = aimZone(CW, CH, true);
+    ok(wide.x <= ring.x && wide.y <= ring.y && wide.x + wide.w >= ring.x + ring.w && wide.y + wide.h >= ring.y + ring.h,
+      'the room for the tag takes in the crosshair');
+    ok(wide.y <= CH / 2 - 15 && wide.y + wide.h >= CH / 2 - 15 + 52 && wide.x <= CW / 2 - 22 - 120 && wide.x + wide.w >= CW / 2 + 22 + 120,
+      'and a two-line tag on either side of it');
+    renderer.peaks = savedPeaks; renderer.places = savedPlaces; renderer.pois = savedPois;
+    renderer.traffic = [];
   }
 
   // The line itself: breaks, dashes, halos under lines, fading to the tail.

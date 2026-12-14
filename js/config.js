@@ -116,7 +116,7 @@ export function zoomForDistance(d, bands = ZOOM_BANDS) {
 // ---------------------------------------------------------------------------
 // User settings (persisted when the browser allows it)
 // ---------------------------------------------------------------------------
-const DEFAULTS = {
+export const DEFAULTS = {
   maxDist: 50000,      // metres
   vFovDeg: 67,         // vertical field of view; auto-estimated from the camera
   fovCalibrated: false,// true once the user pinches or auto-align solves scale
@@ -132,7 +132,9 @@ const DEFAULTS = {
   showAircraft: true,      // live traffic, once a relay is set (traffic.js)
   showVessels: true,
   showTrails: true,        // the line behind each aircraft and ship
-  showTrafficEdges: true,  // pointers at the screen's edge to traffic out of view
+  showTrafficEdges: false, // side notes: pointers at the screen's edge to traffic out of view
+  showNameEdges: false,    // side notes for names out of view: summits, islands, towns, your points
+  showTag: false,          // the tag beside the crosshair, shown by itself when you look at something; off: a tap opens the card
   trafficRelay: '',        // address of your own relay (relay/worker.js)
   noGps: false,            // Track without GPS (js/nogps/): loaded only while on
   photoTerrain: true,      // the 3D view drawn photo-like on the GPU (photoview.js)
@@ -176,6 +178,8 @@ function loadSettings() {
  *   · Up to 1.24 one switch, "Islands, fjords, lakes and sounds", held every
  *     name on the water; switched off, all of them stay off.
  *   · Up to 1.24 "Unnamed peaks too" added tops with no name; it is gone.
+ *   · Up to 1.28 the side notes of aircraft and ships were on to begin
+ *     with; now every side note starts off, and comes on with its button.
  */
 export function upgradeSettings(s, saved = s) {
   if ('kartverketNames' in s) {
@@ -187,6 +191,7 @@ export function upgradeSettings(s, saved = s) {
     s.showFjords = s.showSounds = s.showLakes = s.showCoast = false;
   }
   delete s.includeUnnamed;
+  if (!('showNameEdges' in saved)) s.showTrafficEdges = false;
   return s;
 }
 

@@ -3,6 +3,7 @@
 // colour of its ring, and the full card a tap opens.
 // ---------------------------------------------------------------------------
 
+import { settings } from '../config.js';
 import { haversine } from '../geo.js';
 import { pickPoint } from '../horizon.js';
 import { VirtualOrientation } from '../sensors.js';
@@ -108,8 +109,9 @@ function islandAimed(r) {
 
 /**
  * Each frame: what the crosshair rests on (`app.aimed`). It lights up at
- * once; its peek stands beside the crosshair only once a tap has asked for
- * it (askPeek), and stays while the crosshair stays on it.
+ * once. With the tag switched on (settings.showTag) its peek stands beside
+ * the crosshair at once too, and stays while the crosshair stays on it —
+ * unless a tap put it away. Switched off, no peek: a tap opens the card.
  */
 export function updateAim() {
   if (!app.lastResult || performance.now() < app.cardArmedAt) return;
@@ -122,12 +124,15 @@ export function updateAim() {
     app.aimed = s;
     if (moved) {
       // Something else under the crosshair: it lights up, and the peek of
-      // the last one goes — the next waits for a tap of its own.
+      // the last one goes — the new one's stands there at once, if the tag
+      // is on.
       app.peekAsked = null;
       if (app.peek) { app.peek = null; ui.hidePeek(); }
       select(s);
+      if (settings.showTag) askPeek();
       return;
     }
+    if (!settings.showTag && app.peek) dismissPeek();     // switched off meanwhile
     if (app.peekAsked !== s.key) return;
     if (s.key !== app.peek?.key) {
       app.peek = s;
@@ -337,7 +342,7 @@ export function openDetail(s) {
   clearTimeout(app.peekTimer);
   app.peekTimer = 0;
   app.peek = null;
-  app.peekAsked = null;          // closed again, the card leaves no tag behind until a tap asks
+  app.peekAsked = null;          // closed again, the card leaves no tag behind (with the tag on, the next look brings it)
   app.detail = s;
   app.lastPick = { s, at: Date.now() };
   select(s);
