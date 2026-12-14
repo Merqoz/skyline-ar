@@ -1,8 +1,6 @@
 # Builds the SkylineAR summit and place packs once a month and publishes
-# them with GitHub Pages, for an app hosted somewhere else. See README.md in
-# this repository. (To publish the app and its packs together from one
-# repository, use the workflow at the app's root instead.) The build itself
-# is build.sh, shared by both.
+# them with GitHub Pages. See README.md in this repository. The build itself
+# is build.sh.
 #
 #   peaks/v1/   every named summit, from the OpenStreetMap planet. The file
 #               (about 86 GB) is streamed straight into the builder and never

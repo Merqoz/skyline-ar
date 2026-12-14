@@ -12,16 +12,11 @@ With both packs online, the app does not ask Overpass at all. The one
 exception is unnamed tops, if you switch them on. Static files have no rate
 limits and no busy hours.
 
-**If the app itself is published with GitHub Pages, you don't need this
-folder as a repository of its own.** The workflow at the app's root
-(`.github/workflows/publish.yml`) builds these packs and publishes them
-beside the app, where the app finds them with nothing to set: see *Run it*
-in the app's README.
-
-Use this folder on its own when the app is hosted somewhere else (Netlify,
-your own server). It is then its own GitHub repository: a workflow in it
+This folder is meant to be its own GitHub repository. A workflow in it
 rebuilds both packs once a month and publishes them with GitHub Pages, free.
-Both workflows run the same build, `build.sh`.
+The build itself is `build.sh`. It downloads large files (the whole
+OpenStreetMap planet for the world), so it takes a while, depending on how
+fast the download sites answer.
 
 ## What it costs
 
@@ -55,8 +50,8 @@ deleted.
    month.
 5. **Point the app at it.** In the app's `js/config.js`, set `PEAK_PACK_URL` to
    `https://<your-name>.github.io/<repository>/peaks/v1/` and publish the app.
-   (Without an address, the app looks for packs beside itself, which is right
-   only for the one-repository setup.)
+   (Without an address, the app looks for packs beside itself, under its own
+   address.)
    The app finds the place pack beside it (`places/v1/`) by itself;
    `PLACE_PACK_URL` is only needed if you host it somewhere else. Settings →
    Names in the app then says "via your summit pack" and "from GeoNames".
