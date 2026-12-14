@@ -1,12 +1,13 @@
 // Relay tests: the Cloudflare Worker in relay/worker.js, run under Node with
 // every upstream replaced by a fake. Checks routing, validation, CORS, the
-// aircraft fallback chain, the BarentsWatch sign-in and fleet caching, and
-// that no secret can leak into an answer.
+// aircraft fallback chain, the BarentsWatch sign-in and fleet caching, the
+// tracks of one ship or aircraft, and that no secret can leak into an answer.
 import assert from 'node:assert';
 
 let pass = 0;
 const ok = (c, m) => { assert(c, m); pass++; console.log('  ✓', m); };
 const eq = (a, b, m) => ok(a === b, `${m} (got ${JSON.stringify(a)})`);
+const near = (a, b, tol, m) => ok(Math.abs(a - b) <= tol, `${m} (got ${a})`);
 
 // --- a fake internet -------------------------------------------------------------
 let routes = [];
@@ -171,6 +172,155 @@ console.log('relay — ships (BarentsWatch)');
   b = await r.json();
   ok(r.status === 502 && /refused the client id or secret/.test(b.error), `wrong credentials are explained: “${b.error}”`);
   ok(!JSON.stringify(b).includes('wrong-secret'), 'without repeating the secret');
+}
+
+console.log('relay — where a ship has been (BarentsWatch historic AIS)');
+{
+  reset();
+  const w = await load();
+  const none = await get(w, '/vessels/track?mmsi=259139000');
+  ok(none.status === 501 && (await none.json()).configured === false, 'without credentials a ship’s track answers 501, configured: false');
+  const env = { BW_CLIENT_ID: 'me@example.org:skyline', BW_CLIENT_SECRET: 'p4ss-W0rd' };
+  eq((await get(w, '/vessels/track?mmsi=25913', { env })).status, 400, 'an MMSI that is not nine digits is refused');
+  eq((await get(w, '/vessels/track', { env })).status, 400, 'and so is none at all');
+  ok(calls.length === 0, 'without asking anyone');
+
+  const now = Date.now();
+  const iso = (agoS) => new Date(now - agoS * 1000).toISOString().replace('Z', '+00:00');
+  // Every 2 s for 40 minutes, handed over newest first, with a broken one.
+  const reports = [];
+  for (let s = 0; s <= 40 * 60; s += 2) {
+    reports.push({ mmsi: 259139000, name: 'NORDLYS', latitude: 63.6 + s * 1e-5, longitude: 9.4 + s * 2e-5, courseOverGround: 249.7, speedOverGround: 14.2, msgtime: iso(s) });
+  }
+  reports.splice(100, 0, { mmsi: 259139000, latitude: null, longitude: 9.4, msgtime: iso(200) });
+  let tokens = 0, asked = 0;
+  on(u => u === 'https://id.barentswatch.no/connect/token', () => { tokens++; return jsonRes({ access_token: `tok${tokens}`, expires_in: 3600 }); });
+  on(u => u === 'https://live.ais.barentswatch.no/v1/latest/combined', () => jsonRes([]));
+  on(u => u.startsWith('https://historic.ais.barentswatch.no/v1/historic/tracks/259139000/'), (u, init) => {
+    asked++;
+    return init.headers.Authorization === 'Bearer tok1' ? jsonRes(reports) : new Response('', { status: 401 });
+  });
+  await get(w, '/vessels?lat=63.6&lon=9.4&km=30', { env });
+  let r = await get(w, '/vessels/track?mmsi=259139000', { env });
+  let b = await r.json();
+  eq(r.status, 200, 'with credentials a ship’s track is served');
+  eq(tokens, 1, 'on the same sign-in as the ship list');
+  const ask = calls.find(c => c.url.includes('/historic/tracks/'));
+  const [, from, to] = ask.url.match(/tracks\/259139000\/([^/]+)\/([^/]+)$/) ?? [];
+  ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$/.test(from) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$/.test(to),
+    `asked for a time span in BarentsWatch’s own spelling (${from} → ${to})`);
+  near(Date.parse(to) - Date.parse(from), 35 * 60000, 1000, 'the last 35 minutes of it');
+  ok(Math.abs(Date.parse(to) - now) < 3000, 'up to now');
+  const p = b.points;
+  ok(p.every((q, i) => i === 0 || q[0] > p[i - 1][0]), 'points come oldest first, whatever order they were sent in');
+  ok(p.every((q, i) => i === 0 || q[0] - p[i - 1][0] >= 10000 || i === p.length - 1), 'reports two seconds apart are thinned to one every ten');
+  eq(p.at(-1)[0], Date.parse(iso(0)), 'and the newest report is kept');
+  ok(p[0][0] >= now - 35 * 60000 - 1000, 'nothing older than the span asked for');
+  ok(p.every(q => q.length === 3 && Number.isFinite(q[1]) && Number.isFinite(q[2])), 'each a [time, lat, lon], the broken report left out');
+  ok(p.length > 150 && p.length <= 240, `${p.length} points`);
+  eq(b.mmsi, 259139000, 'the answer says whose track it is');
+  ok(!JSON.stringify(b).includes('p4ss') && !JSON.stringify(b).includes('tok1'), 'no secret or token in it');
+  eq(r.headers.get('Cache-Control'), 'public, max-age=60', 'it may be cached for a minute');
+
+  await get(w, '/vessels/track?mmsi=259139000', { env });
+  eq(asked, 1, 'the same ship asked for again within a minute comes from memory');
+
+  on(u => u.includes('/historic/tracks/258000001/'), () => new Response('', { status: 404 }));
+  r = await get(w, '/vessels/track?mmsi=258000001', { env });
+  b = await r.json();
+  ok(r.status === 200 && Array.isArray(b.points) && b.points.length === 0, 'a ship with no track is an empty one, not an error');
+  on(u => u.includes('/historic/tracks/258000002/'), () => new Response('', { status: 200 }));
+  r = await get(w, '/vessels/track?mmsi=258000002', { env });
+  eq((await r.json()).points?.length, 0, 'and so is an empty answer');
+  on(u => u.includes('/historic/tracks/258000004/'), () => new Response('bad date', { status: 400 }));
+  on(u => u.endsWith('/historic/trackslast24hours/258000004'), () => jsonRes([
+    { mmsi: 258000004, latitude: 63.1, longitude: 9.1, msgtime: iso(3 * 3600) },
+    { mmsi: 258000004, latitude: 63.2, longitude: 9.2, msgtime: iso(600) },
+    { mmsi: 258000004, latitude: 63.3, longitude: 9.3, msgtime: iso(60) },
+  ]));
+  r = await get(w, '/vessels/track?mmsi=258000004', { env });
+  b = await r.json();
+  ok(r.status === 200 && b.points.length === 2 && b.points[0][1] === 63.2, 'a refused time span falls back to the last 24 hours, cut to the last 35 minutes');
+  on(u => u.includes('/historic/tracks/258000003/'), () => new Response('down', { status: 503 }));
+  r = await get(w, '/vessels/track?mmsi=258000003', { env });
+  b = await r.json();
+  ok(r.status === 502 && /HTTP 503/.test(b.error), `a failing BarentsWatch is reported: “${b.error}”`);
+}
+
+console.log('relay — where an aircraft has been (OpenSky Network)');
+{
+  reset();
+  const w = await load();
+  const none = await get(w, '/aircraft/track?hex=4ac9e1');
+  ok(none.status === 501 && (await none.json()).configured === false, 'without an OpenSky client an aircraft’s track answers 501, configured: false');
+  const env = { OPENSKY_CLIENT_ID: 'kari-api-client', OPENSKY_CLIENT_SECRET: 'sky-S3cret' };
+  let r = await get(w, '/', { env });
+  let b = await r.json();
+  ok(b.version >= 2 && b.tracks?.aircraft === true && b.tracks?.vessels === false, 'the root says which tracks it can give');
+  eq((await get(w, '/aircraft/track?hex=~4ac9e', { env })).status, 400, 'a non-ICAO address is refused');
+  eq((await get(w, '/aircraft/track?hex=zzzzzz', { env })).status, 400, 'and so is one that is not hex');
+  ok(calls.length === 0, 'without asking anyone');
+
+  const now = Date.now();
+  const s = (agoMin) => Math.round((now - agoMin * 60000) / 1000);
+  let tokens = 0, asked = 0;
+  on(u => u.startsWith('https://auth.opensky-network.org/'), (u, init) => {
+    tokens++;
+    const f = new URLSearchParams(init.body);
+    const good = f.get('client_id') === env.OPENSKY_CLIENT_ID && f.get('client_secret') === env.OPENSKY_CLIENT_SECRET
+      && f.get('grant_type') === 'client_credentials';
+    return good ? jsonRes({ access_token: `osn${tokens}`, expires_in: 1800 }) : jsonRes({ error: 'invalid_client' }, 401);
+  });
+  on(u => u === 'https://opensky-network.org/api/tracks/all?icao24=4ac9e1&time=0', (u, init) => {
+    asked++;
+    if (init.headers.Authorization !== 'Bearer osn1') return new Response('', { status: 401 });
+    return jsonRes({
+      icao24: '4ac9e1', callsign: 'SAS4YR  ', startTime: s(20), endTime: s(1),
+      path: [
+        [s(20), 60.19, 11.1, null, 190, true],
+        [s(19), 60.15, 11.08, 350.4, 190, false],
+        [s(15), 60.5, 10.2, 6200.6, 300, false],
+        [s(10), 61.0, 9.0, 10668, 305, false],
+        [s(6), 61.4, 8.1, 10668, 310, false],
+        [s(3), 61.7, 7.4, 10972.8, 312, false],
+        [s(1), 61.9, 7.0, 10972.8, 312, false],
+      ],
+    });
+  });
+  r = await get(w, '/aircraft/track?hex=4AC9E1', { env });
+  b = await r.json();
+  eq(r.status, 200, 'with a client an aircraft’s track is served');
+  const signIn = calls.find(c => c.url.startsWith('https://auth.opensky-network.org/'));
+  ok(signIn.init.method === 'POST' && /openid-connect\/token$/.test(signIn.url) && !new URLSearchParams(signIn.init.body).has('scope'),
+    'after an OpenSky sign-in (OAuth client credentials)');
+  eq(b.points.map(p => Math.round((now - p[0]) / 60000)).join(','), '10,6,3,1', 'the last eight minutes, from the waypoint just before them');
+  ok(b.points.every(p => p.length === 5), 'each a [time, lat, lon, height, on the ground]');
+  ok(b.points[0][3] === 10668 && b.points.at(-1)[3] === 10973, 'heights in whole metres');
+  eq(b.hex, '4ac9e1', 'the answer says whose track it is');
+  ok(!JSON.stringify(b).includes('S3cret') && !JSON.stringify(b).includes('osn1'), 'no secret or token in it');
+
+  await get(w, '/aircraft/track?hex=4ac9e1', { env });
+  eq(asked, 1, 'asked for again within a minute it comes from memory');
+
+  on(u => u.includes('icao24=478f21'), () => jsonRes({ icao24: '478f21', path: [[s(30), 60.19, 11.1, null, 0, true], [s(29), 60.19, 11.11, null, 90, true]] }));
+  r = await get(w, '/aircraft/track?hex=478f21', { env });
+  b = await r.json();
+  ok(b.points.length === 1 && b.points[0][3] === null && b.points[0][4] === 1, 'a track that ended long ago leaves just its last waypoint, on the ground');
+  on(u => u.includes('icao24=47a0b1'), () => new Response('', { status: 404 }));
+  r = await get(w, '/aircraft/track?hex=47a0b1', { env });
+  b = await r.json();
+  ok(r.status === 200 && b.points.length === 0, 'no flight under way is an empty track, not an error');
+  on(u => u.includes('icao24=4ca7e1'), () => new Response('', { status: 429, headers: { 'X-Rate-Limit-Retry-After-Seconds': '5400' } }));
+  r = await get(w, '/aircraft/track?hex=4ca7e1', { env });
+  b = await r.json();
+  ok(r.status === 429 && b.retryAfter === 5400, `spent credits say how long to wait (${b.retryAfter} s)`);
+
+  reset();
+  const w2 = await load();
+  on(u => u.startsWith('https://auth.opensky-network.org/'), () => jsonRes({ error: 'invalid_client' }, 401));
+  r = await get(w2, '/aircraft/track?hex=4ac9e1', { env: { OPENSKY_CLIENT_ID: 'x', OPENSKY_CLIENT_SECRET: 'wrong-secret' } });
+  b = await r.json();
+  ok(r.status === 502 && /OpenSky refused/.test(b.error) && !JSON.stringify(b).includes('wrong-secret'), `a wrong OpenSky client is explained: “${b.error}”`);
 }
 
 console.log(`\nRELAY: ${pass} checks passed`);

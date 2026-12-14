@@ -1,5 +1,6 @@
 // Live-traffic tests: reading the two feeds, moving targets between updates,
-// placing them against the terrain, and the polling feed's behaviour.
+// placing them against the terrain, the polling feed's behaviour, and the
+// trails: remembered live, and started from where each one was before.
 import assert from 'node:assert';
 
 globalThis.window = globalThis;
@@ -295,12 +296,12 @@ console.log('traffic.js — trails: remembering where each target has been');
   await runDue();
   eq(feed.trailOf('a:abc123').length, 1, 'the same report heard twice is one point, not two');
 
-  for (let i = 1; i <= 15; i++) { clock += 10000; leg = i; await runDue(); }
+  for (let i = 1; i <= 45; i++) { clock += 10000; leg = i; await runDue(); }
   const tr = feed.trailOf('a:abc123');
-  ok(tr.length >= 12 && tr.length <= 13, `two minutes of reports are kept behind a plane (${tr.length} points)`);
-  ok(tr[0].at >= clock - T.TRAIL.aircraft.keepS * 1000, 'nothing older than that');
+  eq(tr.length, 40, 'forty reports are kept behind a plane, one every ten seconds');
+  ok(tr[0].at >= clock - T.TRAIL.aircraft.keepS * 1000 && clock - tr[0].at >= 380000, `nothing older than about seven minutes (${(clock - tr[0].at) / 1000} s)`);
   ok(tr.every((p, i) => i === 0 || p.at > tr[i - 1].at), 'oldest first');
-  near(geo.haversine(tr.at(-1).lat, tr.at(-1).lon, ...Object.values(geo.destPoint(63, 10, 30000, 90))), 0, 1, 'the newest point is the latest report');
+  near(geo.haversine(tr.at(-1).lat, tr.at(-1).lon, ...Object.values(geo.destPoint(63, 10, 90000, 90))), 0, 1, 'the newest point is the latest report');
   near(tr.at(-1).alt - tr.at(-2).alt, 300 * 0.3048, 0.01, 'each point keeps the height it was reported at');
   const ship = feed.trailOf('v:257000001');
   eq(ship.length, 1, 'a ship at anchor stays one point instead of piling up');
@@ -360,6 +361,209 @@ console.log('traffic.js — trails: placed in the view like their targets');
   T.placeTraffic([now], moved, 0, () => 0, () => behind);
   ok(behind[0].view !== cached, 'from a new viewpoint it is');
   eq(T.placeTraffic([now], h, 0, () => 0)[0].trail, null, 'with trails switched off a target carries none');
+}
+
+console.log('traffic.js — trails: read off a track from before the view opened');
+{
+  const now = 1_800_000_000_000;
+  const V = T.TRAIL.vessels, A = T.TRAIL.aircraft;
+  // A ferry steaming east at 6 m/s, reported every 5 s for the last 40 minutes.
+  const at = (s) => ({ ...geo.destPoint(63, 10, 6 * s, 90), alt: null, at: now - 2400000 + s * 1000 });
+  const ferry = Array.from({ length: 481 }, (_, i) => at(i * 5));
+  const join = { ...at(2400), alt: 0 };                 // the first position heard live, now
+  const back = T.trailBefore(ferry.slice(0, -1), join, { ...V, room: V.max - 1 }, now);
+  eq(back.length, V.max - 1, 'a ship’s trail fills up to sixty points with the live one');
+  ok(back.every((p, i) => i === 0 || p.at - back[i - 1].at === 30000) && join.at - back.at(-1).at === 30000,
+    'one every thirty seconds, the pace of the live reports, right up to the first of them');
+  ok(back.every(p => p.past === true), 'each marked as from before');
+  near(geo.haversine(back[0].lat, back[0].lon, ...Object.values(geo.destPoint(63, 10, 6 * (2400 - 59 * 30), 90))), 0, 1,
+    'each where the ship was at that moment');
+  ok(now - back[0].at <= V.keepS * 1000, 'reaching back no further than half an hour');
+
+  const anchored = ferry.map(p => ({ ...p, lat: 63, lon: 10 }));
+  eq(T.trailBefore(anchored, { ...join, lat: 63, lon: 10 }, { ...V, room: 59 }, now).length, 0, 'a ship at anchor all along stays one point');
+
+  // At the quay until ten minutes ago, then out along the fjord.
+  const leaving = ferry.map(p => (p.at < now - 600000 ? { ...p, ...geo.destPoint(63, 10, 6 * 1800, 90) } : p));
+  const left = T.trailBefore(leaving, join, { ...V, room: 59 }, now);
+  eq(left.length, 20, 'ten minutes under way give twenty points, and the time at the quay none more');
+  near(geo.haversine(left[0].lat, left[0].lon, ...Object.values(geo.destPoint(63, 10, 6 * 1800, 90))), 0, 1, 'the oldest at the quay');
+
+  // An aircraft's waypoints (OpenSky): sparse where it flew straight and level.
+  const wp = (agoS, km, alt, ground = false) => ({ ...geo.destPoint(63, 10, km * 1000, 45), alt, at: now - agoS * 1000, ground });
+  const way = [wp(600, 0, 10668), wp(360, 50, 10668), wp(180, 90, 10973), wp(60, 120, 10973)];
+  const head = { ...wp(0, 135, 11000), ground: undefined };
+  const sky = T.trailBefore(way, head, { ...A, room: A.max - 1 }, now);
+  eq(sky.length, A.max - 1, 'an aircraft’s trail fills up to forty points');
+  ok(sky.every((p, i) => i === 0 || p.at - sky[i - 1].at === 10000), 'one every ten seconds, as live');
+  const at360 = sky.find(p => p.at === now - 360000);
+  near(geo.haversine(at360.lat, at360.lon, way[1].lat, way[1].lon), 0, 1, 'through each waypoint');
+  near(sky.find(p => p.at === now - 270000).alt, (10668 + 10973) / 2, 0.01, 'climbing between them as it climbed');
+  ok(now - sky[0].at === 390000, 'seven minutes back');
+
+  const solo = T.trailBefore(way, null, { ...A, room: 5 }, now);
+  ok(solo.length === 5 && solo.at(-1).at === way.at(-1).at, 'without a live point it starts from the track’s own last report');
+  eq(T.trailBefore(way, head, { ...A, room: 0 }, now).length, 0, 'a full trail takes nothing');
+  eq(T.trailBefore(way, { ...head, at: now - 900000 }, { ...A, room: 39 }, now).length, 0, 'nor anything newer than the live trail');
+  eq(T.trailBefore([], head, { ...A, room: 39 }, now).length, 0, 'an empty track adds nothing');
+
+  const read = T.readTrack({ served: now - 60000, points: [[now - 120000, 63, 10, 10668, 0], [now - 180000, 63.1, 10.1, null, 1], ['x', 1, 2], [now, 95, 10]] }, now);
+  ok(read.length === 2 && read[0].at < read[1].at, 'a track from the relay is read oldest first, broken points left out');
+  ok(read[0].ground && read[0].alt === null && !read[1].ground && read[1].alt === 10668, 'with its heights and whether it was on the ground');
+  eq(read[1].at, now - 60000, 'on this phone’s clock when the relay’s is a minute behind');
+}
+
+console.log('traffic.js — trails: the feed asks the relay where each one was');
+{
+  let clock = 1_800_000_000_000;
+  const timers = new Map(); let nextId = 1;
+  const fakeTimers = {
+    set: (f, ms) => { const id = nextId++; timers.set(id, { f, due: clock + ms }); return id; },
+    clear: (id) => timers.delete(id),
+  };
+  const runDue = async () => {
+    for (const [id, t] of [...timers]) if (t.due <= clock) { timers.delete(id); await t.f(); }
+  };
+  const settle = () => new Promise(r => setTimeout(r, 0));
+  // Two ships, the near one ten kilometres out; a plane overhead at 9 000 m.
+  const ships = [
+    { mmsi: 257000002, name: 'FAR', lat: 63.3, lon: 10, sog: 10, cog: 90, msgtime: '' },
+    { mmsi: 257000001, name: 'NEAR', lat: 63.09, lon: 10, sog: 10, cog: 90, msgtime: '' },
+    { mmsi: 25, name: 'NO MMSI', lat: 63.05, lon: 10, sog: 0, cog: 0, msgtime: '' },
+  ];
+  const asked = [];
+  let inFlight = 0, most = 0, trackReply = null, hold = null;
+  const shipTrack = (lat) => ({
+    source: 'BarentsWatch', served: clock,
+    points: Array.from({ length: 200 }, (_, i) => [clock - (200 - i) * 10000, lat, 9.9 + i * 0.0005]),
+  });
+  const fetchImpl = async (url) => {
+    asked.push(url);
+    const u = new URL(url);
+    const reply = (status, body, headers = {}) => ({ ok: status < 300, status, json: async () => body, headers });
+    if (u.pathname.endsWith('/track')) {
+      inFlight++; most = Math.max(most, inFlight);
+      await settle();
+      if (hold) await hold;
+      inFlight--;
+      if (trackReply) return trackReply(u);
+      if (u.pathname.startsWith('/vessels')) return reply(200, shipTrack(Number(ships.find(v => `${v.mmsi}` === u.searchParams.get('mmsi')).lat)));
+      return reply(200, { source: 'OpenSky Network', served: clock, points: [[clock - 300000, 62.8, 10, 9000, 0], [clock - 60000, 62.95, 10, 9100, 0]] });
+    }
+    if (u.pathname.endsWith('/aircraft')) {
+      return reply(200, { source: 'test', now: clock, served: clock, ac: [
+        { hex: 'abc123', flight: 'TST1', lat: 63, lon: 10, alt_geom: 30000, alt_baro: 29500, gs: 400, track: 0, seen_pos: 0 },
+      ] });
+    }
+    return reply(200, { source: 'BarentsWatch', served: clock, vessels: ships.map(v => ({ ...v, msgtime: new Date(clock).toISOString() })) });
+  };
+  const feed = new T.TrafficFeed({ fetchImpl, now: () => clock, timers: fakeTimers });
+  let changes = 0;
+  feed.onChange = () => changes++;
+  feed.configure({ relay: 'https://relay.test', aircraft: true, vessels: true, trails: true });
+  feed.setArea(63, 10, 50);
+  feed.start();
+  await runDue();
+  for (let i = 0; i < 20; i++) await settle();
+  const tracks = asked.filter(u => u.includes('/track'));
+  eq(tracks.length, 3, 'once both lists are in, each target with an id the relay can look up is asked about once');
+  ok(tracks[0] === 'https://relay.test/aircraft/track?hex=abc123' || tracks[0].endsWith('mmsi=257000001'), `nearest first (${tracks[0].split('/').pop()})`);
+  ok(tracks.indexOf('https://relay.test/vessels/track?mmsi=257000001') < tracks.indexOf('https://relay.test/vessels/track?mmsi=257000002'), 'the near ship before the far one');
+  ok(!tracks.some(u => u.endsWith('mmsi=25')), 'a ship without a proper MMSI is not asked about');
+  eq(most, 2, 'never more than two at a time');
+  const near1 = feed.trailOf('v:257000001');
+  eq(near1.length, T.TRAIL.vessels.max, 'a ship’s trail is full at once: sixty points');
+  ok(near1.slice(0, -1).every(p => p.past) && !near1.at(-1).past, 'the live point last, where it was before ahead of it');
+  eq(near1.from, 'BarentsWatch', 'the trail knows who told where it was before');
+  const plane = feed.trailOf('a:abc123');
+  ok(plane.length > 20 && plane[0].past, `an aircraft’s too (${plane.length} points)`);
+  const ft = 0.3048;
+  const p0 = plane.find(p => p.at === clock - 300000);
+  near(p0.alt, 9000 + (30000 - 29500) * ft, 0.01, 'its barometric heights brought to the GPS height it flies at now');
+  ok(changes > 0, 'and the view is told to draw them');
+
+  asked.length = 0;
+  clock += 30000; await runDue();
+  for (let i = 0; i < 20; i++) await settle();
+  ok(!asked.some(u => u.includes('/track')), 'the next reports ask about no one again');
+
+  // A relay from before tracks: asked once, then never again for that kind.
+  feed.stop();
+  trackReply = (u) => (u.pathname.startsWith('/vessels')
+    ? { ok: false, status: 404, json: async () => ({ error: 'Not found. Try /aircraft or /vessels.' }) }
+    : { ok: false, status: 501, json: async () => ({ error: 'Aircraft tracks need an OpenSky API client on the relay.', configured: false }) });
+  asked.length = 0;
+  feed.start();
+  await runDue();
+  for (let i = 0; i < 20; i++) await settle();
+  const again = asked.filter(u => u.includes('/track'));
+  eq(again.length, 2, 'an old relay, or one without a client, is asked once for each kind');
+  eq(feed.historyOff.vessels, 'old relay', 'ships: the relay is too old');
+  eq(feed.historyOff.aircraft, 'no client', 'aircraft: no OpenSky client');
+  eq(feed.trailOf('v:257000001').length, 1, 'and the trails start when the view opens, as they always did');
+  eq(feed.state.vessels.status, 'ok', 'without troubling the traffic itself');
+  feed.retry();
+  for (let i = 0; i < 20; i++) await settle();
+  ok(asked.filter(u => u.includes('/track')).length > 2, 'Test (a retry) asks again: the relay may have been updated');
+
+  // Credits spent: hold off as long as asked.
+  feed.stop();
+  trackReply = () => ({ ok: false, status: 429, json: async () => ({ error: 'OpenSky has no credits left for now.', retryAfter: 1200 }) });
+  feed.configure({ relay: 'https://relay.test', aircraft: true, vessels: false });
+  asked.length = 0;
+  feed.start();
+  await runDue();
+  for (let i = 0; i < 20; i++) await settle();
+  eq(asked.filter(u => u.includes('/track')).length, 1, 'spent credits: asked once');
+  clock += 600000; await runDue();
+  for (let i = 0; i < 20; i++) await settle();
+  eq(asked.filter(u => u.includes('/track')).length, 1, 'then not again for the twenty minutes it said');
+  trackReply = null;
+  clock += 620000; await runDue();
+  for (let i = 0; i < 20; i++) await settle();
+  eq(asked.filter(u => u.includes('/track')).length, 2, 'and once they are up, again');
+
+  // Trails switched off: no one is asked about.
+  feed.stop();
+  feed.configure({ relay: 'https://relay.test', aircraft: true, vessels: true, trails: false });
+  asked.length = 0;
+  feed.start();
+  await runDue();
+  for (let i = 0; i < 20; i++) await settle();
+  ok(!asked.some(u => u.includes('/track')), 'with trails switched off no past is asked for');
+  feed.configure({ relay: 'https://relay.test', aircraft: true, vessels: true, trails: true });
+  for (let i = 0; i < 20; i++) await settle();
+  ok(asked.some(u => u.includes('/track')), 'switched on, it is');
+
+  // An answer that arrives after the view was closed is dropped.
+  feed.stop();
+  let release;
+  hold = new Promise(r => { release = r; });
+  feed.configure({ relay: 'https://relay.test', aircraft: false, vessels: true, trails: true });
+  feed.start();
+  await runDue();
+  for (let i = 0; i < 5; i++) await settle();
+  feed.stop();
+  release(); hold = null;
+  for (let i = 0; i < 20; i++) await settle();
+  eq(feed.trails.size, 0, 'an answer for a closed view is not put anywhere');
+  eq(feed.historyBusy, 0, 'and nothing is left counted as asking');
+}
+
+console.log('traffic.js — trails: from the runway');
+{
+  const OBS = { lat: 63.0, lon: 10.0 };
+  const store = { trySample: () => 0, ensure: async () => {} };
+  const h = await computeHorizon(store, OBS.lat, OBS.lon, 40000, { fast: true });
+  const runway = { ...geo.destPoint(OBS.lat, OBS.lon, 8000, 90), alt: null, at: 0, ground: true };
+  const climb = { ...geo.destPoint(OBS.lat, OBS.lon, 10000, 90), alt: 500, at: 1 };
+  const plane = { kind: 'aircraft', id: 'a:up', ...geo.destPoint(OBS.lat, OBS.lon, 14000, 90), alt: 1500, speed: 0, track: 90, at: 0 };
+  const trail = [runway, climb];
+  trail.from = 'OpenSky Network';
+  const [p] = T.placeTraffic([plane], h, 0, () => 120, () => trail);
+  near(p.trail[0].angle, apparentAngle(123, h.obsElev, p.trail[0].dist), 1e-9, 'a point on the ground lies on the terrain, not up at the plane’s height');
+  near(p.trail[1].angle, apparentAngle(500, h.obsElev, p.trail[1].dist), 1e-9, 'one in the air keeps its height');
+  eq(p.trailFrom, 'OpenSky Network', 'the placed target says who gave the start of its trail');
 }
 
 console.log(`\nTRAFFIC: ${pass} checks passed`);

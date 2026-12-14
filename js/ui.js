@@ -860,6 +860,7 @@ export class UI {
     $('chkTrails').onchange = () => {
       settings.showTrails = $('chkTrails').checked;
       saveSettings();
+      this.onTrafficSettings?.();
       this.onSettingsChanged?.();
     };
     $('chkTrafficEdges').onchange = () => {

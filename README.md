@@ -118,10 +118,10 @@ skyline-ar/
     ├── placepack.test.mjs    the place pack: two layers, each kind's reach, GeoNames credit on cards, packs beside the app, 53 checks
     ├── placenames.test.mjs   towns, islands, fjords and lakes: the answer, a boat in a fjord, a lake at its own height, a switch per kind, 40 checks
     ├── photoview.test.mjs    the photo-like view without a GPU: snow line, ray schedule, the per-pixel lookup, 23 checks
-    ├── cards.test.mjs        every word and figure on the cards and the tag beside the crosshair, 174 checks
-    ├── status.test.mjs       the Settings status lines for names, trails and roads, and live traffic, word for word, 53 checks
-    ├── traffic.test.mjs      traffic feed, trails, motion and visibility, 107 checks
-    ├── relay.test.mjs        the relay against fake upstreams, 45 checks
+    ├── cards.test.mjs        every word and figure on the cards and the tag beside the crosshair, 177 checks
+    ├── status.test.mjs       the Settings status lines for names, trails and roads, and live traffic, and what Test found, word for word, 62 checks
+    ├── traffic.test.mjs      traffic feed, trails and where each one was before the view opened, motion and visibility, 155 checks
+    ├── relay.test.mjs        the relay against fake upstreams, ship and aircraft tracks too, 85 checks
     ├── render.test.mjs       headless draw test, side notes, trails and roads too, 57 scenarios
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, 162 checks
@@ -132,7 +132,8 @@ skyline-ar/
                               starting, names, the crosshair tag (only after a tap) and cards, the sun, your points,
                               Settings, the big map, keys, leaving and starting again, Kartverket's
                               names first, and standing in when the name servers are busy, trails
-                              and roads, the map opening on what you looked at, the name switches
+                              and roads, the map opening on what you looked at, the name switches,
+                              a ship through a relay: its trail from before the view opened, its own page
                               (npm run test:browser)
 ```
 
@@ -649,8 +650,9 @@ Aim at one, or tap it, for its card: what it is ("Airbus Helicopters H135"),
 where it is in words ("In the air 26.4 km to the north-east, heading
 south-west"), height, speed and climb, or for a ship its speed, course,
 status and destination. **Show on map** opens the big map on it (see
-above); **Live tracker** (or **MarineTraffic** for a ship) follows it on the
-feed's own website. The card keeps itself up to date while it is open, and
+above); **Live tracker** follows an aircraft on the feed's own website, and
+**MyShipTracking** opens a ship's own page there, found by its MMSI. The
+card keeps itself up to date while it is open, and
 while it is open the compass map rings it in rose — or, if it is further
 out than the compass map reaches, puts a rose pip on the rim in its
 direction. Between updates — every 10 s for
@@ -669,12 +671,17 @@ labels with arrows; it appears while live traffic is on) turns them off
 and on in one tap, and **Side notes for those out of view** in the same
 settings does the same.
 
-Behind each one runs a thin **trail**: where it has been since you opened
-the view, fading towards its tail — about two minutes behind an aircraft, a
-quarter of an hour behind a ship — on the map as well as in the view. The
-feeds carry no history, so a trail starts short and grows. Where a trail
-passes behind a mountain it is dashed, like a hidden icon. **Trails behind
-them** in the same settings turns them off.
+Behind each one runs a thin **trail**, fading towards its tail: forty
+points behind an aircraft, one every ten seconds (about seven minutes, some
+90 km behind an airliner), and sixty behind a ship, one every thirty seconds
+(half an hour) — on the map as well as in the view. It starts where each
+one was **before you opened the view**, whenever the relay can find out:
+a ship's track comes from BarentsWatch on the same AIS client, an
+aircraft's from the OpenSky Network once the relay has an OpenSky client
+(steps 10–11 below). Without them a trail starts short and grows. Where a
+trail passes behind a mountain it is dashed, like a hidden icon. **Trails
+behind them** in the same settings turns them off, and then nothing is
+asked about where they were.
 
 ### Why it needs a relay
 
@@ -688,8 +695,10 @@ The data is free, but a web page is not allowed to read it directly:
 
 So the app asks through a relay: [`relay/worker.js`](relay/worker.js), one
 small Cloudflare Worker you deploy once on the free plan. It asks only for
-the area around you, keeps only the fields the app draws, adds the CORS
-header, and holds your BarentsWatch secret where no page can see it. It has
+the area around you (and, for the trails, one ship's or aircraft's track
+at a time, by its MMSI or ICAO address), keeps only the fields the app
+draws, adds the CORS header, and holds your BarentsWatch and OpenSky
+secrets where no page can see them. It has
 no database and keeps no logs of its own. The feeds see the relay, not your
 phone, and the relay rounds your position to about 100 m before asking for
 aircraft (the ship list is fetched whole, so your position is not sent at all).
@@ -723,7 +732,25 @@ aircraft (the ship list is fetched whole, so your position is not sent at all).
    **Add**. Type **Secret**, name `BW_CLIENT_ID`, value the client ID. Add a
    second secret, `BW_CLIENT_SECRET`, with the password. **Deploy**.
 9. Back in the app, tap **Test** again: "The relay works: aircraft and ships
-   are ready."
+   are ready." Ships' trails now start where each ship was before you opened
+   the view.
+
+**Aircraft trails from before you opened the view** (optional) need a free
+OpenSky Network API client:
+
+10. Make an account at [opensky-network.org](https://opensky-network.org),
+    open your **Account** page and create an **API client**. Keep its client
+    ID and client secret.
+11. In Cloudflare add two more secrets the same way, `OPENSKY_CLIENT_ID` and
+    `OPENSKY_CLIENT_SECRET`, and **Deploy**. **Test** in the app then says
+    "Trails start where each one was before you opened the view."
+
+**Updating the relay.** When the app needs more of the relay than the copy
+you deployed (version 2 adds the tracks behind the trails), open the
+Worker → **Edit code**, replace everything with the new
+[`relay/worker.js`](relay/worker.js) and **Deploy**. Your secrets stay where
+they are. Until then everything works as before, trails start when the view
+opens, and **Test** says the relay's code is out of date.
 
 **Optional: keep the relay to yourself.** Anyone who learns its address can
 use it. The data is public anyway, but they would be spending your free
@@ -739,6 +766,8 @@ From a terminal instead of the dashboard:
 npx wrangler deploy relay/worker.js --name skyline-traffic --compatibility-date 2026-12-01
 npx wrangler secret put BW_CLIENT_ID --name skyline-traffic       # ships only
 npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
+npx wrangler secret put OPENSKY_CLIENT_ID --name skyline-traffic       # aircraft tracks only
+npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraft tracks only
 ```
 
 ### What to expect
@@ -761,9 +790,22 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
   one forward along its course for a while (aircraft up to 45 s, ships up to
   5 min) and stops drawing anything it has not heard from in a minute
   (aircraft) or half an hour (ships).
+- **Where each one was before.** For a ship the relay asks BarentsWatch's
+  historic AIS for the last 35 minutes of its track. For an aircraft it asks
+  the OpenSky Network for the flight's track: a waypoint wherever it turned
+  or changed height, and at least one every 15 minutes in straight and level
+  flight, so the trail runs straight between them. OpenSky's heights are
+  barometric; the app shifts them by the difference between the GPS and
+  pressure heights the aircraft reports now. Each target is asked about
+  once, nearest first, two at a time. A free OpenSky account has 4,000
+  credits a day and a track costs 4 — about a thousand aircraft a day; when
+  they run out, aircraft trails start when the view opens until OpenSky says
+  they are back. OpenSky's data is for research and non-commercial use, and
+  the card names it as the source of the trail.
 - **Free-plan limits.** Cloudflare's free plan allows 100,000 requests a day
   and 10 ms of CPU time per request. One phone with both kinds switched on
-  makes about 480 requests an hour, so even a full day stays far inside it.
+  makes about 480 requests an hour, plus one for each ship or aircraft that
+  comes into range, for its track — so even a full day stays far inside it.
   The heaviest job is reading the ship list: BarentsWatch's latest-position
   list is the whole fleet at once, a few thousand vessels, which took 3–6 ms
   in a test with synthetic data.
@@ -919,9 +961,14 @@ npx wrangler secret put BW_CLIENT_SECRET --name skyline-traffic   # ships only
    direction *and* the ray-march's visible ground along that line ends
    nearer than the target. Ships are judged from 6 m above the water, so a
    hull on the sea horizon behaves like one. **Trails** are the reported
-   positions kept per target (deduplicated, aged out, capped at 40–60
-   points); each point is placed by the same rule as its target, once per
-   viewpoint, and drawn as gradient-faded runs.
+   positions kept per target (deduplicated, aged out, capped at 40 points
+   for an aircraft and 60 for a ship, one per report). In front of them goes
+   the stretch from before the view opened: the relay's track for that
+   target (BarentsWatch's historic AIS, OpenSky's live track) read off at
+   the same spacing, interpolated between its reports, so the trail looks
+   as if the view had been open all along. Each point is placed by the same
+   rule as its target, once per viewpoint — a point on the runway on the
+   terrain — and drawn as gradient-faded runs.
 13. **The big map** — Web Mercator over the same Terrarium tiles, fetched
    at the whole zoom nearest the view and scaled for the fraction, with
    coarser tiles stretched in while finer ones load. Each tile is decoded
@@ -1134,7 +1181,7 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1470 checks: maths, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~1540 checks: maths, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
 npm run test:browser   # the app itself in a headless browser, 68 checks (once: npm install, then npx playwright install chromium)
 ```
@@ -1188,6 +1235,9 @@ npm run test:browser   # the app itself in a headless browser, 68 checks (once: 
 | Live traffic: "Ships need a BarentsWatch client on your relay" | Add `BW_CLIENT_ID` and `BW_CLIENT_SECRET` to the Worker and deploy — see [Live aircraft and ships](#live-aircraft-and-ships). |
 | Live traffic: "BarentsWatch refused the client id or secret" | The client must be an **AIS** client, not an API client, and the id is the whole `email:name` string. |
 | "Ships: the relay works for aircraft but failed on the ship list" | It most likely ran out of CPU time reading the ship list — see "Free-plan limits" under [Live aircraft and ships](#live-aircraft-and-ships). If so, the Worker's logs in the Cloudflare dashboard show requests ending in a CPU-limit error. |
+| Live traffic: "Paste the new relay code into it for trails that start where each one was before you opened the view" | The Worker runs an older `relay/worker.js`. Open it → **Edit code**, paste in the new file, **Deploy**, then tap **Test**. Everything else works meanwhile. |
+| Aircraft trails start when the view opens, ships' don't | Aircraft tracks need an OpenSky client on the relay (`OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET`); without one, **Test** says so. With one, OpenSky may have no track for a low flyer, or the day's credits may be spent. |
+| The ship button opened a map, not the ship | Builds before 1.27 linked ships to MarineTraffic, which no longer opens a ship from its MMSI. Update the app: **MyShipTracking** opens the ship's own page. |
 | An aircraft I can hear isn't drawn | No receiver hears it, or it doesn't broadcast ADS-B; it won't be on globe.airplanes.live either. Low flyers in valleys are often missed. |
 | The big map shows terrain only, and says so | It could not fetch the map style: no connection, or OpenFreeMap is down. The shading still works from cached elevation tiles. |
 | "Kartverket's topo map would not load here" | Kartverket's tiles did not reach this browser (offline, or their server refused this site). The open map is back; try topo again later. |

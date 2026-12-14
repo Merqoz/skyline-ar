@@ -19,7 +19,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v22';  // bumped for the tag a tap asks for (1.26)
+const SHELL_CACHE = 'skylinear-shell-v23';  // bumped for trails that start before the view opened (1.27)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 

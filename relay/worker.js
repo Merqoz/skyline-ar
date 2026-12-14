@@ -11,12 +11,22 @@
 //   GET /                                    what this relay can serve
 //   GET /aircraft?lat=62.566&lon=7.95&km=50  aircraft within km of a point
 //   GET /vessels?lat=62.566&lon=7.95&km=50   ships within km of a point
+//   GET /vessels/track?mmsi=259139000        where one ship has been, the
+//                                            last half hour (BarentsWatch)
+//   GET /aircraft/track?hex=4ac9e1           where one aircraft has been,
+//                                            the last minutes (OpenSky)
 //
 // Settings → Variables and Secrets (all optional):
 //   BW_CLIENT_ID, BW_CLIENT_SECRET   a BarentsWatch *AIS* client, for ships
-//                                    (free: barentswatch.no/minside → API
-//                                    access → New client → AIS client; the
-//                                    id looks like you@example.com:name)
+//                                    and their tracks (free: barentswatch.no/
+//                                    minside → API access → New client → AIS
+//                                    client; the id looks like
+//                                    you@example.com:name)
+//   OPENSKY_CLIENT_ID,               an OpenSky Network API client, for the
+//   OPENSKY_CLIENT_SECRET            tracks of aircraft (free account at
+//                                    opensky-network.org → Account → API
+//                                    client). Without it, aircraft trails
+//                                    start when the view opens.
 //   ALLOW_ORIGIN                     e.g. https://you.github.io — when set,
 //                                    only pages from these origins (comma-
 //                                    separated) may use the relay
@@ -26,7 +36,7 @@
 // and Deploy again. Step by step: "Live aircraft and ships" in the README.
 // ---------------------------------------------------------------------------
 
-const VERSION = 1;
+const VERSION = 2;
 
 // Tried in order; the first that answers wins. All three speak the same
 // "ADSBExchange v2" dialect, and all are free for non-commercial use.
@@ -54,10 +64,19 @@ const AIRCRAFT_FIELDS = [
 
 const BW_TOKEN_URL = 'https://id.barentswatch.no/connect/token';
 const BW_LATEST_URL = 'https://live.ais.barentswatch.no/v1/latest/combined';
+const BW_TRACKS_URL = 'https://historic.ais.barentswatch.no/v1/historic/tracks';
+const BW_TRACKS_24H_URL = 'https://historic.ais.barentswatch.no/v1/historic/trackslast24hours';
+const OSN_TOKEN_URL = 'https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token';
+const OSN_TRACKS_URL = 'https://opensky-network.org/api/tracks/all';
 
 const AIRCRAFT_TTL_S = 5;        // an answer is reused for this long
 const FLEET_TTL_S = 20;          // the whole Norwegian fleet is fetched at most this often
 const VESSEL_MAX_AGE_MIN = 30;   // older positions are not "where it is" any more
+const TRACK_TTL_S = 60;          // one target's track is reused for this long
+const SHIP_TRACK_MIN = 35;       // minutes of a ship's track asked for
+const AIR_TRACK_MIN = 8;         // minutes of an aircraft's track passed on
+const TRACK_STEP_S = 10;         // reports closer together than this are thinned out
+const TRACK_MAX = 240;           // points in one answer, at most
 const UPSTREAM_TIMEOUT_MS = 7000;
 const MAX_KM = 150;
 const MAX_ITEMS = 400;
@@ -82,12 +101,24 @@ export default {
         return json({
           ok: true, relay: 'skylinear-traffic', version: VERSION,
           aircraft: true, vessels: hasBarentsWatch(env),
+          // Where each kind's trail can start from before the view opened.
+          tracks: { aircraft: hasOpenSky(env), vessels: hasBarentsWatch(env) },
         }, 200, allow, 60);
       }
       if (route === '/aircraft' || route === '/vessels') {
         const q = readArea(url);
         if (!q) return json({ error: `Give lat, lon and km (1–${MAX_KM}).` }, 400, allow);
         return route === '/aircraft' ? await aircraft(q, allow) : await vessels(q, env, allow);
+      }
+      if (route === '/aircraft/track') {
+        const hex = (url.searchParams.get('hex') ?? '').trim().toLowerCase();
+        if (!/^[0-9a-f]{6}$/.test(hex)) return json({ error: 'Give hex: the aircraft’s six-character ICAO address.' }, 400, allow);
+        return await aircraftTrack(hex, env, allow);
+      }
+      if (route === '/vessels/track') {
+        const mmsi = (url.searchParams.get('mmsi') ?? '').trim();
+        if (!/^\d{9}$/.test(mmsi)) return json({ error: 'Give mmsi: the ship’s nine-digit MMSI.' }, 400, allow);
+        return await shipTrack(mmsi, env, allow);
       }
       return json({ error: 'Not found. Try /aircraft or /vessels.' }, 404, allow);
     } catch (e) {
@@ -149,43 +180,67 @@ function toMs(t) {
   return n < 1e12 ? Math.round(n * 1000) : Math.round(n);
 }
 
-// ---- ships (BarentsWatch open AIS) ------------------------------------------
-
-let token = null, tokenUntil = 0, tokenJob = null;
-let fleet = null, fleetAt = 0, fleetJob = null;
+// ---- signing in (OAuth client credentials) ------------------------------------
 
 const hasBarentsWatch = (env) => !!(env.BW_CLIENT_ID && env.BW_CLIENT_SECRET);
+const hasOpenSky = (env) => !!(env.OPENSKY_CLIENT_ID && env.OPENSKY_CLIENT_SECRET);
 
-async function bwToken(env, renew = false) {
-  if (!renew && token && Date.now() < tokenUntil) return token;
-  if (!tokenJob) {
-    tokenJob = (async () => {
+// Both services hand out a token for a client id and secret; it is kept
+// until shortly before it expires, and one sign-in is shared by every
+// request that needs it meanwhile.
+const SIGN_IN = {
+  bw: {
+    name: 'BarentsWatch', url: BW_TOKEN_URL,
+    form: (env) => ({ client_id: env.BW_CLIENT_ID, client_secret: env.BW_CLIENT_SECRET, scope: 'ais', grant_type: 'client_credentials' }),
+    refused: 'BarentsWatch refused the client id or secret — check that it is an AIS client.',
+  },
+  osn: {
+    name: 'OpenSky', url: OSN_TOKEN_URL,
+    form: (env) => ({ client_id: env.OPENSKY_CLIENT_ID, client_secret: env.OPENSKY_CLIENT_SECRET, grant_type: 'client_credentials' }),
+    refused: 'OpenSky refused the client id or secret — check the API client on your OpenSky account page.',
+  },
+};
+const tokens = {};
+
+async function signIn(which, env, renew = false) {
+  const s = (tokens[which] ??= { token: null, until: 0, job: null });
+  if (!renew && s.token && Date.now() < s.until) return s.token;
+  if (!s.job) {
+    const how = SIGN_IN[which];
+    s.job = (async () => {
       try {
-        const res = await upstream(BW_TOKEN_URL, {
+        const res = await upstream(how.url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({
-            client_id: env.BW_CLIENT_ID, client_secret: env.BW_CLIENT_SECRET,
-            scope: 'ais', grant_type: 'client_credentials',
-          }).toString(),
+          body: new URLSearchParams(how.form(env)).toString(),
         });
         if (!res.ok) {
           throw new RelayError(res.status === 400 || res.status === 401
-            ? 'BarentsWatch refused the client id or secret — check that it is an AIS client.'
-            : `BarentsWatch sign-in failed (HTTP ${res.status}).`);
+            ? how.refused : `${how.name} sign-in failed (HTTP ${res.status}).`);
         }
         const t = await res.json();
-        if (!t?.access_token) throw new RelayError('BarentsWatch sign-in gave no token.');
-        token = t.access_token;
-        tokenUntil = Date.now() + Math.max(60, (Number(t.expires_in) || 3600) - 60) * 1000;
-        return token;
+        if (!t?.access_token) throw new RelayError(`${how.name} sign-in gave no token.`);
+        s.token = t.access_token;
+        s.until = Date.now() + Math.max(60, (Number(t.expires_in) || 1800) - 60) * 1000;
+        return s.token;
       } finally {
-        tokenJob = null;
+        s.job = null;
       }
     })();
   }
-  return tokenJob;
+  return s.job;
 }
+
+/** A GET with the service's token; a token revoked early is renewed once. */
+async function signedGet(which, env, url) {
+  const get = async (renew) => upstream(url, { headers: { Authorization: `Bearer ${await signIn(which, env, renew)}` } });
+  const res = await get(false);
+  return res.status === 401 ? get(true) : res;
+}
+
+// ---- ships (BarentsWatch open AIS) ------------------------------------------
+
+let fleet = null, fleetAt = 0, fleetJob = null;
 
 /**
  * The latest position of every vessel in the open Norwegian AIS data. The
@@ -197,11 +252,7 @@ async function bwFleet(env) {
   if (!fleetJob) {
     fleetJob = (async () => {
       try {
-        const get = async (renew) => upstream(BW_LATEST_URL, {
-          headers: { Authorization: `Bearer ${await bwToken(env, renew)}` },
-        });
-        let res = await get(false);
-        if (res.status === 401) res = await get(true);     // token revoked early
+        const res = await signedGet('bw', env, BW_LATEST_URL);
         if (!res.ok) throw new RelayError(`BarentsWatch answered HTTP ${res.status}.`);
         const all = await res.json();
         const cutoff = Date.now() - VESSEL_MAX_AGE_MIN * 60000;
@@ -250,6 +301,131 @@ async function vessels(q, env, allow) {
   }, 200, allow, 15);
 }
 
+// ---- where one target has been: the start of its trail --------------------------
+//
+// The live lists carry only where each one is now, so a trail drawn from
+// them starts when the view opens. These two give the stretch before that:
+// asked for once per target, and answered as [time (ms), lat, lon] points
+// for a ship and [time, lat, lon, height (m) or null, on the ground 1/0] for
+// an aircraft, oldest first. No track at all is an empty list, not an error.
+
+/** A ship's AIS track for the last SHIP_TRACK_MIN minutes, from BarentsWatch's historic API. */
+async function shipTrack(mmsi, env, allow) {
+  if (!hasBarentsWatch(env)) {
+    return json({ error: 'Ship tracks need a BarentsWatch AIS client on the relay.', configured: false }, 501, allow);
+  }
+  const key = `v:${mmsi}`;
+  let body = recallTrack(key);
+  if (!body) {
+    const to = Date.now(), from = to - SHIP_TRACK_MIN * 60000;
+    let res = await signedGet('bw', env, `${BW_TRACKS_URL}/${mmsi}/${isoUtc(from)}/${isoUtc(to)}`);
+    // Should the time span ever be refused, the last 24 hours, cut here.
+    if (res.status === 400) res = await signedGet('bw', env, `${BW_TRACKS_24H_URL}/${mmsi}`);
+    let points = [];
+    if (res.ok) points = shipPoints(await readJson(res), from);
+    else if (res.status !== 404) throw new RelayError(`BarentsWatch answered HTTP ${res.status}.`);
+    body = { source: 'BarentsWatch', mmsi: Number(mmsi), points };
+    rememberTrack(key, body);
+  }
+  return json({ ...body, served: Date.now() }, 200, allow, TRACK_TTL_S);
+}
+
+/** BarentsWatch's "2026-12-14T16:30:00+00:00": seconds, and UTC spelt out. */
+function isoUtc(ms) {
+  return `${new Date(ms).toISOString().slice(0, 19)}+00:00`;
+}
+
+function shipPoints(list, since) {
+  const pts = [];
+  for (const v of Array.isArray(list) ? list : []) {
+    const t = Date.parse(v?.msgtime);
+    const lat = v?.latitude, lon = v?.longitude;
+    if (!(t >= since) || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
+    pts.push([t, round5(lat), round5(lon)]);
+  }
+  return thinTrack(pts);
+}
+
+/**
+ * An aircraft's live track from the OpenSky Network: its waypoints since it
+ * took off or came into their receivers' range. Waypoints are sparse where
+ * it flew straight and level (at least one every 15 minutes) and close
+ * where it turned or climbed, so the line between them is the path flown.
+ * Only the last AIR_TRACK_MIN minutes are passed on, starting from the
+ * waypoint just before them.
+ */
+async function aircraftTrack(hex, env, allow) {
+  if (!hasOpenSky(env)) {
+    return json({ error: 'Aircraft tracks need an OpenSky API client on the relay.', configured: false }, 501, allow);
+  }
+  const key = `a:${hex}`;
+  let body = recallTrack(key);
+  if (!body) {
+    const res = await signedGet('osn', env, `${OSN_TRACKS_URL}?icao24=${hex}&time=0`);
+    if (res.status === 429) {
+      // The day's credits are spent: say how long to wait, so the app stops asking.
+      const wait = Number(res.headers.get('X-Rate-Limit-Retry-After-Seconds'));
+      return json({
+        error: 'OpenSky has no credits left for now.',
+        retryAfter: Number.isFinite(wait) && wait > 0 ? Math.round(wait) : 3600,
+      }, 429, allow);
+    }
+    let points = [];
+    if (res.ok) points = aircraftPoints(await readJson(res), Date.now() - AIR_TRACK_MIN * 60000);
+    else if (res.status !== 404) throw new RelayError(`OpenSky answered HTTP ${res.status}.`);
+    body = { source: 'OpenSky Network', hex, points };
+    rememberTrack(key, body);
+  }
+  return json({ ...body, served: Date.now() }, 200, allow, TRACK_TTL_S);
+}
+
+function aircraftPoints(data, since) {
+  const pts = [];
+  for (const w of Array.isArray(data?.path) ? data.path : []) {
+    if (!Array.isArray(w)) continue;
+    const t = Number(w[0]) * 1000, lat = w[1], lon = w[2];
+    if (!Number.isFinite(t) || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
+    const alt = typeof w[3] === 'number' && Number.isFinite(w[3]) ? Math.round(w[3]) : null;   // barometric, metres
+    pts.push([t, round5(lat), round5(lon), alt, w[5] ? 1 : 0]);
+  }
+  pts.sort((a, b) => a[0] - b[0]);
+  let first = pts.findIndex(p => p[0] >= since);
+  if (first === -1) first = pts.length;
+  return pts.slice(Math.max(0, first - 1)).slice(-TRACK_MAX);
+}
+
+/** Oldest first; reports closer together than TRACK_STEP_S thinned out, the newest kept. */
+function thinTrack(pts) {
+  pts.sort((a, b) => a[0] - b[0]);
+  const out = [];
+  for (const p of pts) {
+    const last = out[out.length - 1];
+    if (last && p[0] - last[0] < TRACK_STEP_S * 1000) {
+      if (p === pts[pts.length - 1]) out[out.length - 1] = p;
+      continue;
+    }
+    out.push(p);
+  }
+  return out.slice(-TRACK_MAX);
+}
+
+const round5 = (x) => Math.round(x * 1e5) / 1e5;
+
+/**
+ * An empty answer reads as no track rather than a broken one. One too long
+ * to read within the free plan's CPU time is refused before it is parsed.
+ */
+async function readJson(res) {
+  const text = await res.text();
+  if (!text.trim()) return null;
+  if (text.length > 3e6) throw new RelayError('The track was too long to read.');
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new RelayError('The track came back unreadable.');
+  }
+}
+
 // ---- plumbing -------------------------------------------------------------------
 
 const memo = new Map();
@@ -260,6 +436,19 @@ function recall(key, ttlS) {
 function remember(key, body) {
   memo.set(key, { at: Date.now(), body });
   if (memo.size > 64) memo.delete(memo.keys().next().value);
+}
+
+// Tracks have their own shelf: a view asks for dozens at once, and they
+// must not push the area answers out.
+const trackMemo = new Map();
+function recallTrack(key) {
+  const m = trackMemo.get(key);
+  return m && Date.now() - m.at < TRACK_TTL_S * 1000 ? m.body : null;
+}
+function rememberTrack(key, body) {
+  trackMemo.delete(key);
+  trackMemo.set(key, { at: Date.now(), body });
+  if (trackMemo.size > 256) trackMemo.delete(trackMemo.keys().next().value);
 }
 
 function upstream(url, init = {}) {

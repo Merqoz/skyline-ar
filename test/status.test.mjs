@@ -135,4 +135,33 @@ console.log('live traffic');
   eq(T({ running: false }).text, 'Ready. Traffic appears once a view is open.', 'nothing yet, no view: ready');
 }
 
+console.log('live traffic — a relay from before tracks');
+{
+  const both = { aircraft: true, vessels: true };
+  const base = { show: both, relay: 'https://relay.example', typed: 'https://relay.example', running: true,
+    aircraft: { status: 'ok', count: 3, source: 'airplanes.live' }, vessels: { status: 'ok', count: 1 } };
+  eq(S.trafficStatus({ ...base, history: { aircraft: 'old relay', vessels: 'old relay' } }).text,
+    '3 aircraft and 1 ship in range. Aircraft from airplanes.live, ships from BarentsWatch. Paste the new relay code into it for trails that start where each one was before you opened the view.',
+    'an old relay: the count, then what to do about the trails');
+  eq(S.trafficStatus({ ...base, history: { aircraft: 'old relay', vessels: 'old relay' } }).tone, 'ok', 'not a warning: everything else works');
+  eq(S.trafficStatus({ ...base, history: { aircraft: 'no client', vessels: null } }).text,
+    '3 aircraft and 1 ship in range. Aircraft from airplanes.live, ships from BarentsWatch.', 'no OpenSky client is not nagged about here');
+  eq(S.trafficStatus({ ...base, history: null }).text, '3 aircraft and 1 ship in range. Aircraft from airplanes.live, ships from BarentsWatch.', 'trails off: nothing said');
+}
+
+console.log('live traffic — what Test found');
+{
+  const L = (vessels, tracks) => S.relayTestLine({ ok: true, aircraft: true, vessels, tracks });
+  eq(L(true, null), 'The relay works: aircraft and ships are ready. Paste the new relay code into it for trails that start where each one was before you opened the view.',
+    'a relay from before tracks: works, and asks for the new code');
+  eq(L(true, { aircraft: true, vessels: true }), 'The relay works: aircraft and ships are ready. Trails start where each one was before you opened the view.',
+    'both tracks');
+  eq(L(true, { aircraft: false, vessels: true }), 'The relay works: aircraft and ships are ready. Ships’ trails start where they were before you opened the view; for aircraft that takes an OpenSky client on the relay — see the README.',
+    'ship tracks only: says what aircraft tracks take');
+  eq(L(false, { aircraft: true, vessels: false }), 'The relay works for aircraft. Ships need a BarentsWatch client on it — see the README. Aircraft trails start where they were before you opened the view.',
+    'aircraft tracks without ships');
+  eq(L(false, { aircraft: false, vessels: false }), 'The relay works for aircraft. Ships need a BarentsWatch client on it, and an OpenSky client starts aircraft trails where they were before you opened the view — see the README.',
+    'neither, said once');
+}
+
 console.log(`\nSTATUS LINES: ${pass} checks passed`);

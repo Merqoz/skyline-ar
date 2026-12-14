@@ -153,7 +153,7 @@ export function trafficSubject(t) {
     hex: t.hex, callsign: t.callsign, reg: t.reg, type: t.type,
     squawk: t.squawk, emergency: t.emergency, military: !!t.military,
     mmsi: t.mmsi, navStatus: t.navStatus, destination: t.destination, length: t.length,
-    source: t.source, globe: t.globe,
+    source: t.source, globe: t.globe, trailFrom: t.trailFrom ?? null,
   };
 }
 
@@ -329,18 +329,27 @@ export function trafficDetail(s) {
   return `${bits.join(', ')}${s.destination ? `, bound for ${s.destination}` : ''}`;
 }
 
-/** Where to see more, and where the numbers came from. */
+/**
+ * Where to see more, and where the numbers came from. A ship's page is
+ * found by its MMSI on MyShipTracking; MarineTraffic no longer opens a ship
+ * from its MMSI (such a link lands on its front map).
+ */
 export function trafficLinks(s) {
   if (s.kind === 'aircraft') {
     return s.globe && s.hex ? [{ label: `Follow on ${s.source ?? 'the tracker'}`, href: `${s.globe}?icao=${encodeURIComponent(s.hex)}` }] : [];
   }
-  return s.mmsi ? [{ label: 'MarineTraffic', href: `https://www.marinetraffic.com/en/ais/details/ships/mmsi:${encodeURIComponent(s.mmsi)}` }] : [];
+  return /^\d{9}$/.test(String(s.mmsi ?? ''))
+    ? [{ label: 'MyShipTracking', href: `https://www.myshiptracking.com/vessels/mmsi-${s.mmsi}` }]
+    : [];
 }
 
 export function trafficSource(s) {
   const age = ageWords(s.age);
   if (s.kind === 'aircraft') {
-    return `Position from ${s.source ?? 'an open ADS-B feed'}, as volunteers’ receivers heard it, ${age}; between updates it is carried along its track. Height is the aircraft’s GPS height where it sends one.`;
+    // The start of its trail, when another service told where it was before the view opened.
+    const before = s.trailFrom && s.trailFrom !== s.source
+      ? ` Its trail from before you opened the view: ${/network$/i.test(s.trailFrom) ? 'the ' : ''}${s.trailFrom}.` : '';
+    return `Position from ${s.source ?? 'an open ADS-B feed'}, as volunteers’ receivers heard it, ${age}; between updates it is carried along its track. Height is the aircraft’s GPS height where it sends one.${before}`;
   }
   return `Position from the Norwegian Coastal Administration’s open AIS data via BarentsWatch, ${age}. Fishing boats under 15 m and leisure craft under 45 m are not included.`;
 }
