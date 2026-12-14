@@ -89,6 +89,7 @@ export const app = {
   peek: null,            // subject under the crosshair (details.js)
   peekTimer: 0,
   detail: null,          // subject of the open card
+  lastPick: null,        // { s, at }: the subject whose card opened last, for the big map to show
   detailAbort: null,
   lightCache: new Map(), // subject + day → sunlight worked out from there
   pendingLook: null,     // face this bearing when the next 3D view opens

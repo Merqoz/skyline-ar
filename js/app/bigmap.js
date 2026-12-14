@@ -100,7 +100,7 @@ const devScene = () => {
     traffic: renderer.traffic,
     viewshed: viewshedRing(),
     focus: it && app.pos ? { id: it.id, title: mapFocus.title || trafficSubject(it).title, sub: focusSub(it) } : null,
-    selectedId: renderer.selectedId,
+    selectedId: renderer.selectedId ?? (mapSpot?.kind === 'peak' ? mapSpot.id : null),
     ways: mapWays(),
     layers: noGps.layers?.map ? [noGps.layers.map] : [],
   };
@@ -112,7 +112,7 @@ const cardCover = () => {
 };
 for (const m of [terrainMap]) {
   m.getScene = devScene;
-  m.onMarker = (mk) => describeDevMarker(mk);
+  m.onMarker = (mk) => markerMoved(mk);
   m.onPick = (hit) => pickOnMap(hit);
   m.coveredBelow = cardCover;
 }
@@ -139,7 +139,7 @@ async function chooseDevMap() {
     });
     glMap.getScene = devScene;
     glMap.coveredBelow = cardCover;
-    glMap.onMarker = (mk) => describeDevMarker(mk);
+    glMap.onMarker = (mk) => markerMoved(mk);
     glMap.onPick = (hit) => pickOnMap(hit);
     glMap.onNotice = (text) => ui.toast(text, { ttl: 5000 });
     glMap.marker = devMap.marker;
@@ -153,14 +153,51 @@ async function chooseDevMap() {
 
 let devOpening = false;
 
+// ---- what you looked at in the view ------------------------------------------------
+//
+// The map opens on what you last opened a card about — in the view, or on
+// the map — so you can see which summit, aircraft or ship it was: a summit,
+// place or point marked and named, an aircraft or ship ringed and followed,
+// framed with you. It stays the map's until you open another card, or put
+// the marker somewhere else.
+
+const PICK_FRESH_MS = 15 * 60 * 1000;
+let mapSpot = null;           // the summit, place or point the marker stands on for you
+
+/** The subject of the card open now, or of the last one opened (not long ago, and not far off). */
+function recentPick() {
+  if (app.detail) return app.detail;
+  const p = app.lastPick;
+  if (!p || Date.now() - p.at > PICK_FRESH_MS || !app.pos) return null;
+  if (!p.s.traffic && haversine(app.pos.lat, app.pos.lon, p.s.lat, p.s.lon) > settings.maxDist * 1.5) return null;
+  return p.s;
+}
+
+const sameSpot = (m, s) => !!m && !!s && Math.abs(m.lat - s.lat) < 1e-7 && Math.abs(m.lon - s.lon) < 1e-7;
+
+/** The marker moved: if not by us onto what you picked, the pick is no longer the map's. */
+function markerMoved(mk) {
+  if (mapSpot && !sameSpot(mk, mapSpot)) mapSpot = null;
+  if (mk && app.lastPick && !app.lastPick.s.traffic && !sameSpot(mk, app.lastPick.s)) app.lastPick = null;
+  describeDevMarker(mk);
+}
+
+/** You and the summit, place or point, in one frame. */
+const spotFrame = (s) => (s && app.pos ? { points: [app.pos, { lat: s.lat, lon: s.lon }], pad: mapPad(), maxZoom: 13, slack: 0.35 } : null);
+
 /**
  * Open the big map: on the viewpoint, or — given `focus`, an aircraft or
  * ship — on the view that holds both you and it, with it ringed, named and
- * followed as it moves.
+ * followed as it moves. Without one, on what you last opened a card about
+ * (recentPick): an aircraft or ship as with `focus`, a summit, place or
+ * point marked and named.
  */
 export async function openDevMap({ focus = null } = {}) {
   if (!app.running || !app.pos || devMap.isOpen || devOpening) return;
-  if (focus) setMapFocus(focus); else clearMapFocus();
+  const pick = focus ? null : recentPick();
+  const traffic = focus ?? (pick?.traffic ? pick : null);
+  const spot = !traffic && pick ? pick : null;
+  if (traffic) setMapFocus(traffic); else clearMapFocus();
   ui.toggleSettings(false);
   ui.closeDetail();
   $('devMap').classList.remove('hidden');
@@ -173,7 +210,11 @@ export async function openDevMap({ focus = null } = {}) {
   $('btnDmBase').classList.toggle('hidden', !gl);
   // The card says what it is first, so the frame allows for its real height.
   if (mapFocus.id) describeFocus();
-  const frame = focusFrame() ?? trackFrame();
+  if (spot) {
+    mapSpot = spot;
+    devMap.placeMarker({ lat: spot.lat, lon: spot.lon, name: spot.title });
+  }
+  const frame = focusFrame() ?? spotFrame(spot) ?? trackFrame();
   try {
     devMap.open({ center: app.pos, fitRadius: settings.maxDist, frame });
   } catch (e) {
@@ -328,6 +369,7 @@ function pickOnMap(hit) {
   }
   const s = hit.kind === 'peak' ? peakSubject(hit.item) : poiSubject(hit.item);
   if (mapFocus.id) { clearMapFocus(); syncFollowButton(); }
+  mapSpot = s;
   devMap.placeMarker({ lat: s.lat, lon: s.lon, name: s.title });
   openDetail(s);
   keepAboveCard(s.lat, s.lon);

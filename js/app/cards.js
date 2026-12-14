@@ -269,6 +269,7 @@ export function openDetail(s) {
   app.peekTimer = 0;
   app.peek = null;
   app.detail = s;
+  app.lastPick = { s, at: Date.now() };
   select(s);
   ui.openDetail(detailView(s));
   if (!s.traffic) loadDetailExtras(s);

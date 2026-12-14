@@ -131,6 +131,14 @@ console.log('annotatePlaces — from a boat in a fjord');
   ok(vis.every((p, i) => i === 0 || vis[i - 1].rank <= p.rank), 'most important first');
   eq(vis.find(p => p.name === 'Fjordby').population, 1800, 'the population rides along for the card');
 
+  const noFjords = await annotatePlaces(S.raw, S.store, h, { layers: { fjords: false } });
+  ok(!noFjords.some(p => p.kind === 'fjord') && noFjords.some(p => p.kind === 'island') && noFjords.length === vis.length - 1,
+    'each kind has a switch of its own: fjords off, the island and the rest stay');
+  const P = await import('../js/placenames.js');
+  eq(JSON.stringify(P.placeLayers({ showTowns: true, showLakes: false })), JSON.stringify({ towns: true, islands: true, fjords: true, sounds: true, lakes: false, coast: true }),
+    'the switches, read from the settings (one never set is on)');
+  ok(P.placeShown('strait', { showSounds: true }) && !P.placeShown('strait', { showSounds: false }) && !P.placeShown('bay', { showCoast: false }) && P.placeShown('cape', {}),
+    'and asked kind by kind: a sound by Sounds, a bay and a headland by Bays and headlands');
   const townsOnly = await annotatePlaces(S.raw, S.store, h, { sea: false });
   eq(townsOnly.map(p => p.name), ['Fjordby'], 'islands and water switched off: only the town');
   const seaOnly = await annotatePlaces(S.raw, S.store, h, { towns: false });

@@ -569,6 +569,23 @@ console.log('devmap.js — summit names, and what a tap picks');
   const close = M.drawOverlay(mkCtx(), W, H, scene, { project, metresPerPx: () => 50, names: M.namesAt(12) });
   ok(texts.some(t => t.s === 'Trollryggen') && close.some(h => h.item?.id === 4), 'closer in, they are named too, and can be tapped');
   ok(JSON.stringify(M.namesAt(7.5)) === JSON.stringify({ seen: false, hidden: false }), 'a whole region: no names');
+  texts.length = 0;
+  const arcs = [];
+  const ringCtx = new Proxy({}, {
+    get: (t, k) => {
+      if (k in t) return t[k];
+      if (k === 'fillText') return (q, x, y) => texts.push({ s: q, x, y });
+      if (k === 'measureText') return (q) => ({ width: q.length * 6 });
+      if (k === 'arc') return (x, y, r) => arcs.push({ x, y, r });
+      return () => ({ addColorStop() {} });
+    },
+    set: (t, k, v) => { t[k] = v; return true; },
+  });
+  M.drawOverlay(ringCtx, W, H, { ...scene, selectedId: 3 }, { project, metresPerPx: () => 50, names: M.namesAt(7.5) });
+  const kongen = project(62.5, 7.65);
+  ok(texts.some(t => t.s === 'Kongen' && t.x >= kongen.x + 13) && !texts.some(t => t.s === 'Romsdalshornet'),
+    'the summit you picked is named even zoomed out to a region, clear of the marker’s pin');
+  ok(arcs.some(c => c.r === 10 && Math.abs(c.x - kongen.x) < 1e-9 && Math.abs(c.y - kongen.y) < 1e-9), 'and ringed');
 
   const romsdal = project(62.6, 7.5);
   eq(M.pickAt(close, romsdal.x + 1, romsdal.y)?.item.id, 1, 'a tap on a summit picks it');

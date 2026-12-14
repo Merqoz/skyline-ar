@@ -7,6 +7,12 @@ import { settings, saveSettings } from './config.js';
 import { POI_KINDS } from './poi.js';
 import { drawProfile, layoutProfile, sampleAt } from './profile.js';
 
+/** The switches for names on the water, and the settings they set (placenames.js PLACE_SWITCHES). */
+const WATER_SWITCHES = [
+  ['chkIslands', 'showIslands'], ['chkFjords', 'showFjords'], ['chkSounds', 'showSounds'],
+  ['chkLakes', 'showLakes'], ['chkCoast', 'showCoast'],
+];
+
 const $ = (id) => document.getElementById(id);
 
 export class UI {
@@ -21,7 +27,7 @@ export class UI {
       inLat: $('inLat'), inLon: $('inLon'), locStatus: $('locStatus'),
       selDist: $('selDist'), selDist2: $('selDist2'), selNames: $('selNames'),
       rngFov: $('rngFov'), fovVal: $('fovVal'), calVal: $('calVal'),
-      chkLabels: $('chkLabels'), chkRidges: $('chkRidges'), chkUnnamed: $('chkUnnamed'),
+      chkLabels: $('chkLabels'), chkRidges: $('chkRidges'),
       chkInstruments: $('chkInstruments'), chkMap: $('chkMap'),
       chkTrueNorth: $('chkTrueNorth'), declVal: $('declVal'),
       chkSun: $('chkSun'), rngTime: $('rngTime'), sunTimes: $('sunTimes'),
@@ -715,13 +721,14 @@ export class UI {
     this._lightText(m.lines.map(text => ({ text: nb(text) })));
   }
 
-  /** Small tops and unnamed peaks are kinds of peak: no peaks, no say. */
+  /** Small tops are kinds of peak: no peaks, no say — and every small top, none without small tops. */
   _syncNameSwitches() {
-    for (const id of ['chkHills', 'chkUnnamed']) {
+    const on = { chkHills: settings.showLabels, chkEveryTop: settings.showLabels && settings.showHills !== false };
+    for (const [id, enabled] of Object.entries(on)) {
       const el = $(id);
       if (!el) continue;
-      el.disabled = !settings.showLabels;
-      el.closest('.row')?.classList.toggle('disabled', !settings.showLabels);
+      el.disabled = !enabled;
+      el.closest('.row')?.classList.toggle('disabled', !enabled);
     }
   }
 
@@ -740,14 +747,14 @@ export class UI {
     e.chkPoiHidden.checked = settings.showHiddenPois;
     e.rngEye.value = settings.eyeOffset;
     this.syncEye();
-    e.chkUnnamed.checked = settings.includeUnnamed;
     $('chkHills').checked = settings.showHills !== false;
+    $('chkEveryTop').checked = !!settings.everySmallTop;
     e.selNames.value = settings.namesSource === 'osm' ? 'osm' : 'kartverket';
     $('chkPhoto').checked = settings.photoTerrain !== false;
     $('chkTowns').checked = settings.showTowns !== false;
     $('chkPaths').checked = !!settings.showPaths;
     $('chkRoads').checked = !!settings.showRoads;
-    $('chkIslands').checked = settings.showIslands !== false;
+    for (const [id, key] of WATER_SWITCHES) $(id).checked = settings[key] !== false;
     this._syncNameSwitches();
     $('chkAircraft').checked = settings.showAircraft;
     $('chkVessels').checked = settings.showVessels;
@@ -778,6 +785,12 @@ export class UI {
     $('chkHills').onchange = () => {
       settings.showHills = $('chkHills').checked;
       saveSettings();
+      this._syncNameSwitches();
+      this.onSettingsChanged?.('peaks');
+    };
+    $('chkEveryTop').onchange = () => {
+      settings.everySmallTop = $('chkEveryTop').checked;
+      saveSettings();
       this.onSettingsChanged?.('peaks');
     };
     e.selNames.onchange = () => {
@@ -800,11 +813,13 @@ export class UI {
       saveSettings();
       this.onSettingsChanged?.('places');
     };
-    $('chkIslands').onchange = () => {
-      settings.showIslands = $('chkIslands').checked;
-      saveSettings();
-      this.onSettingsChanged?.('places');
-    };
+    for (const [id, key] of WATER_SWITCHES) {
+      $(id).onchange = () => {
+        settings[key] = $(id).checked;
+        saveSettings();
+        this.onSettingsChanged?.('places');
+      };
+    }
     e.chkRidges.onchange = () => { settings.showRidges = e.chkRidges.checked; saveSettings(); this.onSettingsChanged?.(); };
     e.chkInstruments.onchange = () => {
       settings.showInstruments = e.chkInstruments.checked;
@@ -897,11 +912,6 @@ export class UI {
       settings.eyeOffset = Number(e.rngEye.value);
       this.syncEye();
       this.onEyeChanged?.();
-    };
-    e.chkUnnamed.onchange = () => {
-      settings.includeUnnamed = e.chkUnnamed.checked;
-      saveSettings();
-      this.onSettingsChanged?.('peaks');
     };
     const distChange = (v) => {
       settings.maxDist = Number(v);
