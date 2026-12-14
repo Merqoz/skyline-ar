@@ -3,9 +3,8 @@
 #
 #   bash build.sh <world|norway> [OUT]
 #
-# writes OUT/peaks/v1/ and OUT/places/v1/ (OUT defaults to "site"). Both
-# GitHub workflows run this: the one in this folder (packs in a repository of
-# their own) and the one at the app's root (the app and its packs together).
+# writes OUT/peaks/v1/ and OUT/places/v1/ (OUT defaults to "site"). The
+# GitHub workflow in this folder runs it.
 #
 # Optional, in the environment:
 #   OSM_SOURCE        another .osm.pbf address for the summits
