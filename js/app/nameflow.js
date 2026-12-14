@@ -539,10 +539,11 @@ export async function reAnnotatePlaces() {
   const horizon = app.horizon, raw = app.rawPlaces;
   if (!horizon) return;
   const gen = ++app.placeGen;
-  if (!raw || !placesWanted()) { renderer.setPlaces([]); invalidate(); return; }
-  const list = await annotatePlaces(raw, store, horizon, { layers: placeLayers(settings) });
+  if (!raw || !placesWanted()) { app.islands = null; renderer.setPlaces([]); invalidate(); return; }
+  const list = await annotatePlaces(raw, store, horizon, { layers: placeLayers(settings), allIslands: !!settings.allIslands });
   if (gen !== app.placeGen || horizon !== app.horizon || raw !== app.rawPlaces || !app.running) return;
   app.placeStats = { candidates: raw.length, visible: list.length };
+  app.islands = list.islands ?? null;          // for the crosshair on an island's slopes
   renderer.setPlaces(list);
   invalidate();
 }

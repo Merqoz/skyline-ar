@@ -143,6 +143,7 @@ const DEFAULTS = {
   showRoads: false,        // roads in the view
   showTowns: true,         // towns and villages (placenames.js)
   showIslands: true,       // islands and islets (placenames.js)
+  allIslands: false,       // off: only the main islands, 2 km² and more (islands.js); on: every island and islet
   showFjords: true,        // fjords
   showSounds: true,        // sounds: narrow sea between islands
   showLakes: true,         // lakes

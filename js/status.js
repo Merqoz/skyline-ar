@@ -146,11 +146,13 @@ export function relayTestLine(r) {
     return `${base} Paste the new relay code into it for trails that start where each one was before you opened the view.`;
   }
   const { aircraft, vessels } = r.tracks;
-  if (aircraft && vessels) return `${base} Trails start where each one was before you opened the view.`;
+  // A relay of version 2 has the trails but not the whole paths.
+  const update = (r.version ?? 0) < 3 && (aircraft || vessels) ? ' Paste the new relay code into it for each one’s whole path.' : '';
+  if (aircraft && vessels) return `${base} Trails start where each one was before you opened the view.${update}`;
   if (vessels) {
-    return `${base} Ships’ trails start where they were before you opened the view; for aircraft that takes an OpenSky client on the relay — see the README.`;
+    return `${base} Ships’ trails start where they were before you opened the view; for aircraft that takes an OpenSky client on the relay — see the README.${update}`;
   }
-  if (aircraft) return `${base} Aircraft trails start where they were before you opened the view.`;
+  if (aircraft) return `${base} Aircraft trails start where they were before you opened the view.${update}`;
   return r.vessels
     ? `${base} With an OpenSky client on it, aircraft trails start where they were before you opened the view — see the README.`
     : 'The relay works for aircraft. Ships need a BarentsWatch client on it, and an OpenSky client starts aircraft trails where they were before you opened the view — see the README.';

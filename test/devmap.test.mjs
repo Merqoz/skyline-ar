@@ -683,4 +683,24 @@ console.log('devmap.js and devmap-gl.js — a tap on something picks it, elsewhe
   ok(JSON.stringify(fm.calls.at(-1)) === JSON.stringify(['panBy', [k.x - 195, k.y - 200]]), 'bringTo eases the spot to where it is wanted');
 }
 
+console.log('devmap.js — the times along a whole path');
+{
+  // A ship's day: a point a minute from 18:42 yesterday to 18:41 today.
+  const start = new Date(2026, 11, 13, 18, 42).getTime();
+  const day = Array.from({ length: 24 * 60 }, (_, i) => ({ lat: 63 + i * 1e-4, lon: 10, at: start + i * 60000 }));
+  const marks = M.pathMarks(day);
+  eq(marks[0].label, '18:42', 'the start is marked with its own time');
+  ok(marks[0].start && !marks[1].start, 'and stands out');
+  eq(marks.slice(1).map(m => m.label).join(' '), '21:00 00:00 03:00 06:00 09:00 12:00 15:00 18:00', 'then every three hours on the clock’s round numbers');
+  const at3 = marks.find(m => m.label === '03:00');
+  near(at3.lat, day.find(p => p.at === at3.at).lat, 1e-9, 'each where it was at that time');
+
+  // A 70-minute flight: every ten minutes, between sparse waypoints.
+  const t0 = new Date(2026, 11, 14, 16, 7).getTime();
+  const flight = [{ lat: 60, lon: 11, at: t0 }, { lat: 61, lon: 11, at: t0 + 40 * 60000 }, { lat: 62, lon: 11, at: t0 + 70 * 60000 }];
+  const fm2 = M.pathMarks(flight);
+  eq(fm2.map(m => m.label).join(' '), '16:07 16:20 16:30 16:40 16:50 17:00 17:10', 'a short flight every ten minutes — none just after the start, which needs the room');
+  near(fm2.find(m => m.label === '16:40').lat, 60 + 33 / 40, 1e-9, 'between waypoints, on the straight line between them');
+}
+
 console.log(`\nDEVMAP: ${pass} checks passed`);

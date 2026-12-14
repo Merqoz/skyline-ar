@@ -4,12 +4,14 @@
 // ---------------------------------------------------------------------------
 
 import { haversine } from '../geo.js';
+import { pickPoint } from '../horizon.js';
 import { VirtualOrientation } from '../sensors.js';
 import { declination, modelValidity } from '../geomagnetic.js';
-import { facts, fmtCoords, geonamesUrl, osmUrl, otherNames, peakSource, peakSubject, peekFigures, peekLine, placeSource, placeSubject, poiSubject, prominenceLine, relativeHeight, ridgeSubject, situation, trafficDetail, trafficLinks, trafficSource, trafficSubject, wikipediaUrl } from '../details.js';
+import { facts, fmtCoords, geonamesUrl, islandSubject, osmUrl, otherNames, peakSource, peakSubject, peekFigures, peekLine, placeSource, placeSubject, poiSubject, prominenceLine, relativeHeight, ridgeSubject, situation, trafficDetail, trafficLinks, trafficSource, trafficSubject, wikipediaUrl } from '../details.js';
 import { app, canvas, pois, renderer, ui } from './state.js';
 import { invalidate } from './loop.js';
 import { keepInSight, loadDetailExtras } from './cardactions.js';
+import { wholePathView } from './wholepath.js';
 
 // ===========================================================================
 // Information cards
@@ -78,12 +80,30 @@ function aimedSubject() {
   if (peak) return peakSubject(peak.peak);
   const place = nearest(r.placeHits ?? [], h => `l${h.place.id}`, AIM.poi);
   if (place) return placeSubject(place.place);
+  // On an island's land, anywhere on it: the island, its name point seen or not.
+  const isle = islandAimed(r);
+  if (isle) return isle;
   const c = r.center;
   if (c && c.dist > 0) {
     const tol = cur?.startsWith('r') ? AIM.ridgeHoldDeg : AIM.ridgeDeg;
     if (Math.abs(r.pitch - c.angle) < tol) return ridgeSubject(c, app.horizon, renderer.peaks);
   }
   return null;
+}
+
+/**
+ * The island whose ground lies under the crosshair (islands.js), or null —
+ * also just above an island's outline, so its skyline counts as its own.
+ */
+function islandAimed(r) {
+  const isl = app.islands, h = app.horizon, c = r.center;
+  if (!isl || isl.horizon !== h || !c || !(c.dist > 0)) return null;
+  if (r.pitch > c.angle + AIM.ridgeDeg) return null;          // the sky
+  const angle = Math.min(r.pitch, c.angle - 0.02);
+  const at = pickPoint(h, r.heading, angle);
+  if (!at) return null;
+  const hit = isl.at(at.az, at.dist);
+  return hit ? islandSubject(hit.place, { ...at, angle }) : null;
 }
 
 /**
@@ -262,6 +282,7 @@ function trafficView(s) {
     coords: fmtCoords(s.lat, s.lon),
     links,
     source: trafficSource(s),
+    path: wholePathView(s),
     actions: {
       // Our own map first: you and it in one picture. The tracker's page
       // (its full history, its route) is one tap further.

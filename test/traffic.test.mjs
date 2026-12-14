@@ -550,6 +550,70 @@ console.log('traffic.js — trails: the feed asks the relay where each one was')
   eq(feed.historyBusy, 0, 'and nothing is left counted as asking');
 }
 
+console.log('traffic.js — the whole path, asked for on a card');
+{
+  const clock = Date.UTC(2026, 11, 14, 17, 40, 30);
+  const asked = [];
+  let inFlight = 0, most = 0, reply = null;
+  const fetchImpl = async (url) => {
+    asked.push(url);
+    inFlight++; most = Math.max(most, inFlight);
+    await new Promise(r => setTimeout(r, 0));
+    inFlight--;
+    const u = new URL(url);
+    if (reply) return reply(u);
+    if (u.pathname === '/vessels/track') {
+      const from = Number(u.searchParams.get('from')), to = Number(u.searchParams.get('to'));
+      const points = [];
+      for (let t = from; t <= Math.min(to, clock); t += 60000) points.push([t, 63 + (t - from) / 1e9, 10 + (t - clock) / 1e8]);
+      return { ok: true, status: 200, json: async () => ({ source: 'BarentsWatch', served: clock, points, span: { from, to } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ source: 'OpenSky Network', served: clock, whole: true,
+      points: [[clock - 3 * 3600000, 60.19, 11.1, null, 1], [clock - 2.9 * 3600000, 60.3, 11, 3000, 0], [clock - 600000, 62.9, 10, 11000, 0]] }) };
+  };
+  const feed = new T.TrafficFeed({ fetchImpl, now: () => clock });
+  feed.configure({ relay: 'https://relay.test', aircraft: true, vessels: true });
+  const ship = { kind: 'vessel', id: 'v:257000001', mmsi: 257000001, lat: 63, lon: 10, at: clock };
+  feed.trails.set(ship.id, [{ lat: 63.001, lon: 10.001, alt: 0, at: clock - 30000, past: true }, { lat: 63.002, lon: 10.002, alt: 0, at: clock + 1000 }]);
+  const w = await feed.wholePath(ship);
+  const spans = asked.map(u => new URL(u)).map(u => [Number(u.searchParams.get('from')), Number(u.searchParams.get('to'))]);
+  eq(spans.length, 4, 'a ship’s last 24 hours are asked for as four spans');
+  ok(spans.every(([f, t]) => t - f === 6 * 3600000), 'of six hours each');
+  ok(spans[0][1] >= clock && spans[0][1] - clock < 60000 && spans[3][0] - (clock - 24 * 3600000) < 60000, 'reaching from now back a day');
+  eq(most, 2, 'two at a time');
+  ok(w.points.every((p, i) => i === 0 || p.at > w.points[i - 1].at), 'the path comes oldest first, each moment once (the spans meet)');
+  ok(clock - w.points[0].at >= 24 * 3600000 - 60000, 'starting a day ago');
+  eq(w.points.at(-1).at, clock + 1000, 'and joined to what was heard live since');
+  ok(!w.points.some(p => p.past), 'without the trail’s own stretch from before, which the path already holds');
+  eq(w.source, 'BarentsWatch', 'and it says where it came from');
+
+  asked.length = 0;
+  const plane = { kind: 'aircraft', id: 'a:4ac9e1', hex: '4ac9e1', lat: 63, lon: 10, at: clock };
+  const f = await feed.wholePath(plane);
+  ok(asked.length === 1 && asked[0] === 'https://relay.test/aircraft/track?hex=4ac9e1&whole=1', 'an aircraft’s whole flight is one question');
+  ok(f.points.length === 3 && f.points[0].ground, 'from the runway on');
+
+  const fails = async (status, body, words) => {
+    reply = () => ({ ok: status < 300, status, json: async () => body });
+    let err = null;
+    try { await feed.wholePath(plane); } catch (e) { err = e.message; }
+    ok(err && words.test(err), `HTTP ${status}: “${err}”`);
+  };
+  await fails(404, { error: 'Not found.' }, /older than the app: paste the new relay code/);
+  await fails(200, { source: 'OpenSky Network', points: [[clock - 60000, 63, 10, 9000, 0]] }, /older than the app/);
+  await fails(501, { configured: false }, /OpenSky client on the relay/);
+  await fails(429, { retryAfter: 60 }, /no credits left/);
+  await fails(502, { error: 'OpenSky answered HTTP 503.' }, /OpenSky answered HTTP 503/);
+  reply = () => { throw new TypeError('Failed to fetch'); };
+  let err = null;
+  try { await feed.wholePath(plane); } catch (e) { err = e.message; }
+  ok(/check the address/.test(err), `no answer at all: “${err}”`);
+  reply = null;
+  err = null;
+  try { await feed.wholePath({ ...ship, mmsi: 12 }); } catch (e) { err = e.message; }
+  ok(/no MMSI/.test(err), `a ship without a proper MMSI: “${err}”`);
+}
+
 console.log('traffic.js — trails: from the runway');
 {
   const OBS = { lat: 63.0, lon: 10.0 };

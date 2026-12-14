@@ -218,6 +218,21 @@ console.log('details.js — aircraft and ships');
   eq(D.trafficDetail(ship), 'Passenger ship, 110 m long, bound for Molde', 'kind, size and destination');
   eq(D.trafficLinks(ship)[0].href, 'https://www.myshiptracking.com/vessels/mmsi-257000001', 'a link to the ship’s own page by MMSI (MarineTraffic’s land on its front map)');
   eq(D.trafficLinks(ship)[0].label, 'MyShipTracking', 'named for where it goes');
+  {
+    const isle = { id: 'kv1', kind: 'island', name: 'Dønna', lat: 66.1, lon: 12.5, dist: 14000, az: 20, angle: 0.4, source: 'kartverket', tags: { ssrType: 'øy i sjø' } };
+    const s = D.islandSubject(isle, { lat: 66.05, lon: 12.4, dist: 9800, az: 24.5, angle: 0.31, elev: 140 });
+    ok(s.title === 'Dønna' && s.key === 'lkv1' && s.byLand, 'an island aimed at by its land is the island, under its own key');
+    ok(s.dist === 9800 && s.az === 24.5 && s.ele === 140, 'at the ground aimed at, not where its name stands');
+    ok(/The ground you aimed at is the island’s/.test(D.placeSource(s)) && /Kartverket’s place-name register/.test(D.placeSource(s)),
+      'its card says how it knows, and where the name is from');
+  }
+  {
+    const now = new Date(2026, 11, 14, 18, 50).getTime();
+    eq(D.sinceWords(new Date(2026, 11, 14, 6, 5).getTime(), now), '06:05', 'a whole path that began today: its time');
+    eq(D.sinceWords(new Date(2026, 11, 13, 18, 42).getTime(), now), '18:42 yesterday', 'yesterday says so');
+    eq(D.sinceWords(new Date(2026, 11, 10, 9, 0).getTime(), now), 'Thu 09:00', 'before that, the day');
+    near(D.pathLength([{ lat: 63, lon: 10 }, { lat: 63.1, lon: 10 }, { lat: 63.2, lon: 10 }]), 22239, 30, 'a path’s length, along it');
+  }
   eq(D.trafficLinks({ ...ship, mmsi: 25 }).length, 0, 'no link for an MMSI that is not nine digits');
   ok(/open AIS data via BarentsWatch, 40 s old/.test(D.trafficSource(ship)), 'sourced to the Coastal Administration’s open data');
   ok(/leisure craft under 45 m are not included/.test(D.trafficSource(ship)), 'and honest about what that data leaves out');

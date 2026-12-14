@@ -12,9 +12,12 @@
 //   GET /aircraft?lat=62.566&lon=7.95&km=50  aircraft within km of a point
 //   GET /vessels?lat=62.566&lon=7.95&km=50   ships within km of a point
 //   GET /vessels/track?mmsi=259139000        where one ship has been, the
-//                                            last half hour (BarentsWatch)
+//                                            last half hour (BarentsWatch);
+//       &from=…&to=…                         or any span of up to six hours
+//                                            in the last 14 days (ms)
 //   GET /aircraft/track?hex=4ac9e1           where one aircraft has been,
-//                                            the last minutes (OpenSky)
+//                                            the last minutes (OpenSky);
+//       &whole=1                             or its whole flight
 //
 // Settings → Variables and Secrets (all optional):
 //   BW_CLIENT_ID, BW_CLIENT_SECRET   a BarentsWatch *AIS* client, for ships
@@ -36,7 +39,7 @@
 // and Deploy again. Step by step: "Live aircraft and ships" in the README.
 // ---------------------------------------------------------------------------
 
-const VERSION = 2;
+const VERSION = 3;
 
 // Tried in order; the first that answers wins. All three speak the same
 // "ADSBExchange v2" dialect, and all are free for non-commercial use.
@@ -77,6 +80,10 @@ const SHIP_TRACK_MIN = 35;       // minutes of a ship's track asked for
 const AIR_TRACK_MIN = 8;         // minutes of an aircraft's track passed on
 const TRACK_STEP_S = 10;         // reports closer together than this are thinned out
 const TRACK_MAX = 240;           // points in one answer, at most
+const SPAN_MAX_H = 6;            // one question about a ship's path covers at most this
+const SPAN_POINTS = 360;         // …thinned to about this many points (one a minute)
+const HISTORY_DAYS = 14;         // BarentsWatch keeps this much
+const WHOLE_MAX = 2000;          // waypoints of a whole flight, at most
 const UPSTREAM_TIMEOUT_MS = 7000;
 const MAX_KM = 150;
 const MAX_ITEMS = 400;
@@ -113,12 +120,16 @@ export default {
       if (route === '/aircraft/track') {
         const hex = (url.searchParams.get('hex') ?? '').trim().toLowerCase();
         if (!/^[0-9a-f]{6}$/.test(hex)) return json({ error: 'Give hex: the aircraft’s six-character ICAO address.' }, 400, allow);
-        return await aircraftTrack(hex, env, allow);
+        return await aircraftTrack(hex, env, allow, url.searchParams.get('whole') === '1');
       }
       if (route === '/vessels/track') {
         const mmsi = (url.searchParams.get('mmsi') ?? '').trim();
         if (!/^\d{9}$/.test(mmsi)) return json({ error: 'Give mmsi: the ship’s nine-digit MMSI.' }, 400, allow);
-        return await shipTrack(mmsi, env, allow);
+        const span = readSpan(url);
+        if (span === false) {
+          return json({ error: `Give from and to in milliseconds: at most ${SPAN_MAX_H} hours apart, within the last ${HISTORY_DAYS} days.` }, 400, allow);
+        }
+        return await shipTrack(mmsi, env, allow, span);
       }
       return json({ error: 'Not found. Try /aircraft or /vessels.' }, 404, allow);
     } catch (e) {
@@ -309,25 +320,48 @@ async function vessels(q, env, allow) {
 // for a ship and [time, lat, lon, height (m) or null, on the ground 1/0] for
 // an aircraft, oldest first. No track at all is an empty list, not an error.
 
-/** A ship's AIS track for the last SHIP_TRACK_MIN minutes, from BarentsWatch's historic API. */
-async function shipTrack(mmsi, env, allow) {
+/**
+ * A ship's AIS track from BarentsWatch's historic API: the last
+ * SHIP_TRACK_MIN minutes, or a span asked for (`span`, { from, to } in ms)
+ * — a whole day's path is asked for as four such spans, so no one answer is
+ * too long to read within the free plan's CPU time.
+ */
+async function shipTrack(mmsi, env, allow, span = null) {
   if (!hasBarentsWatch(env)) {
     return json({ error: 'Ship tracks need a BarentsWatch AIS client on the relay.', configured: false }, 501, allow);
   }
-  const key = `v:${mmsi}`;
+  const key = span ? `v:${mmsi}:${span.from}-${span.to}` : `v:${mmsi}`;
   let body = recallTrack(key);
   if (!body) {
-    const to = Date.now(), from = to - SHIP_TRACK_MIN * 60000;
+    const to = span?.to ?? Date.now(), from = span?.from ?? to - SHIP_TRACK_MIN * 60000;
     let res = await signedGet('bw', env, `${BW_TRACKS_URL}/${mmsi}/${isoUtc(from)}/${isoUtc(to)}`);
     // Should the time span ever be refused, the last 24 hours, cut here.
     if (res.status === 400) res = await signedGet('bw', env, `${BW_TRACKS_24H_URL}/${mmsi}`);
     let points = [];
-    if (res.ok) points = shipPoints(await readJson(res), from);
+    // A long span is thinned to about one point a minute.
+    const step = Math.max(TRACK_STEP_S, Math.round((to - from) / 1000 / SPAN_POINTS));
+    if (res.ok) points = shipPoints(await readJson(res), from, to, step, span ? SPAN_POINTS + 40 : TRACK_MAX);
     else if (res.status !== 404) throw new RelayError(`BarentsWatch answered HTTP ${res.status}.`);
-    body = { source: 'BarentsWatch', mmsi: Number(mmsi), points };
+    // A span says so, so the app can tell this relay from one before spans.
+    body = { source: 'BarentsWatch', mmsi: Number(mmsi), points, ...(span ? { span } : {}) };
     rememberTrack(key, body);
   }
   return json({ ...body, served: Date.now() }, 200, allow, TRACK_TTL_S);
+}
+
+/**
+ * from and to (ms) of a ship's span: null when neither is given, false when
+ * they are not a span of up to SPAN_MAX_H hours in the last HISTORY_DAYS
+ * days. Whole minutes, so two viewers asking share an answer.
+ */
+function readSpan(url) {
+  const p = url.searchParams;
+  if (!p.has('from') && !p.has('to')) return null;
+  const minute = (k) => (p.get(k)?.trim() ? Math.round(Number(p.get(k)) / 60000) * 60000 : NaN);
+  const from = minute('from'), to = minute('to'), now = Date.now();
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return false;
+  if (to - from > SPAN_MAX_H * 3600000 || from < now - HISTORY_DAYS * 86400000 || to > now + 300000) return false;
+  return { from, to };
 }
 
 /** BarentsWatch's "2026-12-14T16:30:00+00:00": seconds, and UTC spelt out. */
@@ -335,15 +369,15 @@ function isoUtc(ms) {
   return `${new Date(ms).toISOString().slice(0, 19)}+00:00`;
 }
 
-function shipPoints(list, since) {
+function shipPoints(list, since, until = Infinity, stepS = TRACK_STEP_S, max = TRACK_MAX) {
   const pts = [];
   for (const v of Array.isArray(list) ? list : []) {
     const t = Date.parse(v?.msgtime);
     const lat = v?.latitude, lon = v?.longitude;
-    if (!(t >= since) || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
+    if (!(t >= since) || t > until || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
     pts.push([t, round5(lat), round5(lon)]);
   }
-  return thinTrack(pts);
+  return thinTrack(pts, stepS, max);
 }
 
 /**
@@ -352,15 +386,16 @@ function shipPoints(list, since) {
  * it flew straight and level (at least one every 15 minutes) and close
  * where it turned or climbed, so the line between them is the path flown.
  * Only the last AIR_TRACK_MIN minutes are passed on, starting from the
- * waypoint just before them.
+ * waypoint just before them — or, with `whole`, the whole flight. One
+ * question to OpenSky serves both for a minute (each costs credits).
  */
-async function aircraftTrack(hex, env, allow) {
+async function aircraftTrack(hex, env, allow, whole = false) {
   if (!hasOpenSky(env)) {
     return json({ error: 'Aircraft tracks need an OpenSky API client on the relay.', configured: false }, 501, allow);
   }
   const key = `a:${hex}`;
-  let body = recallTrack(key);
-  if (!body) {
+  let flight = recallTrack(key);
+  if (!flight) {
     const res = await signedGet('osn', env, `${OSN_TRACKS_URL}?icao24=${hex}&time=0`);
     if (res.status === 429) {
       // The day's credits are spent: say how long to wait, so the app stops asking.
@@ -371,15 +406,24 @@ async function aircraftTrack(hex, env, allow) {
       }, 429, allow);
     }
     let points = [];
-    if (res.ok) points = aircraftPoints(await readJson(res), Date.now() - AIR_TRACK_MIN * 60000);
+    if (res.ok) points = aircraftPoints(await readJson(res), -Infinity, WHOLE_MAX);
     else if (res.status !== 404) throw new RelayError(`OpenSky answered HTTP ${res.status}.`);
-    body = { source: 'OpenSky Network', hex, points };
-    rememberTrack(key, body);
+    flight = { points };
+    rememberTrack(key, flight);
   }
-  return json({ ...body, served: Date.now() }, 200, allow, TRACK_TTL_S);
+  const points = whole ? flight.points : lastStretch(flight.points, Date.now() - AIR_TRACK_MIN * 60000).slice(-TRACK_MAX);
+  return json({ source: 'OpenSky Network', hex, points, ...(whole ? { whole: true } : {}), served: Date.now() }, 200, allow, TRACK_TTL_S);
 }
 
-function aircraftPoints(data, since) {
+/** From the waypoint just before `since` on: the line into that stretch starts where it was. */
+function lastStretch(pts, since) {
+  let first = pts.findIndex(p => p[0] >= since);
+  if (first === -1) first = pts.length;
+  return pts.slice(Math.max(0, first - 1));
+}
+
+/** A flight's waypoints, oldest first, from the one just before `since` (the newest `max`). */
+function aircraftPoints(data, since, max = TRACK_MAX) {
   const pts = [];
   for (const w of Array.isArray(data?.path) ? data.path : []) {
     if (!Array.isArray(w)) continue;
@@ -389,24 +433,22 @@ function aircraftPoints(data, since) {
     pts.push([t, round5(lat), round5(lon), alt, w[5] ? 1 : 0]);
   }
   pts.sort((a, b) => a[0] - b[0]);
-  let first = pts.findIndex(p => p[0] >= since);
-  if (first === -1) first = pts.length;
-  return pts.slice(Math.max(0, first - 1)).slice(-TRACK_MAX);
+  return lastStretch(pts, since).slice(-max);
 }
 
-/** Oldest first; reports closer together than TRACK_STEP_S thinned out, the newest kept. */
-function thinTrack(pts) {
+/** Oldest first; reports closer together than `stepS` thinned out, the newest kept. */
+function thinTrack(pts, stepS = TRACK_STEP_S, max = TRACK_MAX) {
   pts.sort((a, b) => a[0] - b[0]);
   const out = [];
   for (const p of pts) {
     const last = out[out.length - 1];
-    if (last && p[0] - last[0] < TRACK_STEP_S * 1000) {
+    if (last && p[0] - last[0] < stepS * 1000) {
       if (p === pts[pts.length - 1]) out[out.length - 1] = p;
       continue;
     }
     out.push(p);
   }
-  return out.slice(-TRACK_MAX);
+  return out.slice(-max);
 }
 
 const round5 = (x) => Math.round(x * 1e5) / 1e5;

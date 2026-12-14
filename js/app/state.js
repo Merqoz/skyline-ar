@@ -40,8 +40,6 @@ export const TRAFFIC_FRAME_MS = 250;     // moving targets redraw at 4 fps when 
 
 /** Terrain height for placing a ship on a lake or a plane on its airfield. */
 export const groundAt = (lat, lon, dist) => store.trySample(lat, lon, zoomForDistance(dist));
-/** Where a target has been since the view opened: the line drawn behind it. */
-export const trailOf = (id) => traffic.trailOf(id);
 export const camera = new Camera($('cam'));
 export const location = new LocationTracker();
 
@@ -92,6 +90,9 @@ export const app = {
   peekTimer: 0,
   detail: null,          // subject of the open card
   lastPick: null,        // { s, at }: the subject whose card opened last, for the big map to show
+  wholePath: null,       // { id, kind, points, source }: one aircraft's or ship's whole path, shown (wholepath.js)
+  islands: null,         // the view's islands found as land (islands.js), for the crosshair
+  wholePathAsk: null,    // { id, busy } while it is asked for, { id, error } when that failed
   detailAbort: null,
   lightCache: new Map(), // subject + day → sunlight worked out from there
   pendingLook: null,     // face this bearing when the next 3D view opens

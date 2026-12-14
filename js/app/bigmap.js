@@ -103,6 +103,8 @@ const devScene = () => {
     selectedId: renderer.selectedId ?? (mapSpot?.kind === 'peak' ? mapSpot.id : null),
     ways: mapWays(),
     layers: noGps.layers?.map ? [noGps.layers.map] : [],
+    // An aircraft's or ship's whole path, asked for on its card: the times along it.
+    wholePath: app.wholePath ? { id: app.wholePath.id, points: app.wholePath.line ?? app.wholePath.points } : null,
   };
 };
 /** How much of the map's bottom the card covers, so the scale bar sits above it. */
@@ -335,6 +337,28 @@ export function showOnMap(s) {
     return;
   }
   openDevMap({ focus: s });
+}
+
+/**
+ * A whole path just fetched (wholepath.js): the big map framed on all of it
+ * and on you, the aircraft or ship ringed but not followed, so the frame
+ * stays on the path. Opened from the card, ✕ goes back to it.
+ */
+export async function showPathOnMap(s, points) {
+  const step = Math.max(1, Math.floor(points.length / 300));
+  const frame = points.filter((_, i) => i % step === 0);
+  frame.push(points[points.length - 1]);
+  if (app.pos) frame.push(app.pos);
+  if (devMap.isOpen) {
+    ui.closeDetail();
+    focusTraffic(s);
+  } else {
+    await openDevMap({ focus: s });
+  }
+  if (!devMap.isOpen) return;
+  mapFocus.follow = false;
+  syncFollowButton();
+  devMap.frameTo(frame, { pad: mapPad(), maxZoom: 13 });
 }
 
 /** Ring and follow an aircraft or ship on the open map, framed with you. */

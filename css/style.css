@@ -638,6 +638,15 @@ button { cursor: pointer; }
 .dt-lighttext span { display: block; }
 .dt-lighttext .muted { color: var(--stone); }
 
+/* an aircraft's or ship's whole path: the button and what it found */
+.dt-path { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.dt-path.hidden { display: none; }
+.dt-path .chip-btn { flex: 0 0 auto; }
+.dt-path .chip-btn[aria-pressed="true"] { border-color: var(--alpenglow); color: var(--alpenglow); }
+.dt-path .chip-btn:disabled { opacity: .55; }
+.dt-path-text { margin: 0; font-size: 13px; line-height: 1.4; color: var(--stone); }
+.dt-path-text.warn { color: #ffb4a8; }
+
 .dt-where {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--hairline);

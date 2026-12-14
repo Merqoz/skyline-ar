@@ -788,8 +788,9 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
     pts.push(S(t.pos.lat, t.pos.lon));
     // darker lines on a light map: the glyphs keep their outline either way
     const rgb = !light || t.emergency ? trafficRGB(t) : t.kind === 'vessel' ? '20,100,155' : '52,62,82';
-    strokeTrail(ctx, pts, { rgb, top: 0.95, width: 2, halo: !light });
+    strokeTrail(ctx, pts, { rgb, top: 0.95, width: t.whole ? 2.4 : 2, halo: !light, floor: t.whole ? 0.45 : 0.1 });
   }
+  if (scene.wholePath) drawPathTimes(ctx, scene.wholePath, S, placed, light, w, h);
   for (const t of traffic ?? []) {
     const s = S(t.pos.lat, t.pos.lon);
     if (s.x < -20 || s.y < -20 || s.x > w + 20 || s.y > h + 20) continue;
@@ -882,6 +883,68 @@ function drawSummit(ctx, p, s, { w, h, light, named, placed, hits, hidden, selec
 }
 
 const boxesMeet = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/** 14:05, on this phone's clock. */
+const hhmm = (ms) => {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+
+// Between the marks on a whole path: about ten along it, on the clock's
+// round numbers — every 5 minutes on a short flight, every 2 hours on a day at sea.
+const PATH_STEPS_MIN = [5, 10, 15, 30, 60, 120, 180, 240, 360];
+
+/**
+ * The times along a whole path (scene.wholePath: { points, start }, points
+ * oldest first with `at`): where it was at each round time, a dot and the
+ * time, and where the path starts, its time in bold. A time that would land
+ * on a name already lettered is left out; its dot stays.
+ */
+export function pathMarks(points) {
+  if (!points?.length) return [];
+  const t0 = points[0].at, t1 = points[points.length - 1].at;
+  const span = Math.max(0, t1 - t0);
+  const stepMin = PATH_STEPS_MIN.find(m => span / (m * 60000) <= 10) ?? PATH_STEPS_MIN[PATH_STEPS_MIN.length - 1];
+  const step = stepMin * 60000;
+  const off = -new Date(t0).getTimezoneOffset() * 60000;     // round numbers on the local clock
+  const marks = [{ at: t0, start: true }];
+  for (let t = Math.ceil((t0 + off) / step) * step - off; t < t1; t += step) {
+    if (t - t0 > step * 0.3) marks.push({ at: t });
+  }
+  let i = 0;
+  for (const m of marks) {
+    while (i < points.length - 2 && points[i + 1].at < m.at) i++;
+    const a = points[i], b = points[Math.min(i + 1, points.length - 1)];
+    const f = b.at > a.at ? clamp((m.at - a.at) / (b.at - a.at), 0, 1) : 0;
+    m.lat = a.lat + (b.lat - a.lat) * f;
+    m.lon = a.lon + (b.lon - a.lon) * f;
+    m.label = hhmm(m.at);
+  }
+  return marks;
+}
+
+function drawPathTimes(ctx, path, S, placed, light, w, h) {
+  const ink = light ? '30,36,46' : '244,241,234';
+  for (const m of pathMarks(path.points)) {
+    const s = S(m.lat, m.lon);
+    if (s.x < -12 || s.y < -12 || s.x > w + 12 || s.y > h + 12) continue;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, m.start ? 4 : 2.8, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(${ink},1)`;
+    ctx.strokeStyle = light ? 'rgba(255,255,255,0.9)' : 'rgba(8,10,13,0.85)';
+    ctx.lineWidth = 1.4;
+    ctx.fill();
+    ctx.stroke();
+    const font = m.start ? '700 11px "Martian Mono", ui-monospace, monospace' : '500 10px "Martian Mono", ui-monospace, monospace';
+    ctx.font = font;
+    const tw = ctx.measureText(m.label).width;
+    const box = { x: s.x + 6, y: s.y - 13, w: tw + 4, h: 15 };
+    if (box.x + box.w > w - 4 || placed.some(o => boxesMeet(o, box))) continue;
+    placed.push(box);
+    label(ctx, m.label, s.x + 7, s.y - 2, `rgba(${ink},${m.start ? 1 : 0.92})`, font, 'left',
+      light ? 'rgba(255,255,255,0.85)' : 'rgba(8,10,13,0.75)');
+  }
+}
 
 const ON_MARK_PX = 9;     // a tap this close to a mark is on it, whatever name lies over it
 

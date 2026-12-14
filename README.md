@@ -51,6 +51,7 @@ skyline-ar/
 │   │   ├── points.js       your own points
 │   │   ├── sunbar.js       the sun and its time slider
 │   │   ├── trafficui.js    live traffic's settings, status and side notes
+│   │   ├── wholepath.js    an aircraft's or ship's whole path, asked for on its card
 │   │   ├── bigmap.js       the small and the big map, search, base maps
 │   │   ├── waysflow.js     trails and roads: fetched when switched on, draped with each view
 │   │   └── controls.js     touch, the small map's gestures, height buttons, keyboard
@@ -70,6 +71,7 @@ skyline-ar/
 │   ├── falsepeaks.js       a summit hidden behind a top of its own mountain, named on that top
 │   ├── truepeaks.js        which summits get a name: true peaks on the line you see, one per crowd of small tops
 │   ├── placenames.js       towns, islands, fjords, sounds, lakes: reading them, visibility
+│   ├── islands.js          islands found as land in the view's own terrain: main ones, what is seen, what you aim at
 │   ├── ways.js             trails and roads: the open map's tiles around you, draped on the terrain, in sight
 │   ├── mvt.js              reading vector map tiles (just what the trails and roads need)
 │   ├── photoview.js        the photo-like 3D view: a WebGL2 shader over the horizon's own ray samples
@@ -117,14 +119,15 @@ skyline-ar/
     ├── peakpack.test.mjs     the summit pack: index, tiles a circle needs, gzip, stale and missing packs, 44 checks
     ├── placepack.test.mjs    the place pack: two layers, each kind's reach, GeoNames credit on cards, packs beside the app, 53 checks
     ├── placenames.test.mjs   towns, islands, fjords and lakes: the answer, a boat in a fjord, a lake at its own height, a switch per kind, 40 checks
+    ├── islands.test.mjs      islands found as land on a synthetic coast: main ones, a name point behind another island, two names on one mass, the crosshair on a slope, 34 checks
     ├── photoview.test.mjs    the photo-like view without a GPU: snow line, ray schedule, the per-pixel lookup, 23 checks
-    ├── cards.test.mjs        every word and figure on the cards and the tag beside the crosshair, 177 checks
-    ├── status.test.mjs       the Settings status lines for names, trails and roads, and live traffic, and what Test found, word for word, 62 checks
-    ├── traffic.test.mjs      traffic feed, trails and where each one was before the view opened, motion and visibility, 155 checks
-    ├── relay.test.mjs        the relay against fake upstreams, ship and aircraft tracks too, 85 checks
+    ├── cards.test.mjs        every word and figure on the cards and the tag beside the crosshair, an island found by its land, 184 checks
+    ├── status.test.mjs       the Settings status lines for names, trails and roads, and live traffic, and what Test found, word for word, 63 checks
+    ├── traffic.test.mjs      traffic feed, trails and where each one was before the view opened, the whole path, motion and visibility, 173 checks
+    ├── relay.test.mjs        the relay against fake upstreams, ship and aircraft tracks and whole paths too, 96 checks
     ├── render.test.mjs       headless draw test, side notes, trails and roads too, 57 scenarios
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
-    ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, 162 checks
+    ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, the times along a whole path, 168 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
     ├── nogps.test.mjs        tracking without GPS on a synthetic fjord: motion filter, sensor, camera contour, snow, fixes, a run found by itself, 91 checks
     ├── integration.test.mjs  mocked-network data flow (npm test)
@@ -133,7 +136,9 @@ skyline-ar/
                               Settings, the big map, keys, leaving and starting again, Kartverket's
                               names first, and standing in when the name servers are busy, trails
                               and roads, the map opening on what you looked at, the name switches,
-                              a ship through a relay: its trail from before the view opened, its own page
+                              a ship through a relay: its trail from before the view opened, its own page,
+                              its whole path; islands on a second coast: main ones, one named where it is
+                              seen, the crosshair on its slope, every island on a switch
                               (npm run test:browser)
 ```
 
@@ -264,6 +269,21 @@ stretch of sea between two islands, or between an island and the mainland
 letter the water; in Norway the lakes too (to 20 km), each at its own
 height. Seen from a boat everything stands on the horizon, so names stack
 upwards there.
+
+**Islands: the main ones, or every one.** Out on a coast like Helgeland's,
+with thousands of named islands and skerries, only the **main islands** are
+named — those with at least 2 km² of their own land in reach (Dønna,
+Alsten, Vega, Herøy…). **Every island and islet**, under **Islands**, names
+all of them again. An island is named **wherever you see it**: when the spot
+its name stands on is out of sight — behind its own mountain, or another
+island in front — the name goes on the part of the island you do see, and
+the crosshair on any of its slopes says which island it is (a tap gives its
+tag and card, like any name). The app finds each island's land in the
+terrain model itself: ground above the sea that hangs together, wholly
+within reach, carrying the island's name. Islands in lakes and the
+mainland are never named this way, and far out, two islands closer than the
+terrain model's step there (a narrow sound 40 km off) run together — each
+name then takes the ground nearest its own spot.
 
 **A summit hidden behind its own false peak is still named** — the true-peak
 rule above leaves these be. From below, a
@@ -651,7 +671,14 @@ where it is in words ("In the air 26.4 km to the north-east, heading
 south-west"), height, speed and climb, or for a ship its speed, course,
 status and destination. **Show on map** opens the big map on it (see
 above); **Live tracker** follows an aircraft on the feed's own website, and
-**MyShipTracking** opens a ship's own page there, found by its MMSI. The
+**MyShipTracking** opens a ship's own page there, found by its MMSI.
+**Whole path** shows everywhere it has been — a ship's last 24 hours, an
+aircraft's whole flight since take-off — as its line in the view and on
+the big map, which opens framed on all of it with the time marked along it
+(where it started in bold, then every so often on the clock's round
+numbers: every ten minutes on a short flight, every few hours on a day at
+sea). The card then says since when and how far; the same button hides it.
+It needs the relay's latest code, and for aircraft its OpenSky client. The
 card keeps itself up to date while it is open, and
 while it is open the compass map rings it in rose — or, if it is further
 out than the compass map reaches, puts a rose pip on the rim in its
@@ -746,9 +773,9 @@ OpenSky Network API client:
     "Trails start where each one was before you opened the view."
 
 **Updating the relay.** When the app needs more of the relay than the copy
-you deployed (version 2 adds the tracks behind the trails), open the
-Worker → **Edit code**, replace everything with the new
-[`relay/worker.js`](relay/worker.js) and **Deploy**. Your secrets stay where
+you deployed (version 2 adds the tracks behind the trails, version 3 the
+whole path), open the Worker → **Edit code**, replace everything with the
+new [`relay/worker.js`](relay/worker.js) and **Deploy**. Your secrets stay where
 they are. Until then everything works as before, trails start when the view
 opens, and **Test** says the relay's code is out of date.
 
@@ -802,6 +829,11 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
   they run out, aircraft trails start when the view opens until OpenSky says
   they are back. OpenSky's data is for research and non-commercial use, and
   the card names it as the source of the trail.
+- **A whole path** is asked for only when you press the button: a ship's
+  day as four questions of six hours each (so no one answer is too long for
+  the relay to read in the free plan's CPU time), thinned to a point a
+  minute; an aircraft's flight as one question to OpenSky, the same answer
+  its trail came from if that was within the minute.
 - **Free-plan limits.** Cloudflare's free plan allows 100,000 requests a day
   and 10 ms of CPU time per request. One phone with both kinds switched on
   makes about 480 requests an hour, plus one for each ship or aircraft that
@@ -875,7 +907,23 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    lands on a mountainside is left out rather than lettered there. Each is
    anchored on its ground (sea level for water) and counts as seen when a
    line of sight reaches a little above it — a town's roofs, an islet's
-   rocks, a mast on the fjord. When you move, the list in hand is re-tested
+   rocks, a mast on the fjord. **Islands** are also found as land
+   (`js/islands.js`): the heights the horizon march read along every ray
+   (1 200 rays, 26–260 m steps) form a polar grid, and ground above 0.5 m
+   that hangs together across it is one land mass — flooded from cell to
+   cell along each ray and between neighbouring rays. A mass wholly within
+   reach is an island; the island names whose spots lie on it (or within
+   250 m of it) name it, an islet's name only where no island's is, and
+   where it carries two islands' names each takes the ground nearest its
+   spot. A mass that runs out of reach is named only by one island's name,
+   and only when it is under 2 500 km² in reach and leaves reach along less
+   than 90° of the edge — otherwise it is the mainland. The same sight rule
+   as the skyline marks the cells in view; an island whose name spot is out
+   of sight is lettered in the middle of the widest stretch of rays it is
+   seen on, halfway up what is seen there, and the crosshair's point on the
+   ground (the pick behind “tap the mountain”) is looked up in the grid.
+   Main islands are those with 2 km² of their own land in reach.
+   When you move, the list in hand is re-tested
    from the new spot at once; a new list is asked for when the old circle
    no longer covers the view — once you have stopped for a moment, so
    jumping about the map asks once, for where you stop — and that question
@@ -1181,7 +1229,7 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1540 checks: maths, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~1610 checks: maths, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
 npm run test:browser   # the app itself in a headless browser, 68 checks (once: npm install, then npx playwright install chromium)
 ```
@@ -1237,6 +1285,8 @@ npm run test:browser   # the app itself in a headless browser, 68 checks (once: 
 | "Ships: the relay works for aircraft but failed on the ship list" | It most likely ran out of CPU time reading the ship list — see "Free-plan limits" under [Live aircraft and ships](#live-aircraft-and-ships). If so, the Worker's logs in the Cloudflare dashboard show requests ending in a CPU-limit error. |
 | Live traffic: "Paste the new relay code into it for trails that start where each one was before you opened the view" | The Worker runs an older `relay/worker.js`. Open it → **Edit code**, paste in the new file, **Deploy**, then tap **Test**. Everything else works meanwhile. |
 | Aircraft trails start when the view opens, ships' don't | Aircraft tracks need an OpenSky client on the relay (`OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET`); without one, **Test** says so. With one, OpenSky may have no track for a low flyer, or the day's credits may be spent. |
+| "Whole path": "The relay's code is older than the app" | The Worker runs a relay from before 1.28. Paste the new `relay/worker.js` into it (**Edit code** → **Deploy**). |
+| An island I can see is not named | Only the main islands (2 km² of land in reach and more) are named unless **Every island and islet** is on. Far out, an island separated from the mainland by a very narrow sound can run together with it, and the mainland is never named. |
 | The ship button opened a map, not the ship | Builds before 1.27 linked ships to MarineTraffic, which no longer opens a ship from its MMSI. Update the app: **MyShipTracking** opens the ship's own page. |
 | An aircraft I can hear isn't drawn | No receiver hears it, or it doesn't broadcast ADS-B; it won't be on globe.airplanes.live either. Low flyers in valleys are often missed. |
 | The big map shows terrain only, and says so | It could not fetch the map style: no connection, or OpenFreeMap is down. The shading still works from cached elevation tiles. |

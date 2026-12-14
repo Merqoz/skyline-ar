@@ -24,13 +24,14 @@ export function trafficRGB(t) {
  * a few strokes per trail (short enough that a circling helicopter still
  * fades along its circle). Runs end square, so where two meet their
  * translucent ends do not overlap into a bright dot. All the dark halos go
- * down before any of the lines.
+ * down before any of the lines. `floor` is how much of `top` the tail
+ * keeps: a whole path fades less than a trail, so all of it can be read.
  */
-export function strokeTrail(ctx, pts, { rgb, top = 0.7, width = 1.5, maxJump = Infinity, halo = true } = {}) {
+export function strokeTrail(ctx, pts, { rgb, top = 0.7, width = 1.5, maxJump = Infinity, halo = true, floor = 0.1 } = {}) {
   const n = pts.length;
   if (n < 2) return 0;
   const RUN = 8;
-  const alphaAt = (i) => { const f = i / (n - 1); return top * (0.1 + 0.9 * f * f); };
+  const alphaAt = (i) => { const f = i / (n - 1); return top * (floor + (1 - floor) * f * f); };
   const ok = (p, q) => p && q && Math.hypot(q.x - p.x, q.y - p.y) <= maxJump;
   const runs = [];
   let i = 1;
