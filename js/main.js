@@ -2496,9 +2496,15 @@ $('btnDmGo').onclick = () => viewFromMarker();
 $('btnDmGps').onclick = () => backToGps();
 $('btnMapExpand').onclick = () => openDevMap();
 
+// Set up once: a second session (after ✕) reuses these. Without the guard,
+// each new session added another copy, so one tap on ↑ climbed 50 m, then
+// 75 m, and the M key toggled the map twice, back to where it was.
+let mapGesturesBound = false;
 function startMapGestures() {
+  if (mapGesturesBound) return;
+  mapGesturesBound = true;
   const map = $('map');
-  let dragging = false, moved = 0, downAt = null;
+  let dragging = false, downAt = null;
 
   const toPin = (e) => {
     const rect = map.getBoundingClientRect();
@@ -2518,7 +2524,7 @@ function startMapGestures() {
       return;
     }
     try { map.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
-    dragging = true; moved = 0;
+    dragging = true;
     downAt = { x: e.clientX, y: e.clientY };
     if (app.mode === 'virtual') minimap.pin = toPin(e);
     $('mapHint').classList.add('gone');
@@ -2527,7 +2533,6 @@ function startMapGestures() {
 
   map.addEventListener('pointermove', (e) => {
     if (!dragging) return;
-    moved++;
     if (app.mode === 'virtual') minimap.pin = toPin(e);
     invalidate();
   });
@@ -2592,8 +2597,10 @@ function startMapGestures() {
       else devMap.handleKey(e);
       return;
     }
-    if (app.mode !== 'virtual' && 'wasdqe'.includes(e.key.toLowerCase())) return;
     const k = e.key.toLowerCase();
+    // In camera view you are where you stand: no walking or flying by key
+    // (W A S D, the arrows, Q and E), only in the 3D view.
+    if (app.mode !== 'virtual' && /^(?:[wasdqe]|arrow(?:up|down|left|right))$/.test(k)) return;
     const far = e.shiftKey ? 4 : 1;
     const stride = Math.max(250, settings.maxDist * 0.02) * far;
     const head = app.lastResult?.heading ?? 0;
