@@ -8,9 +8,10 @@ import { settings } from '../config.js';
 import { DEG } from '../geo.js';
 import { PhotoView } from '../photoview.js';
 import { placeTraffic } from '../traffic.js';
-import { $, TRAFFIC_FRAME_MS, app, camera, canvas, groundAt, renderer, traffic, trailOf, ui } from './state.js';
+import { $, TRAFFIC_FRAME_MS, app, camera, canvas, groundAt, renderer, traffic, ui } from './state.js';
 import { updateAim } from './cards.js';
 import { drawMap } from './bigmap.js';
+import { lineBehind } from './wholepath.js';
 
 // Render-on-change: the loop only redraws when the view moved or something
 // below called invalidate(). Cuts battery drain massively on a still phone.
@@ -72,7 +73,7 @@ export function startLoop() {
       renderer.insets.bottom = bottomInset();
       app.trafficAt = t;
       renderer.traffic = live
-        ? placeTraffic(traffic.items(), app.horizon, Date.now(), groundAt, settings.showTrails ? trailOf : null)
+        ? placeTraffic(traffic.items(), app.horizon, Date.now(), groundAt, lineBehind)
         : [];
       app.lastResult = renderer.render({ basis, focal, mode, settings });
       updateAim();

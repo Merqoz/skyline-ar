@@ -344,6 +344,7 @@ export function placeTraffic(items, h, t, groundAt, trailOf) {
       age: Math.max(0, (t - it.at) / 1000),
       trail,
       trailFrom: trail ? pts.from ?? null : null,     // who gave the stretch from before the view opened
+      whole: !!(trail && pts.whole),                  // the line is its whole path, asked for on its card
     });
   }
   out.sort((a, b) => b.dist - a.dist);
@@ -420,6 +421,10 @@ const trackQuery = (it) => (it.kind === 'aircraft'
 // Two at a time, nearest first: a view with fifty targets has all their
 // pasts in a few seconds without a burst of fifty requests.
 const HISTORY_PARALLEL = 2;
+
+/** How far back a ship's whole path goes (an aircraft's is its flight). */
+export const WHOLE_HOURS = 24;
+const OLD_RELAY = 'The relay’s code is older than the app: paste the new relay code into it (see the README).';
 
 // ---- polling the relay -------------------------------------------------------------
 
@@ -604,6 +609,59 @@ export class TrafficFeed {
     tr.unshift(...before);
     if (source) tr.from = source;
     return true;
+  }
+
+  /**
+   * Everything the relay can say about where one aircraft or ship has
+   * been: a ship's last `hours` (asked for as six-hour spans, two at a
+   * time, so no one answer is too long for the relay to read), an
+   * aircraft's whole flight since it took off or came into range. Resolves
+   * to { points, source } — points oldest first on this phone's clock,
+   * joined to what has been heard live since — and throws an Error whose
+   * message the card can show.
+   */
+  async wholePath(it, { hours = WHOLE_HOURS } = {}) {
+    const kind = it.kind === 'aircraft' ? 'aircraft' : 'vessels';
+    if (!this.relay) throw new Error('Live traffic needs your relay — see Settings.');
+    const q = trackQuery(it);
+    if (!q) throw new Error(kind === 'aircraft' ? 'It sends no ICAO address to look its path up by.' : 'It sends no MMSI to look its path up by.');
+    const urls = [];
+    if (kind === 'aircraft') {
+      urls.push(`${this.relay}/aircraft/track?${q}&whole=1`);
+    } else {
+      const to = Math.ceil(this.now() / 60000) * 60000, span = 6 * 3600000;
+      for (let k = 0; k * 6 < hours; k++) urls.push(`${this.relay}/vessels/track?${q}&from=${to - (k + 1) * span}&to=${to - k * span}`);
+    }
+    const parts = [];
+    let source = null;
+    const ask = async (url) => {
+      let res, body;
+      try {
+        res = await this.fetch(url, { cache: 'no-store', signal: timeoutSignal(20000) });
+        body = await res.json().catch(() => null);
+      } catch (e) {
+        throw new Error(describe(e));
+      }
+      if (res.status === 404) throw new Error(OLD_RELAY);
+      if (res.status === 501) {
+        throw new Error(kind === 'aircraft'
+          ? 'A flight’s path needs an OpenSky client on the relay — see the README.'
+          : 'A ship’s path needs a BarentsWatch client on the relay.');
+      }
+      if (res.status === 429) throw new Error('OpenSky has no credits left for now — try again later.');
+      if (!res.ok) throw new Error(body?.error ?? `The relay answered HTTP ${res.status}.`);
+      // A relay from before whole paths answers with the last minutes instead, and says nothing of it.
+      if (!(kind === 'aircraft' ? body?.whole : body?.span)) throw new Error(OLD_RELAY);
+      source ??= body?.source ?? null;
+      parts.push(readTrack(body, this.now()));
+    };
+    for (let i = 0; i < urls.length; i += 2) await Promise.all(urls.slice(i, i + 2).map(ask));
+    const seen = new Set();
+    const points = parts.flat().sort((a, b) => a.at - b.at).filter(p => !seen.has(p.at) && seen.add(p.at));
+    // Joined to the positions heard live since the last of them.
+    const last = points[points.length - 1]?.at ?? -Infinity;
+    for (const p of this.trails.get(it.id) ?? []) if (p.at > last && !p.past) points.push({ ...p, view: undefined });
+    return { points, source };
   }
 
   configure({ relay, aircraft, vessels, trails = true }) {

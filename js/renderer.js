@@ -1409,7 +1409,8 @@ export class Renderer {
       pts.push(head && { x: head.x, y: head.y, hidden: it.hidden });
       const sel = this.selectedTrafficId === it.id;
       strokeTrail(ctx, pts, {
-        rgb: trafficRGB(it), top: sel ? 0.95 : 0.8, width: sel ? 2.2 : 1.7, maxJump: w * 0.9,
+        rgb: trafficRGB(it), top: sel || it.whole ? 0.95 : 0.8, width: sel || it.whole ? 2.2 : 1.7, maxJump: w * 0.9,
+        floor: it.whole ? 0.45 : 0.1,
       });
     }
   }

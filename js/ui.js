@@ -287,6 +287,7 @@ export class UI {
     $('btnDetailClose').onclick = () => this.closeDetail();
     $('btnDtPrimary').onclick = () => this.onDetailAction?.(this._primaryId);
     $('btnDtGo').onclick = () => this.onDetailAction?.(this._goId ?? 'go');
+    $('btnDtPath').onclick = () => this.onDetailAction?.('path');
     $('btnDtShare').onclick = () => this.onDetailAction?.('share');
     $('btnCopyCoords').onclick = () => this.onDetailAction?.('copy');
 
@@ -515,7 +516,21 @@ export class UI {
     this._fillDetail(v);
   }
 
+  /** The row on an aircraft's or ship's card that shows its whole path (null: no row). */
+  setDetailPath(p) {
+    $('dtPath').classList.toggle('hidden', !p);
+    if (!p) return;
+    const b = $('btnDtPath');
+    b.querySelector('span').textContent = p.label;
+    b.disabled = !!p.busy;
+    b.setAttribute('aria-pressed', String(!!p.shown));
+    const t = $('dtPathText');
+    t.textContent = p.text ?? '';
+    t.classList.toggle('warn', !!p.error);
+  }
+
   _fillDetail(v) {
+    this.setDetailPath(v.path ?? null);
     $('dtSituation').textContent = nb(v.situation);
     this._fillEle($('dtEle'), v.ele, v.approx, v.unit);
     $('dtRel').textContent = nb(v.rel ?? '');
@@ -721,9 +736,15 @@ export class UI {
     this._lightText(m.lines.map(text => ({ text: nb(text) })));
   }
 
-  /** Small tops are kinds of peak: no peaks, no say — and every small top, none without small tops. */
+  /**
+   * Small tops are kinds of peak: no peaks, no say — and every small top,
+   * none without small tops. Every island and islet: none without islands.
+   */
   _syncNameSwitches() {
-    const on = { chkHills: settings.showLabels, chkEveryTop: settings.showLabels && settings.showHills !== false };
+    const on = {
+      chkHills: settings.showLabels, chkEveryTop: settings.showLabels && settings.showHills !== false,
+      chkAllIslands: settings.showIslands !== false,
+    };
     for (const [id, enabled] of Object.entries(on)) {
       const el = $(id);
       if (!el) continue;
@@ -749,6 +770,7 @@ export class UI {
     this.syncEye();
     $('chkHills').checked = settings.showHills !== false;
     $('chkEveryTop').checked = !!settings.everySmallTop;
+    $('chkAllIslands').checked = !!settings.allIslands;
     e.selNames.value = settings.namesSource === 'osm' ? 'osm' : 'kartverket';
     $('chkPhoto').checked = settings.photoTerrain !== false;
     $('chkTowns').checked = settings.showTowns !== false;
@@ -793,6 +815,11 @@ export class UI {
       saveSettings();
       this.onSettingsChanged?.('peaks');
     };
+    $('chkAllIslands').onchange = () => {
+      settings.allIslands = $('chkAllIslands').checked;
+      saveSettings();
+      this.onSettingsChanged?.('places');
+    };
     e.selNames.onchange = () => {
       settings.namesSource = e.selNames.value === 'osm' ? 'osm' : 'kartverket';
       saveSettings();
@@ -817,6 +844,7 @@ export class UI {
       $(id).onchange = () => {
         settings[key] = $(id).checked;
         saveSettings();
+        this._syncNameSwitches();
         this.onSettingsChanged?.('places');
       };
     }

@@ -28,6 +28,7 @@
 
 import { bearing, haversine } from './geo.js';
 import { apparentAngle, horizonAngleAt, isPeakVisible } from './horizon.js';
+import { islandsOf } from './islands.js';
 import { behindSkyline, displayName, pickTags } from './peaks.js';
 
 /** How far you can move before the names are asked for again (main.js keeps to it). */
@@ -154,17 +155,25 @@ const now = () => (globalThis.performance?.now?.() ?? Date.now());
  * `layers` says which kinds are wanted ({ towns, islands, fjords, sounds,
  * lakes, coast }, each on unless false); `towns` and `sea` set the towns and
  * every layer on the water at once.
+ *
+ * Islands are also found as land (islands.js): one whose name point is out
+ * of sight is still named when enough of its land is seen — on that part
+ * (`byLand`) — and with `allIslands` false only the main islands are named
+ * at all. The answer carries the islands as `.islands`, for the crosshair.
  */
-export async function annotatePlaces(raw, store, horizon, { layers = {}, towns, sea, maxTrace = 900 } = {}) {
+export async function annotatePlaces(raw, store, horizon, { layers = {}, towns, sea, maxTrace = 900, allIslands = true } = {}) {
   const { lat, lon, obsElev, maxDist } = horizon;
   const list = [];
   const on = { ...layers };
   if (towns !== undefined) on.towns = towns;
   if (sea !== undefined) for (const l of ['islands', 'fjords', 'sounds', 'lakes', 'coast']) on[l] = sea;
+  const isl = on.islands !== false ? islandsIn(raw, horizon) : null;
 
   for (const p of raw ?? []) {
     const k = PLACE_KINDS[p.kind];
     if (!k || on[k.layer] === false) continue;
+    const isle = k.layer === 'islands' ? isl?.info(p.id) ?? null : null;
+    if (k.layer === 'islands' && !allIslands && !isle?.main) continue;
     const dist = haversine(lat, lon, p.lat, p.lon);
     if (dist < 250 || dist > Math.min(maxDist, k.showM)) continue;
     const dem = await store.sample(p.lat, p.lon, dist);
@@ -174,6 +183,7 @@ export async function annotatePlaces(raw, store, horizon, { layers = {}, towns, 
     const sightElev = ground + k.lift;
     list.push({
       ...p,
+      ...(isle ? { isle } : {}),
       group: k.group,
       rank: k.rank,
       water: !!k.water,
@@ -207,5 +217,33 @@ export async function annotatePlaces(raw, store, horizon, { layers = {}, towns, 
     p.visible = await isPeakVisible(store, lat, lon, obsElev, { ele: p.sightElev, dist: p.dist, az: p.az });
   }
 
-  return kept.filter(p => p.visible);
+  // An island whose name point is out of sight, behind its own mountain or
+  // another island, but whose land is in view: named on the part you see.
+  for (const p of kept) {
+    const seen = p.isle?.seen;
+    if (p.visible || !seen) continue;
+    Object.assign(p, { visible: true, byLand: true, az: seen.az, angle: seen.angle, sightAngle: seen.angle, dist: seen.dist });
+  }
+
+  const out = kept.filter(p => p.visible);
+  out.islands = isl;
+  return out;
+}
+
+/**
+ * The view's islands (islands.js), named by every island and islet name in
+ * reach — each name once (a node and an outline of one island are one).
+ */
+function islandsIn(raw, horizon) {
+  if (!horizon.rayH) return null;
+  const { lat, lon, maxDist } = horizon;
+  const names = [];
+  for (const p of raw ?? []) {
+    if (p.kind !== 'island' && p.kind !== 'islet') continue;
+    const dist = haversine(lat, lon, p.lat, p.lon);
+    if (dist < 250 || dist > maxDist) continue;
+    names.push({ ...p, dist, az: bearing(lat, lon, p.lat, p.lon), rank: PLACE_KINDS[p.kind].rank });
+  }
+  names.sort((a, b) => a.rank - b.rank || (a.area === b.area ? 0 : a.area ? 1 : -1) || a.dist - b.dist);
+  return islandsOf(horizon, dedupePlaces(names));
 }

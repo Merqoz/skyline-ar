@@ -241,6 +241,23 @@ console.log('relay — where a ship has been (BarentsWatch historic AIS)');
   r = await get(w, '/vessels/track?mmsi=258000004', { env });
   b = await r.json();
   ok(r.status === 200 && b.points.length === 2 && b.points[0][1] === 63.2, 'a refused time span falls back to the last 24 hours, cut to the last 35 minutes');
+  // A span of a day's path: one of four six-hour questions.
+  const spanTo = Math.floor(now / 60000) * 60000, spanFrom = spanTo - 6 * 3600000;
+  const day = [];
+  for (let s = 0; s <= 6 * 3600; s += 5) day.push({ mmsi: 259139000, latitude: 63 + s * 1e-5, longitude: 9 + s * 1e-5, msgtime: new Date(spanFrom + s * 1000).toISOString() });
+  let spanAsked = null;
+  routes.unshift([u => u.includes(`/historic/tracks/259139000/${new Date(spanFrom).toISOString().slice(0, 19)}`), (u) => { spanAsked = u; return jsonRes(day); }]);
+  r = await get(w, `/vessels/track?mmsi=259139000&from=${spanFrom}&to=${spanTo}`, { env });
+  b = await r.json();
+  eq(r.status, 200, 'a six-hour span of a ship’s path is served');
+  ok(spanAsked?.endsWith(`/259139000/${new Date(spanFrom).toISOString().slice(0, 19)}+00:00/${new Date(spanTo).toISOString().slice(0, 19)}+00:00`),
+    'BarentsWatch is asked for exactly that span');
+  ok(b.points.length >= 340 && b.points.length <= 400 && b.points.every((q, i) => i === 0 || q[0] - b.points[i - 1][0] >= 60000 || i === b.points.length - 1),
+    `thinned to about one point a minute (${b.points.length})`);
+  ok(b.span?.from === spanFrom && b.span?.to === spanTo, 'and the answer says which span it is (a relay from before spans would not)');
+  eq((await get(w, `/vessels/track?mmsi=259139000&from=${spanTo}&to=${spanFrom}`, { env })).status, 400, 'a span that ends before it starts is refused');
+  eq((await get(w, `/vessels/track?mmsi=259139000&from=${spanTo - 7 * 3600000}&to=${spanTo}`, { env })).status, 400, 'and one longer than six hours');
+  eq((await get(w, `/vessels/track?mmsi=259139000&from=${now - 15 * 86400000}&to=${now - 15 * 86400000 + 3600000}`, { env })).status, 400, 'and one older than BarentsWatch keeps');
   on(u => u.includes('/historic/tracks/258000003/'), () => new Response('down', { status: 503 }));
   r = await get(w, '/vessels/track?mmsi=258000003', { env });
   b = await r.json();
@@ -301,6 +318,12 @@ console.log('relay — where an aircraft has been (OpenSky Network)');
 
   await get(w, '/aircraft/track?hex=4ac9e1', { env });
   eq(asked, 1, 'asked for again within a minute it comes from memory');
+  r = await get(w, '/aircraft/track?hex=4ac9e1&whole=1', { env });
+  b = await r.json();
+  eq(b.points.length, 7, 'with whole=1, the whole flight: every waypoint since take-off');
+  eq(b.whole, true, 'saying it is the whole flight');
+  ok(b.points[0][4] === 1 && b.points[0][3] === null, 'starting on the runway');
+  eq(asked, 1, 'from the same answer, so it costs no more credits');
 
   on(u => u.includes('icao24=478f21'), () => jsonRes({ icao24: '478f21', path: [[s(30), 60.19, 11.1, null, 0, true], [s(29), 60.19, 11.11, null, 90, true]] }));
   r = await get(w, '/aircraft/track?hex=478f21', { env });

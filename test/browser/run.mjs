@@ -14,7 +14,7 @@ import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { serve } from './server.mjs';
-import { terrariumTile, height } from './terrain.mjs';
+import { terrariumTile, height, COAST, coastAt, coastTile } from './terrain.mjs';
 import { writeTile, toTileUnits } from '../mvt-write.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -100,22 +100,24 @@ const json = (body) => ({ status: 200, contentType: 'application/json', headers:
 /**
  * A page of the app. names: 'ok' — the name server answers; 'busy' — it
  * says 429. kv: 'ok' — Kartverket's services answer; 'down' — they cannot
- * be reached. `asked` counts what was asked where.
+ * be reached. `asked` counts what was asked where. `terrain`, `view` and
+ * `overpass` put the page somewhere else: its tiles, where it stands, and
+ * what the name server says there.
  */
-async function openApp({ names = 'ok', kv = 'ok' } = {}) {
+async function openApp({ names = 'ok', kv = 'ok', terrain = terrariumTile, view = VIEW, overpass = NAMES } = {}) {
   const asked = { overpass: 0, kommuner: 0, sted: 0, tilejson: 0, tiles: 0 };
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', timezoneId: 'Europe/Oslo' });
   // Nothing leaves the machine (routes added later are tried first).
   await ctx.route((url) => !url.href.startsWith(site.url), (r) => r.abort());
   await ctx.route('**/terrarium/**', (r) => {
     const [, z, x, y] = /terrarium\/(\d+)\/(\d+)\/(\d+)/.exec(r.request().url());
-    return r.fulfill({ status: 200, contentType: 'image/png', body: terrariumTile(+z, +x, +y) });
+    return r.fulfill({ status: 200, contentType: 'image/png', body: terrain(+z, +x, +y) });
   });
   await ctx.route('**/api/interpreter', (r) => {
     asked.overpass++;
     return names === 'busy'
       ? r.fulfill({ status: 429, contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: 'busy' })
-      : r.fulfill(json(NAMES));
+      : r.fulfill(json(overpass));
   });
   if (kv === 'ok') await ctx.route('https://api.kartverket.no/kommuneinfo/v1/fylkerkommuner*', (r) => {
     asked.kommuner++;
@@ -144,7 +146,7 @@ async function openApp({ names = 'ok', kv = 'ok' } = {}) {
   const page = await ctx.newPage();
   page.asked = asked;
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto(`${site.url}/?debug=1&lat=${VIEW.lat}&lon=${VIEW.lon}`, { waitUntil: 'load' });
+  await page.goto(`${site.url}/?debug=1&lat=${view.lat}&lon=${view.lon}`, { waitUntil: 'load' });
   return page;
 }
 
@@ -534,7 +536,7 @@ try {
     const u = new URL(r.request().url());
     relayAsked.push(u.pathname + u.search);
     const now = Date.now();
-    if (u.pathname === '/') return r.fulfill(json({ ok: true, relay: 'skylinear-traffic', version: 2, aircraft: true, vessels: true, tracks: { aircraft: false, vessels: true } }));
+    if (u.pathname === '/') return r.fulfill(json({ ok: true, relay: 'skylinear-traffic', version: 3, aircraft: true, vessels: true, tracks: { aircraft: false, vessels: true } }));
     if (u.pathname === '/aircraft') return r.fulfill(json({ source: 'airplanes.live', globe: 'https://globe.airplanes.live/', now, served: now, ac: [] }));
     if (u.pathname === '/vessels') {
       return r.fulfill(json({ source: 'BarentsWatch', served: now, vessels: [{ mmsi: SHIP.mmsi, name: 'MS TESTFJORD', lat: SHIP.lat, lon: SHIP.lon,
@@ -542,8 +544,18 @@ try {
     }
     if (u.pathname === '/vessels/track') {
       const points = [];
-      for (let k = 210; k >= 1; k--) points.push([now - 5000 - k * 10000, SHIP.lat - k * 0.00002, SHIP.lon - k * 0.0012]);
-      return r.fulfill(json({ source: 'BarentsWatch', mmsi: SHIP.mmsi, served: now, points }));
+      if (u.searchParams.has('from')) {
+        // A span of its day: a point a minute, steaming east all along.
+        const from = Number(u.searchParams.get('from')), to = Math.min(Number(u.searchParams.get('to')), now - 5000);
+        for (let t = from; t <= to; t += 60000) {
+          const k = (now - 5000 - t) / 10000;
+          points.push([t, SHIP.lat - k * 0.00002, SHIP.lon - k * 0.0012]);
+        }
+      } else {
+        for (let k = 210; k >= 1; k--) points.push([now - 5000 - k * 10000, SHIP.lat - k * 0.00002, SHIP.lon - k * 0.0012]);
+      }
+      const span = u.searchParams.has('from') ? { from: Number(u.searchParams.get('from')), to: Number(u.searchParams.get('to')) } : undefined;
+      return r.fulfill(json({ source: 'BarentsWatch', mmsi: SHIP.mmsi, served: now, points, span }));
     }
     if (u.pathname === '/aircraft/track') return r.fulfill({ ...json({ error: 'Aircraft tracks need an OpenSky API client on the relay.', configured: false }), status: 501 });
     return r.fulfill({ ...json({ error: 'Not found.' }), status: 404 });
@@ -589,6 +601,71 @@ try {
   await inApp(tPage, () => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
   await tPage.click('#btnDtGo');
   eq((await inApp(tPage, () => window.__opened.join())), `https://www.myshiptracking.com/vessels/mmsi-${SHIP.mmsi}`, 'which opens the ship’s own page, found by its MMSI');
+
+  // Its whole path: the last 24 hours, on the big map with the times along it.
+  ok(/last 24 hours/.test(await inApp(tPage, () => document.getElementById('dtPathText').textContent)) &&
+     (await inApp(tPage, () => document.querySelector('#btnDtPath span').textContent)) === 'Whole path', 'the card offers its whole path');
+  await tPage.click('#btnDtPath');
+  await tPage.waitForFunction(() => (window.__skylinear.app.wholePath?.points.length ?? 0) > 1000, null, { timeout: 20000 });
+  const whole = await inApp(tPage, (id) => {
+    const S = window.__skylinear, w = S.app.wholePath, t = S.renderer.traffic.find(q => q.id === id);
+    return { n: w.points.length, first: w.points[0].at, drawn: t?.trail?.length ?? 0, whole: !!t?.whole,
+      onMap: S.devMap.isOpen && S.devMap.getScene().wholePath?.points.length, card: !document.getElementById('detailSheet').classList.contains('hidden') };
+  }, `v:${SHIP.mmsi}`);
+  const spansAsked = relayAsked.filter(q => q.startsWith('/vessels/track') && q.includes('from='));
+  ok(spansAsked.length === 4, `asked for as four six-hour spans (${spansAsked.length})`);
+  ok(Date.now() - whole.first > 23.9 * 3600000, `reaching back a day (${((Date.now() - whole.first) / 3600000).toFixed(1)} h)`);
+  ok(whole.whole && whole.drawn >= whole.n, `drawn as the ship’s line, all ${whole.drawn} points of it`);
+  ok(whole.onMap > 1000 && !whole.card, 'the big map shows it, with the times along it, framed on the whole path');
+  await tPage.waitForTimeout(1500);                       // the map settles on its new frame
+  const shipNow = await inApp(tPage, (id) => {
+    const S = window.__skylinear, t = S.renderer.traffic.find(q => q.id === id);
+    const p = S.devMap.screenOf(t.pos.lat, t.pos.lon), r = document.getElementById('devMap').getBoundingClientRect();
+    return { x: r.left + p.x, y: r.top + p.y };
+  }, `v:${SHIP.mmsi}`);
+  await tPage.mouse.click(shipNow.x, shipNow.y);
+  await tPage.waitForFunction(() => !document.getElementById('detailSheet').classList.contains('hidden'), null, { timeout: 10000 });
+  await tPage.waitForTimeout(300);
+  const pathRow = await inApp(tPage, () => ({ label: document.querySelector('#btnDtPath span').textContent, text: document.getElementById('dtPathText').textContent }));
+  ok(pathRow.label === 'Hide whole path' && /^Since \d\d:\d\d( yesterday)?, [\d.]+ km\./.test(pathRow.text), `the card says so: “${pathRow.text}”`);
+  await tPage.click('#btnDtPath');
+  ok(await inApp(tPage, () => window.__skylinear.app.wholePath === null), 'and hides it again');
+
+  console.log('islands: the main ones, named where you see them; every one on a switch');
+  const isleNames = { elements: [
+    { type: 'node', id: 101, ...coastAt(0, 12000), tags: { place: 'island', name: 'Storøya' } },
+    { type: 'node', id: 102, ...coastAt(0, 7000), tags: { place: 'island', name: 'Framøya' } },
+    { type: 'node', id: 103, ...coastAt(4000, 3000), tags: { place: 'islet', name: 'Skjæret' } },
+  ] };
+  const iPage = await openApp({ kv: 'down', terrain: coastTile, view: COAST, overpass: isleNames });
+  await iPage.click('#btnVirtual');
+  await hudUp(iPage);
+  await iPage.waitForFunction(() => window.__skylinear.renderer.places?.some(p => p.name === 'Storøya'), null, { timeout: 60000 });
+  const isles = await inApp(iPage, () => window.__skylinear.renderer.places.map(p => ({ name: p.name, byLand: !!p.byLand, az: p.az, angle: p.angle })));
+  const stor = isles.find(p => p.name === 'Storøya');
+  ok(stor.byLand, `Storøya, its name point hidden behind Framøya, is named on the part of it in sight (${stor.az.toFixed(1)}°)`);
+  ok(isles.some(p => p.name === 'Framøya' && !p.byLand), 'Framøya, its point in sight, where its name stands');
+  ok(!isles.some(p => p.name === 'Skjæret'), 'the skerry is left out: main islands only, unless asked');
+  // Its other flank, well away from its name: the crosshair on its land names it
+  // (once the view has settled: the crosshair waits two seconds after it opens).
+  await iPage.waitForFunction(() => performance.now() > window.__skylinear.app.cardArmedAt, null, { timeout: 10000 });
+  const other = 360 - stor.az;
+  await setView(iPage, other, stor.angle);
+  await iPage.waitForTimeout(700);
+  await tapView(iPage);
+  await waitTag(iPage, 'Storøya');
+  ok(await inApp(iPage, () => window.__skylinear.app.aimed?.byLand === true && window.__skylinear.renderer.selectedPlaceId === 'n101'),
+    `aimed at its other flank (${other.toFixed(1)}°), away from its name, a tap names Storøya — found by its land`);
+  await iPage.click('#btnSettings');
+  await iPage.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
+  ok(!(await inApp(iPage, () => document.getElementById('chkAllIslands').checked)), 'Settings: “Every island and islet” is there, off');
+  await iPage.click('#chkAllIslands');
+  await iPage.waitForFunction(() => window.__skylinear.renderer.places?.some(p => p.name === 'Skjæret'), null, { timeout: 20000 });
+  ok(true, 'switched on, the skerry is named too');
+  await iPage.click('#chkIslands');
+  ok(await inApp(iPage, () => document.getElementById('chkAllIslands').disabled), 'with islands off, “Every island and islet” has no say');
+  await iPage.click('#chkIslands');
+  await iPage.click('#btnCloseSettings');
 
   ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {

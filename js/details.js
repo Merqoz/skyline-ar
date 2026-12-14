@@ -75,6 +75,18 @@ export function placeSubject(p) {
   };
 }
 
+/**
+ * An island under the crosshair, found by its land (islands.js): the card
+ * is the island's, the distance and direction those of the ground aimed at
+ * — its name may stand well inland, out of sight.
+ */
+export function islandSubject(p, at) {
+  return {
+    ...placeSubject({ ...p, lat: at.lat, lon: at.lon, dist: at.dist, az: at.az, angle: at.angle, ele: at.elev, sightElev: at.elev, visible: true }),
+    byLand: true,
+  };
+}
+
 const article = (word) => (/^[aeiou]/i.test(word) ? 'An' : 'A');
 const people = (n) => `${Math.round(n).toLocaleString('en-US').replace(/,/g, '\u2009')} people`;
 
@@ -329,6 +341,24 @@ export function trafficDetail(s) {
   return `${bits.join(', ')}${s.destination ? `, bound for ${s.destination}` : ''}`;
 }
 
+/** How far along a path of { lat, lon } points, in metres. */
+export function pathLength(pts) {
+  let m = 0;
+  for (let i = 1; i < pts.length; i++) m += haversine(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon);
+  return m;
+}
+
+/** When a path starts, as a clock says it: 14:05 today, 18:42 yesterday, or Mon 14:05 before that. */
+export function sinceWords(ms, now = Date.now()) {
+  const d = new Date(ms), today = new Date(now);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(today) - day(d)) / 86400000);
+  if (days <= 0) return hm;
+  if (days === 1) return `${hm} yesterday`;
+  return `${d.toLocaleDateString('en-GB', { weekday: 'short' })} ${hm}`;
+}
+
 /**
  * Where to see more, and where the numbers came from. A ship's page is
  * found by its MMSI on MyShipTracking; MarineTraffic no longer opens a ship
@@ -368,6 +398,11 @@ export function peakSource(s) {
 
 /** Where a town's or a water's name came from, for the foot of its card. */
 export function placeSource(s) {
+  if (s.byLand) {
+    const by = s.source === 'kartverket' ? 'Kartverket’s place-name register (© Kartverket, CC BY 4.0)'
+      : s.source === 'geonames' ? 'GeoNames (CC BY 4.0)' : 'OpenStreetMap';
+    return `Name from ${by}. The ground you aimed at is the island’s: the terrain model shows land all the way to where its name stands.`;
+  }
   if (s.source === 'kartverket') {
     const what = KV_TYPE_WORDS[s.tags?.ssrType];
     return `Name from Kartverket’s place-name register${what ? `, which lists it as ${what}` : ''} (© Kartverket, CC BY 4.0), ` +

@@ -17,6 +17,7 @@ import { openPoiDraft, openPoiForEdit } from './points.js';
 import { sameDay, sunMoment } from './sunbar.js';
 import { pointAt, select } from './cards.js';
 import { closeDevMap, devMapOpen, showOnMap } from './bigmap.js';
+import { toggleWholePath } from './wholepath.js';
 
 ui.onDetailClosed = () => {
   const s = app.detail;
@@ -151,6 +152,8 @@ ui.onDetailAction = (id) => {
     shareSubject(s);
   } else if (id === 'onmap') {
     showOnMap(s);
+  } else if (id === 'path') {
+    toggleWholePath(s);
   } else if (id === 'tracker') {
     const link = trafficLinks(s)[0];
     if (link) window.open(link.href, '_blank', 'noopener');

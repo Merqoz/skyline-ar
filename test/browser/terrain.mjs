@@ -3,6 +3,7 @@
 // served as Terrarium PNG tiles, so the app runs its whole pipeline with no
 // network. (The same terrain the earlier checks used.)
 import zlib from 'node:zlib';
+import { Buffer } from 'node:buffer';
 
 function crc32(buf) {
   let c, crc = 0xffffffff;
@@ -57,23 +58,46 @@ export function height(lat, lon) {
   return Math.max(0, h);
 }
 
-const cache = new Map();
-/** The Terrarium tile z/x/y, as PNG bytes. */
-export function terrariumTile(z, x, y) {
-  const key = `${z}/${x}/${y}`;
-  if (cache.has(key)) return cache.get(key);
-  const N = 256, scale = 256 * Math.pow(2, z);
-  const buf = Buffer.alloc(N * N * 3);
-  for (let py = 0; py < N; py++) {
-    const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y * N + py) / scale))) * 180 / Math.PI;
-    for (let px = 0; px < N; px++) {
-      const lon = ((x * N + px) / scale) * 360 - 180;
-      const v = Math.round(height(lat, lon)) + 32768;
-      const o = (py * N + px) * 3;
-      buf[o] = (v >> 8) & 0xff; buf[o + 1] = v & 0xff; buf[o + 2] = 0;
+/** Terrarium tiles z/x/y of a height function, as PNG bytes (each made once). */
+function tilesOf(heightAt) {
+  const cache = new Map();
+  return (z, x, y) => {
+    const key = `${z}/${x}/${y}`;
+    if (cache.has(key)) return cache.get(key);
+    const N = 256, scale = 256 * Math.pow(2, z);
+    const buf = Buffer.alloc(N * N * 3);
+    for (let py = 0; py < N; py++) {
+      const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y * N + py) / scale))) * 180 / Math.PI;
+      for (let px = 0; px < N; px++) {
+        const lon = ((x * N + px) / scale) * 360 - 180;
+        const v = Math.round(heightAt(lat, lon)) + 32768;
+        const o = (py * N + px) * 3;
+        buf[o] = (v >> 8) & 0xff; buf[o + 1] = v & 0xff; buf[o + 2] = 0;
+      }
     }
-  }
-  const out = png(N, N, buf);
-  cache.set(key, out);
-  return out;
+    const out = png(N, N, buf);
+    cache.set(key, out);
+    return out;
+  };
 }
+
+/** The Terrarium tile z/x/y of the massif and fjord, as PNG bytes. */
+export const terrariumTile = tilesOf(height);
+
+// A second coast, for the islands: on the Helgeland coast, the mainland to
+// the south of where you stand, and out on the sea a big island (Storøya)
+// with a taller one (Framøya) in front of its middle, and a skerry.
+export const COAST = { lat: 65.9, lon: 12.15 };
+const KX = 111320 * Math.cos(COAST.lat * Math.PI / 180), KY = 110540;
+/** A point on the coast, metres east (x) and north (y) of where you stand. */
+export const coastAt = (x, y) => ({ lat: COAST.lat + y / KY, lon: COAST.lon + x / KX });
+export function coastHeight(lat, lon) {
+  const x = (lon - COAST.lon) * KX, y = (lat - COAST.lat) * KY;
+  const cone = (cx, cy, r, top) => {
+    const d = Math.hypot(x - cx, y - cy);
+    return d < r ? 2 + (top - 2) * (1 - d / r) : -Infinity;
+  };
+  const sea = y < 200 ? 10 + (200 - y) * 0.05 : -20;
+  return Math.max(sea, cone(0, 12000, 2500, 300), cone(0, 7000, 1000, 502), cone(4000, 3000, 250, 8));
+}
+export const coastTile = tilesOf(coastHeight);

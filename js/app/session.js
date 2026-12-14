@@ -185,6 +185,9 @@ export function stopSession() {
   renderer.setPlaces([]);
   stopWays();
   app.lastPick = null;
+  app.wholePath = null;
+  app.wholePathAsk = null;
+  app.islands = null;
   renderer.selectedPlaceId = null;
   app.namesAttempts = 0;
   renderer.setHorizon(null);

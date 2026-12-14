@@ -75,8 +75,8 @@ export const KV_PLACE_SETS = [
 const PLACE_OF = {
   'by': { kind: 'city' }, 'tettsted': { kind: 'town' }, 'tettbebyggelse': { kind: 'village' },
   'bygdelag (bygd)': { kind: 'village' }, 'grend': { kind: 'hamlet' },
-  'øy i sjø': { kind: 'island' }, 'øygruppe i sjø': { kind: 'island' }, 'øy': { kind: 'island' },
-  'holme i sjø': { kind: 'islet' }, 'holmegruppe i sjø': { kind: 'islet' }, 'holme': { kind: 'islet' },
+  'øy i sjø': { kind: 'island' }, 'øygruppe i sjø': { kind: 'island' }, 'øy': { kind: 'island', inland: true },
+  'holme i sjø': { kind: 'islet' }, 'holmegruppe i sjø': { kind: 'islet' }, 'holme': { kind: 'islet', inland: true },
   'fjord': { kind: 'fjord' }, 'sund i sjø': { kind: 'strait' }, 'sund': { kind: 'strait', inland: true },
   'vik i sjø': { kind: 'bay' }, 'våg i sjø': { kind: 'bay' }, 'vik': { kind: 'bay', inland: true },
   'nes i sjø': { kind: 'cape' }, 'halvøy i sjø': { kind: 'cape' }, 'nes': { kind: 'cape' }, 'halvøy': { kind: 'cape' },
