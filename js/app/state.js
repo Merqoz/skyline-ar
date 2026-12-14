@@ -17,6 +17,16 @@ import { UI } from '../ui.js';
 
 export const $ = (id) => document.getElementById(id);
 
+/**
+ * For a promise whose failure must not stop the app but must not vanish
+ * without a trace either: `.catch(logFailure('drawing your points'))` writes
+ * a labelled warning to the console and resolves to `value`.
+ */
+export const logFailure = (what, value) => (e) => {
+  console.warn(`[SkylineAR] ${what} failed:`, e?.message ?? e);
+  return value;
+};
+
 export const ui = new UI();
 export const canvas = $('view');
 export const renderer = new Renderer(canvas);

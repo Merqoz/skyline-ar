@@ -8,7 +8,7 @@ import { clamp, destPoint, haversine } from '../geo.js';
 import { computeHorizon, planTiles } from '../horizon.js';
 import { OrientationTracker } from '../sensors.js';
 import { declination, modelValidity } from '../geomagnetic.js';
-import { app, minimap, noGps, renderer, store, traffic, ui } from './state.js';
+import { app, logFailure, minimap, noGps, renderer, store, traffic, ui } from './state.js';
 import { invalidate } from './loop.js';
 import { loadNames, namesCover, peaksCover, placesWanted, reAnnotatePeaks, reAnnotatePlaces } from './nameflow.js';
 import { refreshPois } from './points.js';
@@ -121,7 +121,7 @@ export async function recomputeView({ lat, lon, eye, why } = {}) {
     minimap.pin = null;
     applyDeclination();
     updateSun({ full: true });
-    refreshPois(myEpoch).catch(() => {});
+    refreshPois(myEpoch).catch(logFailure('drawing your points'));
     invalidate();
 
     // Peaks are positioned relative to the observer, so they must be
@@ -131,10 +131,10 @@ export async function recomputeView({ lat, lon, eye, why } = {}) {
     // good, if the peak service is down) — and the new area is fetched.
     // Towns and water names likewise: re-tested from here at once, and
     // asked for again when the list in hand stops short of the new view.
-    if (placesWanted()) reAnnotatePlaces().catch(() => {});
+    if (placesWanted()) reAnnotatePlaces().catch(logFailure('marking the visible places'));
     if (!namesCover(target.lat, target.lon)) loadNames(target.lat, target.lon, { settle: true });
     if (peaksCover(target.lat, target.lon)) await reAnnotatePeaks(myEpoch);
-    else reAnnotatePeaks(myEpoch, { quiet: true }).catch(() => {});
+    else reAnnotatePeaks(myEpoch, { quiet: true }).catch(logFailure('marking the visible summits'));
   } catch (e) {
     if (e?.name !== 'AbortError' && myEpoch === app.epoch) {
       ui.toast(`Could not recompute from there: ${e.message ?? e}`, { error: true });

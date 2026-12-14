@@ -321,7 +321,7 @@ function describeDevMarker(m) {
   // One fine tile tells how high the ground is there.
   store.sample(m.lat, m.lon, 0).then((elev) => {
     if (ask === markerAsk) $('dmCoords').textContent = `${coords}, ground ${fmtElev(elev)}`;
-  }).catch(() => {});
+  }).catch(() => { /* offline: the coordinates stand alone */ });
 }
 
 /** Stand at the marker. In camera view it stands in for GPS until Back to GPS. */

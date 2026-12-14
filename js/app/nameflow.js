@@ -13,8 +13,9 @@ import { fetchNames } from '../names.js';
 import { SummitPack } from '../peakpack.js';
 import { PlacePack } from '../placepack.js';
 import { PLACE_MARGIN_M, annotatePlaces } from '../placenames.js';
-import { app, renderer, store, ui } from './state.js';
+import { app, logFailure, renderer, store, ui } from './state.js';
 import { invalidate } from './loop.js';
+import { clockAt, MISSING, namesStatus } from '../status.js';
 
 // ---- names: summits, small tops, towns and the names on the water --------------
 //
@@ -39,7 +40,7 @@ export const peakCache = new PeakCache({ max: PEAK_CACHE_AREAS });           // 
 const placeCache = new PeakCache({ kind: 'places', max: PEAK_CACHE_AREAS });
 export const namesCache = new PeakCache({ kind: 'names', max: PEAK_CACHE_AREAS });     // summits, asked without places
 export const namesPCache = new PeakCache({ kind: 'namesp', max: PEAK_CACHE_AREAS });   // summits and places, one answer
-dropOldPeakCaches().catch(() => {});
+dropOldPeakCaches().catch(logFailure('clearing old saved names'));
 const NAMES_SETTLE_MS = 1500;    // after a move, wait this long for the next one
 const NAMES_ATTEMPTS = 6;        // requests turned away (about 3 per server, at their pace) before only a move or ⟳ asks
 
@@ -122,13 +123,13 @@ async function savedNames(w) {
   const shift = { maxShift: PLACE_MARGIN_M - 250 };
   const tries = w.places ? [[namesPCache, shift], [namesCache, {}]] : [[namesCache, {}], [namesPCache, {}]];
   for (const [cache, extra] of tries) {
-    const a = await cache.find({ ...w, ...extra }).catch(() => null);
+    const a = await cache.find({ ...w, ...extra }).catch(logFailure('reading saved names', null));
     if (a) return { ...a, withPlaces: cache === namesPCache };
   }
-  const pk = await peakCache.find(w).catch(() => null);
+  const pk = await peakCache.find(w).catch(logFailure('reading saved names', null));
   if (!pk) return null;
   if (!w.places) return { ...pk, places: [], withPlaces: false };
-  const pl = await placeCache.find({ ...w, unnamed: false, ...shift }).catch(() => null);
+  const pl = await placeCache.find({ ...w, unnamed: false, ...shift }).catch(logFailure('reading saved names', null));
   if (!pl) return null;
   return { ...pk, places: pl.places, withPlaces: true, fresh: pk.fresh && pl.fresh,
     radius: Math.min(pk.radius, pl.radius), at: Math.min(pk.at, pl.at) };
@@ -212,7 +213,7 @@ async function namesFor(w) {
         // What the packs gave goes up while the rest waits; the summits are
         // kept, so a walk back finds them.
         const part = joinNames(w, summits, places, null);
-        if (summits) (part.withPlaces ? namesPCache : namesCache).put(part).catch(() => {});
+        if (summits) (part.withPlaces ? namesPCache : namesCache).put(part).catch(logFailure('saving names'));
         if (app.running && app.pos && circleCovers({ ...part, unnamed: true }, app.pos.lat, app.pos.lon)) {
           await useNames(part, { saved: false, peaks: !!summits });
         }
@@ -227,31 +228,18 @@ async function namesFor(w) {
   app.namesTrouble = null;
   app.namesTold = false;
   // Saved either way: a later visit, or a walk back, finds it at once.
-  (ans.withPlaces ? namesPCache : namesCache).put(ans).catch(() => {});
+  (ans.withPlaces ? namesPCache : namesCache).put(ans).catch(logFailure('saving names'));
   if (!answerUseful(ans)) return;
   await useNames(ans, { saved: false });
 }
 
 /** "14:05", or "01:00 tomorrow" — when the next question may go. */
-const clock = (t) => {
-  const d = new Date(t);
-  const hm = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-  return d.toDateString() === new Date().toDateString() ? hm : `${hm} tomorrow`;
-};
-
 /**
  * The servers would not answer, or asked for a pause: say so, and ask again
  * when they allow it — until NAMES_ATTEMPTS requests in a row were turned
  * away. A question held back here (a pause still running, or the day's
  * questions used up) cost the servers nothing and is not counted.
  */
-const MISSING = {
-  names: { what: 'Names', also: '' },
-  peaks: { what: 'Peak names', also: ' — peak names are missing' },
-  places: { what: 'Town and island names', also: ' — town and island names are missing' },
-  unnamed: { what: 'Unnamed tops', also: ' — unnamed tops are missing' },
-};
-
 function namesTrouble(e, { saved, missing = 'names' }) {
   console.warn('[SkylineAR] names:', e?.message ?? e);
   const kind = e?.kind ?? 'failed';                 // 'failed' | 'resting' | 'cap'
@@ -265,12 +253,12 @@ function namesTrouble(e, { saved, missing = 'names' }) {
   // With some names up from our own packs, say only what is missing.
   const { what } = MISSING[missing] ?? MISSING.names;
   if (kind === 'cap') {
-    if (!app.namesTold) tell(`Today’s questions to the name servers are used up — new places get ${missing === 'names' ? 'names' : what.toLowerCase()} from ${clock(retryAt)}. Places you have seen before keep theirs.`, 7000);
+    if (!app.namesTold) tell(`Today’s questions to the name servers are used up — new places get ${missing === 'names' ? 'names' : what.toLowerCase()} from ${clockAt(retryAt)}. Places you have seen before keep theirs.`, 7000);
   } else if (!more) {
     tell(`${what} are still unavailable — the name servers are busy. Tap ⟳ later; places you have seen before keep their names.`, 7000);
     return;
   } else if (!app.namesTold) {
-    tell(`${what} didn’t load — the name servers are busy. Asking again at ${clock(retryAt)}${missing === 'names' ? '; the contour works meanwhile' : ''}.`, 6000);
+    tell(`${what} didn’t load — the name servers are busy. Asking again at ${clockAt(retryAt)}${missing === 'names' ? '; the contour works meanwhile' : ''}.`, 6000);
   }
   clearTimeout(app.namesRetryTimer);
   app.namesRetryTimer = setTimeout(() => {
@@ -280,43 +268,16 @@ function namesTrouble(e, { saved, missing = 'names' }) {
 
 /** One line in Settings on where the names came from (or why they did not). */
 export function showPeakStatus() {
-  const i = app.peakInfo;
-  const T = app.namesTrouble;
-  let text = '';
-  if (i?.source) {
-    const when = new Date(i.at);
-    const today = new Date().toDateString() === when.toDateString();
-    const stamp = today
-      ? when.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-      : when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-    text = `${i.named.toLocaleString('en-US').replace(/,/g, ' ')} named summits within ${Math.round((app.peakArea?.radius ?? 0) / 1000)} km, ` +
-      `from OpenStreetMap via ${i.source}${i.saved ? `, saved ${stamp}` : ` at ${stamp}`}.`;
-    if (T?.saved) text += ' A fresh copy could not be had just now.';
-  }
-  const pl = app.placeInfo;
-  if (placesWanted() && pl?.count != null) {
-    const from = /GeoNames/.test(pl.source ?? '') ? `, from ${pl.source}` : '';
-    text += pl.count === 0 ? ` No towns, islands or fjords named around${from}.`
-      : ` ${pl.count.toLocaleString('en-US').replace(/,/g, ' ')} ${pl.count === 1 ? 'name' : 'names'} of towns, islands and fjords around${from}.`;
-  }
-  if (T && !T.saved) {
-    const missing = (MISSING[T.missing] ?? MISSING.names).also;
-    text += T.kind === 'cap' ? ` Today’s questions to the name servers are used up${missing}.`
-      : T.kind === 'resting' ? ` The name servers asked for a pause${missing}.`
-      : ` The name servers did not answer (${T.error})${missing}.`;
-    text += T.retryAt ? ` Asking again at ${clock(T.retryAt)}.` : ' Tap ⟳ to try again later.';
-  }
-  const P = app.packTrouble;
-  if (P && summitPack.enabled) {
-    text += ` The summit pack at ${summitPack.host()} could not be read (${P.error}), so the name servers were asked for the summits too.`;
-  }
-  const PP = app.placePackTrouble;
-  if (PP && placePack.enabled && placesWanted()) {
-    text += ` The place pack at ${placePack.host()} could not be read (${PP.error}), so the name servers were asked for the places too.`;
-  }
-  const st = overpass.state();
-  text += ` ${st.count} of ${st.cap} questions to the name servers today (one per new area; answers are kept for two months).`;
-  ui.setPeakStatus(text.trim());
+  ui.setPeakStatus(namesStatus({
+    summits: app.peakInfo,
+    radiusM: app.peakArea?.radius ?? 0,
+    trouble: app.namesTrouble,
+    places: app.placeInfo,
+    placesWanted: placesWanted(),
+    summitPack: summitPack.enabled ? { trouble: app.packTrouble, host: summitPack.host() } : null,
+    placePack: placePack.enabled ? { trouble: app.placePackTrouble, host: placePack.host() } : null,
+    asked: overpass.state(),
+  }));
 }
 
 // ---- town and water names --------------------------------------------------------

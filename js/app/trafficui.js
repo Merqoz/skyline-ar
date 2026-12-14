@@ -6,6 +6,7 @@
 import { saveSettings, settings } from '../config.js';
 import { $, app, traffic, ui } from './state.js';
 import { invalidate } from './loop.js';
+import { trafficStatus } from '../status.js';
 
 traffic.onChange = () => { showTrafficStatus(); invalidate(); };
 
@@ -23,46 +24,15 @@ export function configureTraffic() {
 
 /** One sentence on what the traffic layer is doing, for the Settings sheet. */
 function showTrafficStatus() {
-  const a = traffic.state.aircraft, v = traffic.state.vessels;
-  if (!settings.showAircraft && !settings.showVessels) { ui.setTrafficStatus('Both switched off.'); return; }
-  if (!traffic.relay) {
-    ui.setTrafficStatus(settings.trafficRelay
-      ? 'That does not look like a web address — it should start with https://.'
-      : 'Add your relay’s address to see aircraft and ships.', settings.trafficRelay ? 'warn' : '');
-    return;
-  }
-  const have = [], problems = [];
-  if (settings.showAircraft) {
-    if (a.status === 'ok') have.push(`${a.count} aircraft`);
-    else if (a.status === 'error') problems.push(`Aircraft: ${a.error}`);
-  }
-  if (settings.showVessels) {
-    if (v.status === 'ok') have.push(`${v.count} ${v.count === 1 ? 'ship' : 'ships'}`);
-    else if (v.status === 'unconfigured') problems.push('Ships need a BarentsWatch client on your relay — see the README.');
-    // The same relay answering for aircraft but not at all for ships is, on
-    // Cloudflare's free plan, almost always its CPU limit: the ship list is
-    // the heavy job. Say so rather than "check the address".
-    else if (v.status === 'error') {
-      problems.push(v.unreachable && settings.showAircraft && a.status === 'ok'
-        ? 'Ships: the relay works for aircraft but failed on the ship list — on Cloudflare’s free plan that is usually its CPU limit (see the README).'
-        : `Ships: ${v.error}`);
-    }
-  }
-  const from = [
-    settings.showAircraft && a.status === 'ok' && a.source ? `aircraft from ${a.source}` : null,
-    settings.showVessels && v.status === 'ok' ? 'ships from BarentsWatch' : null,
-  ].filter(Boolean);
-  let text;
-  if (have.length) {
-    text = `${have.join(' and ')} in range.${from.length ? ` ${from.join(', ').replace(/^./, c => c.toUpperCase())}.` : ''}`;
-  } else if (!problems.length) {
-    text = app.running ? 'Asking the relay…' : 'Ready. Traffic appears once a view is open.';
-  } else {
-    text = '';
-  }
-  text = [text, ...problems].filter(Boolean).join(' ');
-  const total = (a.status === 'ok' ? a.count : 0) + (v.status === 'ok' ? v.count : 0);
-  ui.setTrafficStatus(text, problems.length ? 'warn' : have.length ? 'ok' : '', have.length ? String(total) : '');
+  const line = trafficStatus({
+    show: { aircraft: settings.showAircraft, vessels: settings.showVessels },
+    relay: traffic.relay,
+    typed: settings.trafficRelay,
+    aircraft: traffic.state.aircraft,
+    vessels: traffic.state.vessels,
+    running: app.running,
+  });
+  ui.setTrafficStatus(line.text, line.tone, line.count);
 }
 
 // ---- side notes: the pointers at the screen's edges to traffic out of view ----

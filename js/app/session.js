@@ -8,7 +8,7 @@ import { EYE_HEIGHT_M, saveSettings, settings } from '../config.js';
 import { clamp, wrap360 } from '../geo.js';
 import { computeHorizon, horizonAngleAt, planTiles } from '../horizon.js';
 import { OrientationTracker, VirtualOrientation } from '../sensors.js';
-import { $, app, camera, canvas, location, noGps, renderer, store, traffic, ui } from './state.js';
+import { $, app, camera, canvas, location, logFailure, noGps, renderer, store, traffic, ui } from './state.js';
 import { invalidate, startLoop } from './loop.js';
 import { loadNames, placesWanted, reAnnotatePeaks, reAnnotatePlaces } from './nameflow.js';
 import { applyDeclination, onPositionUpdate } from './viewpoint.js';
@@ -120,7 +120,7 @@ export async function startSession(mode) {
     syncMapChrome();
     startSunClock();
     updateSun({ full: true });
-    refreshPois().catch(() => {});
+    refreshPois().catch(logFailure('drawing your points'));
     traffic.setArea(pos.lat, pos.lon, settings.maxDist / 1000);
     traffic.start();
 
@@ -323,7 +323,7 @@ export async function loadTerrain(lat, lon) {
     renderer.setPeaks([]);
     applyDeclination();
     updateSun({ full: true });
-    refreshPois(myEpoch).catch(() => {});
+    refreshPois(myEpoch).catch(logFailure('drawing your points'));
     invalidate();
 
     const failedNow = store.failedCount - failedBefore;
@@ -344,8 +344,8 @@ export async function loadTerrain(lat, lon) {
     // A fresh start (or ⟳) also starts the count of tries again.
     loadNames(lat, lon, { user: true });
     // Names already in hand (⟳ where you stand) are tested from the new contour.
-    if (app.rawPeaks) reAnnotatePeaks().catch(() => {});
-    if (app.rawPlaces && placesWanted()) reAnnotatePlaces().catch(() => {});
+    if (app.rawPeaks) reAnnotatePeaks().catch(logFailure('marking the visible summits'));
+    if (app.rawPlaces && placesWanted()) reAnnotatePlaces().catch(logFailure('marking the visible places'));
     return horizon;
   } catch (e) {
     if (e?.name === 'AbortError' || stale()) return null;

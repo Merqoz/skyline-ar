@@ -17,7 +17,7 @@ import { DEG, clamp } from './geo.js';
 import { OrientationTracker, VirtualOrientation } from './sensors.js';
 import { projectSkylinePoints } from './renderer.js';
 import { captureFrame, detectSkyline, skylineColumns, solveAlignment } from './align.js';
-import { $, app, camera, canvas, location, noGps, renderer, store, traffic, ui } from './app/state.js';
+import { $, app, camera, canvas, location, logFailure, noGps, renderer, store, traffic, ui } from './app/state.js';
 import { focalPx, invalidate, startLoop } from './app/loop.js';
 import { autoFov, cancelLoading, initFromUrlAndSettings, keepAwake, loadTerrain, releaseWake, startSession, stopSession } from './app/session.js';
 import { loadNames, namesCache, namesPCache, peakCache, peaksCover, placesCover, placesWanted, reAnnotatePeaks, reAnnotatePlaces, showPeakStatus } from './app/nameflow.js';
@@ -39,7 +39,7 @@ if (document.fonts?.load) {
     document.fonts.load('700 13px Archivo'),
     document.fonts.load('600 12px Archivo'),
     document.fonts.load('500 11px "Martian Mono"'),
-  ]).then(() => invalidate()).catch(() => {});
+  ]).then(() => invalidate()).catch(() => { /* offline: the fallback fonts stand in */ });
 }
 
 // ===========================================================================
@@ -101,7 +101,7 @@ ui.onSettingsChanged = (what) => {
   }
   if (what === 'places' && app.horizon && app.pos) {
     if (!placesWanted()) { renderer.setPlaces([]); invalidate(); }
-    else if (placesCover(app.pos.lat, app.pos.lon)) reAnnotatePlaces().catch(() => {});
+    else if (placesCover(app.pos.lat, app.pos.lon)) reAnnotatePlaces().catch(logFailure('marking the visible places'));
     else loadNames(app.pos.lat, app.pos.lon, { settle: true });
     showPeakStatus();
   }
