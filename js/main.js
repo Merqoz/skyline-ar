@@ -17,7 +17,7 @@ import { DEG, clamp } from './geo.js';
 import { OrientationTracker, VirtualOrientation } from './sensors.js';
 import { projectSkylinePoints } from './renderer.js';
 import { captureFrame, detectSkyline, skylineColumns, solveAlignment } from './align.js';
-import { $, app, camera, canvas, location, logFailure, noGps, renderer, store, traffic, ui } from './app/state.js';
+import { $, app, camera, canvas, location, logFailure, noGps, pois, renderer, store, traffic, ui } from './app/state.js';
 import { focalPx, invalidate, startLoop } from './app/loop.js';
 import { autoFov, cancelLoading, initFromUrlAndSettings, keepAwake, loadTerrain, releaseWake, startSession, stopSession } from './app/session.js';
 import { kvCache, kvPCache, loadNames, namesCache, namesPCache, peakCache, peaksCover, placesCover, placesWanted, reAnnotatePeaks, reAnnotatePlaces, showPeakStatus } from './app/nameflow.js';
@@ -30,7 +30,7 @@ import { resetAlignment } from './app/controls.js';
 
 // ?debug exposes the internals to the console (and to automated tours).
 if (new URLSearchParams(window.location.search).has('debug')) {
-  window.__skylinear = { app, renderer, ui, settings, traffic, noGps };
+  window.__skylinear = { app, renderer, ui, settings, traffic, noGps, pois };
   Object.defineProperty(window.__skylinear, 'devMap', { get: () => devMap });   // whichever map is in use
 }
 

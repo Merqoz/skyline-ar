@@ -46,6 +46,19 @@ console.log('poi.js — storing a point and getting it back');
 
   reopened.remove(p.id);
   ok(new PoiStore(mem).size === 0, 'and so do deletions');
+
+  // Delete all, and its undo: every point back as it was, ids and notes intact.
+  const all = new PoiStore(mem);
+  for (const [k, t] of ['One', 'Two', 'Three'].entries()) all.add({ lat: 62.6 + k / 100, lon: 7.7, elev: 900, title: t, note: `n${k}` });
+  const gone = all.list();
+  all.clear();
+  ok(new PoiStore(mem).size === 0, 'delete all empties the store, for good');
+  all.restore(gone);
+  const back = new PoiStore(mem).list();
+  ok(back.length === 3 && back.every((q, i) => q.id === gone[i].id && q.note === gone[i].note), 'and undo puts every one back as it was');
+  all.restore(gone);
+  ok(new PoiStore(mem).size === 3, 'an undo twice over does not double them');
+  all.clear();
 }
 
 console.log('poi.js — bad input cannot corrupt the store');

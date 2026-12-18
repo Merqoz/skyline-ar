@@ -193,6 +193,30 @@ try {
   await page.click('#btnVirtual');
   await hudUp(page);
   ok(true, 'the 3D view starts');
+  await page.waitForFunction(() => document.getElementById('photo').classList.contains('on'), null, { timeout: 30000 });
+  ok(await inApp(page, () => !document.getElementById('chkPhoto')), 'photo-like, with no plain look left to switch to');
+
+  const W = 390, H = 844;                       // the phone the tests hold
+  console.log('the compass at the top');
+  const cmp = await inApp(page, () => {
+    const r = document.getElementById('statusPill').getBoundingClientRect();
+    const x = document.getElementById('btnExit').getBoundingClientRect(), t = document.querySelector('.rail.tools').getBoundingClientRect();
+    return { mid: r.left + r.width / 2, top: r.top, bottom: r.bottom, left: r.left, right: r.right, exitLeft: x.left, toolsLeft: t.left,
+      style: document.getElementById('statusPill').dataset.style, drawn: document.getElementById('compassTape').width > 0,
+      sub: document.getElementById('roSub').textContent };
+  });
+  ok(Math.abs(cmp.mid - W / 2) < 1 && cmp.top < 24, `it stands at the top, in the middle (${Math.round(cmp.left)}–${Math.round(cmp.right)} px)`);
+  ok(cmp.right < cmp.exitLeft && cmp.right < cmp.toolsLeft && cmp.left > 50, 'clear of ✕ and the buttons on the right');
+  ok(cmp.style === 'tape' && cmp.drawn && /ground/.test(cmp.sub) && /tilt/.test(cmp.sub), `the tape, as in the example, with the card’s line under it (“${cmp.sub}”)`);
+  const tried = [];
+  for (let k = 0; k < 4; k++) {
+    await page.click('#statusPill');
+    await page.waitForTimeout(150);
+    tried.push(await inApp(page, () => document.getElementById('statusPill').dataset.style));
+  }
+  ok(tried.join() === 'glass,big,arc,tape', `a tap on it tries the next style: ${tried.join(' → ')}`);
+  ok(await inApp(page, () => document.getElementById('detailSheet').classList.contains('hidden') && window.__skylinear.settings.compassStyle === 'tape'),
+    'and opens no card behind it');
   await page.waitForFunction(() => (window.__skylinear.renderer.peaks?.length ?? 0) > 0, null, { timeout: 30000 });
   ok(true, 'with Kartverket out of reach, summits from the name server are drawn');
   const status = await inApp(page, () => document.getElementById('peakStatus').textContent);
@@ -228,7 +252,6 @@ try {
   ok(/Skyline ridge|Sea horizon/.test(tag.text), `a tag says what it is on ("${tag.text}")`);
   const tone = await inApp(page, () => window.__skylinear.renderer.aimTone);
   ok(tone === 'ridge' || tone === 'water', `and the ring turns blue (${tone})`);
-  const W = 390, H = 844;
   ok(tag.side === 'r' ? tag.x > W / 2 + 10 : tag.x + tag.w < W / 2 - 10, `the tag sits beside the ring, not on it (side ${tag.side})`);
   ok(tag.y < H / 2 && tag.y + tag.h > H / 2, 'level with it');
   const zone = await inApp(page, async () => {
@@ -320,6 +343,12 @@ try {
   ok(true, 'a second tap switches them off');
 
   console.log('the sun');
+  const bar = await inApp(page, () => ({ full: document.getElementById('sunBar').classList.contains('full'),
+    bar: document.getElementById('sunBar').clientWidth, strip: document.getElementById('sunStrip').getBoundingClientRect().width }));
+  ok(!bar.full && bar.strip > bar.bar * 2, `on a phone the day is a strip wider than its bar (${Math.round(bar.strip)} px in ${bar.bar}), to scroll`);
+  await inApp(page, () => { document.querySelector('.sun-day').scrollLeft = (13 / 24) * document.getElementById('sunStrip').getBoundingClientRect().width; });
+  await page.waitForFunction(() => document.getElementById('sunClock').textContent === '13:00', null, { timeout: 5000 });
+  ok(true, 'scrolled along to one o’clock, the clock over the handle says 13:00');
   const clock0 = await inApp(page, () => document.getElementById('sunClock').textContent);
   await inApp(page, () => {
     const r = document.getElementById('rngTime');
@@ -332,6 +361,25 @@ try {
   await page.click('#btnSunNow');
   await page.waitForTimeout(300);
   ok(await inApp(page, () => window.__skylinear.app.sunTime === null), '"now" goes back to the real time');
+  const back = await inApp(page, () => {
+    const d = new Date(), m = d.getHours() * 60 + d.getMinutes();
+    return Math.abs(document.querySelector('.sun-day').scrollLeft - (m / 1440) * document.getElementById('sunStrip').getBoundingClientRect().width);
+  });
+  ok(back < 4, `and the strip rolls back to it (${back.toFixed(1)} px off)`);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForFunction(() => document.getElementById('sunBar').classList.contains('full'), null, { timeout: 5000 });
+  const wide = await page.locator('#sunBar').boundingBox();
+  await page.mouse.click(wide.x + 1 + (wide.width - 2) * 0.75, wide.y + 50);
+  await page.waitForFunction(() => /^(17:55|18:00|18:05)$/.test(document.getElementById('sunClock').textContent), null, { timeout: 5000 });
+  const hd = await inApp(page, () => ({ left: parseFloat(document.querySelector('.sun-handle').style.left), w: document.getElementById('sunBar').clientWidth,
+    date: document.getElementById('sunDate').textContent }));
+  ok(Math.abs(hd.left / hd.w - 0.75) < 0.01 && hd.date.length > 6,
+    `on a wide screen the whole day is laid out: a click at six in the evening sets it, the handle there, the date beside it (“${hd.date}”)`);
+  await page.click('#btnSunNow');
+  await page.setViewportSize({ width: W, height: H });
+  await page.waitForFunction(() => !document.getElementById('sunBar').classList.contains('full'), null, { timeout: 5000 });
+  await page.waitForTimeout(600);
 
   console.log('your own point');
   await setView(page, 20, sky.angle - 4);             // the crosshair on the slope below the skyline
@@ -362,6 +410,33 @@ try {
   await page.click('#chkHills');
   ok(await inApp(page, () => document.getElementById('chkEveryTop').disabled), 'with small tops off, “Every small top” has no say');
   await page.click('#chkHills');
+  // Delete all points: a second tap to be sure, and an undo
+  await page.click('#btnPoiClear');
+  ok(await inApp(page, () => window.__skylinear.pois.size === 1 && /Tap again to delete 1/.test(document.getElementById('btnPoiClear').textContent)),
+    'Delete all asks for a second tap first');
+  await page.click('#btnPoiClear');
+  await page.waitForFunction(() => window.__skylinear.pois.size === 0, null, { timeout: 5000 });
+  ok(true, 'and the second deletes every point');
+  await page.click('#toasts button:has-text("Undo")');
+  await page.waitForFunction(() => window.__skylinear.pois.size === 1 && window.__skylinear.pois.list()[0].title === 'Test camp', null, { timeout: 5000 });
+  ok(true, 'which Undo puts back, as it was');
+  await page.click('#btnPoiClear');
+  await page.waitForTimeout(4300);
+  ok(await inApp(page, () => window.__skylinear.pois.size === 1 && /Delete all/.test(document.getElementById('btnPoiClear').textContent)),
+    'one tap alone, left a while, deletes nothing');
+
+  // Live traffic: those out of sight, hidden on a switch
+  ok(await inApp(page, () => !window.__skylinear.settings.hideTrafficOutOfSight && !document.getElementById('chkTrafficHidden').checked), 'aircraft and ships out of sight still show, dotted, to begin with');
+  await page.click('#chkTrafficHidden');
+  ok(await inApp(page, () => window.__skylinear.settings.hideTrafficOutOfSight && JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k => /settings/i.test(k)))).hideTrafficOutOfSight),
+    'Live traffic → “Hide those out of sight” hides them, and is remembered');
+  await page.click('#chkTrafficHidden');
+
+  // the compass's style, from Settings too
+  await page.click('#selCompass button[data-v="arc"]');
+  ok(await inApp(page, () => document.getElementById('statusPill').dataset.style === 'arc'), 'Settings → Compass at the top: Dial turns it into a dial');
+  await page.click('#selCompass button[data-v="tape"]');
+
   await page.click('#btnCloseSettings');
   await page.waitForSelector('#settingsPanel.hidden', { state: 'attached', timeout: 5000 });
   ok(true, 'and ✕ closes Settings');

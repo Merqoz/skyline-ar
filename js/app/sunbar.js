@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 
 import { settings } from '../config.js';
-import { startOfLocalDay, sunPath, sunPosition, terrainSunEvents } from '../sun.js';
+import { startOfLocalDay, sunPath, sunPosition, sunlitIntervals, terrainSunEvents } from '../sun.js';
 import { app, renderer, ui } from './state.js';
 import { invalidate } from './loop.js';
 
@@ -54,7 +54,9 @@ export function updateSun({ full = false } = {}) {
   if (full || !app.sun || !sameDay(app.sun.day, when)) {
     const path = sunPath(when, lat, lon, app.horizon, 10);
     const events = terrainSunEvents(when, lat, lon, app.horizon);
-    app.sun = { day: startOfLocalDay(when), path, events };
+    // the stretches the sun reaches you over the terrain: lit gold on the day bar
+    const lit = sunlitIntervals(when, lat, lon, app.horizon);
+    app.sun = { day: startOfLocalDay(when), path, events, lit };
   }
   app.sun.position = sunPosition(when, lat, lon);
   renderer.setSun(app.sun);
@@ -64,6 +66,9 @@ export function updateSun({ full = false } = {}) {
     minutes: when.getHours() * 60 + when.getMinutes(),
     following: app.sunTime === null,
     events: app.sun.events,
+    path: app.sun.path,
+    lit: app.sun.lit,
+    day: app.sun.day,
   });
   invalidate();
 }

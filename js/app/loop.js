@@ -12,6 +12,7 @@ import { $, TRAFFIC_FRAME_MS, app, camera, canvas, groundAt, renderer, traffic, 
 import { updateAim } from './cards.js';
 import { drawMap } from './bigmap.js';
 import { lineBehind } from './wholepath.js';
+import { drawCompass } from './compassui.js';
 
 // Render-on-change: the loop only redraws when the view moved or something
 // below called invalidate(). Cuts battery drain massively on a still phone.
@@ -29,11 +30,10 @@ export function focalPx() {
 let lastPill = 0;
 
 // The photo-like 3D view (photoview.js): made the first time the 3D view is
-// drawn with the look on, if the GPU can draw it at all. Until then — and
-// on a GPU that cannot — the drawn look stays.
+// drawn, if the GPU can draw it at all.
 let photoTried = false;
 function ensurePhoto(mode) {
-  if (photoTried || mode !== 'virtual' || settings.photoTerrain === false) return;
+  if (photoTried || mode !== 'virtual') return;
   photoTried = true;
   const el = document.getElementById('photo');
   if (!el) return;
@@ -76,6 +76,7 @@ export function startLoop() {
         ? placeTraffic(traffic.items(), app.horizon, Date.now(), groundAt, lineBehind)
         : [];
       app.lastResult = renderer.render({ basis, focal, mode, settings });
+      drawCompass(app.lastResult.heading);
       updateAim();
       drawMap();
     }

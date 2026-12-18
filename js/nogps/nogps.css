@@ -10,7 +10,7 @@
 .ng {
   --tone: var(--glacier);
   position: fixed; z-index: 21;
-  top: calc(84px + var(--safe-top)); left: 12px;
+  top: calc(96px + var(--safe-top)); left: 12px;     /* under the compass */
   width: min(330px, calc(100vw - 92px));
   font-family: var(--f-ui);
   color: var(--snow);
@@ -92,7 +92,7 @@
 .ng-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; margin-top: 4px; }
 
 /* Toasts step aside: under the chip, or to the bottom while the panel is open. */
-body.nogps #toasts { top: calc(128px + var(--safe-top)); }
+body.nogps #toasts { top: calc(140px + var(--safe-top)); }
 body.nogps-open #toasts { top: auto; bottom: calc(var(--dock-h) + 24px + var(--safe-bottom)); flex-direction: column-reverse; }
 
 /* the green line's own button on the tool rail */

@@ -19,9 +19,8 @@
 // like a sticker.
 // ---------------------------------------------------------------------------
 
-import { DEG, RAD, bearing, cardinal, clamp, destPoint, dirFromAzEl, fmtDist, fmtElev,
+import { RAD, bearing, cardinal, clamp, destPoint, dirFromAzEl, fmtDist, fmtElev,
          haversine, headingFromBasis, pitchFromBasis, wrap360 } from './geo.js';
-import { EFFECTIVE_EARTH_RADIUS } from './config.js';
 import { apparentAngle, sampleHorizon } from './horizon.js';
 import { kindOf } from './poi.js';
 import { PLACE_KINDS, placeShown } from './placenames.js';
@@ -73,10 +72,6 @@ function traceShip(ctx) {
 /** Skyline angle at an azimuth, or 0 when no terrain is loaded yet. */
 const horizonAngleOf = (h, az) => (h ? sampleHorizon(h, az).angle : 0);
 
-const idx = (n, k) => ((k % n) + n) % n;
-
-const TERRAIN_NEAR = [92, 112, 92];    // mossy near slopes
-const TERRAIN_FAR = [112, 136, 166];   // blue-grey distance
 const SUN_GOLD = 'rgba(255, 212, 122,';
 const SUN_DIM = 'rgba(255, 212, 122, 0.38)';
 const POI = 'rgba(205, 220, 106,';     // map lichen: your own marks, not the terrain's
@@ -89,8 +84,6 @@ const INK = 'rgba(8,10,13,';
 
 const F_UI = 'Archivo, system-ui, -apple-system, "Segoe UI", sans-serif';
 const F_MONO = '"Martian Mono", ui-monospace, Menlo, monospace';
-
-const rgb = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
 
 /** Set a canvas font, with variable-font width where the browser supports it. */
 function setFont(ctx, weight, size, family, stretch = 'normal', style = '') {
@@ -425,16 +418,15 @@ export class Renderer {
     const P = (d) => projectDir(d, basis, focal, w, h);
     this.atmo = atmosphereFor(this.skySun ?? this.sun?.position ?? null);
 
-    // The 3D view, photo-like: the GPU layer underneath draws the sky and
-    // the terrain, and this layer keeps only the stars, lines and names.
-    const photo = this._drawPhoto(mode, settings, basis, focal, w, h);
-    if (mode === 'virtual' && !photo) this._drawSky(ctx, w, h, P, heading);
-    else if (photo && this.atmo.stars > 0.01) this._drawStars(ctx, P, w, h, this.atmo.stars);
+    // The 3D view is photo-like: the GPU layer underneath (photoview.js)
+    // draws the sky and the terrain, and this layer keeps only the stars,
+    // lines and names. (On a GPU that cannot draw it, the lines and names
+    // stand on the dark page.)
+    this._drawPhoto(mode, basis, focal, w, h);
+    if (mode === 'virtual' && this.atmo.stars > 0.01) this._drawStars(ctx, P, w, h, this.atmo.stars);
 
     let center = null;
     if (this.horizon) {
-      if (mode === 'virtual' && !photo) this._fillTerrain(ctx, w, h, basis, focal);
-      if (mode === 'virtual' && !photo) this._shadeForeground(ctx, w, h, P, heading);
       if (settings.showRidges) this._drawRidges(ctx, basis, focal, w, h, mode);
       this._drawSkyline(ctx, projectSkylinePoints(this.horizon, basis, focal, w, h), mode, h);
       center = { type: 'ridge', az: heading, ...sampleHorizon(this.horizon, heading) };
@@ -448,8 +440,15 @@ export class Renderer {
     // Trails and roads lie on the ground, under the sun's path and every name.
     if (this.ways.length) this._drawWays(ctx, basis, focal, w, h);
     if (this.sun && settings.showSun) this._drawSun(ctx, P, w, h);
+    // Aircraft and ships out of sight behind the terrain are drawn dotted;
+    // with "Hide those out of sight" on they are left out of the view
+    // altogether — icon, trail, label and side note — all but the one you
+    // chose (the maps still show every one).
+    const traffic = settings.hideTrafficOutOfSight
+      ? this.traffic.filter(t => !t.hidden || t.id === this.selectedTrafficId)
+      : this.traffic;
     // Trails lie under every label and instrument; the icons go on top later.
-    this._drawTrails(ctx, P, w);
+    this._drawTrails(ctx, P, w, traffic);
     const placed = [];
     const peakHits = settings.showLabels ? this._drawPeaks(ctx, P, w, h, placed) : [];
     const poiHits = this._drawPois(ctx, P, w, h, placed);
@@ -465,13 +464,13 @@ export class Renderer {
     }
     // Ships sail on the horizon, exactly where the compass ribbon rides:
     // traffic goes on top of the instruments so a hull is never overprinted.
-    const trafficHits = this._drawTraffic(ctx, P, w, h, placed);
+    const trafficHits = this._drawTraffic(ctx, P, w, h, placed, traffic);
     // Side notes come last and give way: they slide along the edge rather
     // than cover a summit's name, the crosshair or the tag beside it, and
     // drop out when there is no room. Each kind is switched on with its own
     // button; they share the edges.
     const taken = [aimZone(w, h, !!settings.showTag)];
-    const trafficEdgeHits = settings.showTrafficEdges ? this._drawTrafficEdges(ctx, basis, focal, w, h, placed, taken) : [];
+    const trafficEdgeHits = settings.showTrafficEdges ? this._drawTrafficEdges(ctx, basis, focal, w, h, placed, taken, traffic) : [];
     const nameEdgeHits = settings.showNameEdges ? this._drawNameEdges(ctx, basis, focal, w, h, placed, taken, settings) : [];
     this._drawCrosshair(ctx, w, h);
 
@@ -647,67 +646,20 @@ export class Renderer {
   // ----- virtual panorama --------------------------------------------------------
 
   /**
-   * The photo-like layer (photoview.js), when it applies: the 3D view, the
-   * look switched on, and a GPU that can draw it. Shows or hides its canvas
-   * and says whether it drew.
+   * The photo-like layer (photoview.js), when it applies: the 3D view and a
+   * GPU that can draw it. Shows or hides its canvas and says whether it drew.
    */
-  _drawPhoto(mode, settings, basis, focal, w, h) {
+  _drawPhoto(mode, basis, focal, w, h) {
     const pv = this.photo;
     if (!pv) return false;
     let drew = false;
-    if (mode === 'virtual' && settings.photoTerrain !== false && pv.ready && this.horizon) {
+    if (mode === 'virtual' && pv.ready && this.horizon) {
       pv.setHorizon(this.horizon);
       drew = pv.draw({ basis, focal, w, h, dpr: Math.min(2, globalThis.devicePixelRatio || 1),
         sun: this.skySun ?? this.sun?.position ?? null, atmo: this.atmo, date: this.skyDate ?? new Date() });
     }
     pv.canvas.classList.toggle('on', drew);
     return drew;
-  }
-
-  _drawSky(ctx, w, h, P, heading) {
-    const A = this.atmo;
-    const p0 = P(dirFromAzEl(heading, 0));
-    const yh = p0 ? clamp(p0.y, 1, h * 1.6) : h * 0.55;
-    const g = ctx.createLinearGradient(0, Math.min(0, yh - h), 0, yh);
-    g.addColorStop(0, rgb(A.top));
-    g.addColorStop(0.62, rgb(A.mid));
-    g.addColorStop(1, rgb(A.horizon));
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
-
-    if (A.stars > 0.01) this._drawStars(ctx, P, w, h, A.stars);
-
-    // Warm light pooling toward the sun, held at the horizon once it has set.
-    const sun = this.skySun;
-    if (sun && A.glow > 0.02) {
-      const el = Math.max(-2.5, sun.elevation + sun.refraction);
-      const sp = P(dirFromAzEl(sun.azimuth, el));
-      if (sp) {
-        const R = Math.max(w, h) * 0.8;
-        const gl = ctx.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, R);
-        gl.addColorStop(0, rgb(A.glowColor, Math.min(0.75, A.glow)));
-        gl.addColorStop(0.35, rgb(A.glowColor, Math.min(0.75, A.glow) * 0.35));
-        gl.addColorStop(1, rgb(A.glowColor, 0));
-        ctx.fillStyle = gl;
-        ctx.fillRect(0, 0, w, h);
-      }
-    }
-  }
-
-  /**
-   * Darken the ground toward the bottom of the screen. The nearest terrain
-   * is otherwise one flat colour; a gentle falloff toward the viewer is how
-   * landscape painting has always given a foreground weight.
-   */
-  _shadeForeground(ctx, w, h, P, heading) {
-    const p0 = P(dirFromAzEl(heading, 0));
-    const top = p0 ? clamp(p0.y, -h, h) : h * 0.5;
-    if (top >= h) return;
-    const g = ctx.createLinearGradient(0, Math.max(0, top), 0, h);
-    g.addColorStop(0, 'rgba(10,12,16,0)');
-    g.addColorStop(1, `rgba(10,12,16,${(0.16 + 0.2 * this.atmo.light).toFixed(3)})`);
-    ctx.fillStyle = g;
-    ctx.fillRect(0, Math.max(0, top), w, h - Math.max(0, top));
   }
 
   _drawStars(ctx, P, w, h, strength) {
@@ -723,120 +675,6 @@ export class Renderer {
       ctx.fill();
     }
     ctx.globalAlpha = 1;
-  }
-
-  /**
-   * Shaded 3D terrain, built from the visible profiles.
-   *
-   * Each ray carries the upper envelope of the terrain it can see, so the
-   * surface is drawn as a stack of quads per azimuth step: one per profile
-   * segment, spanning to the next ray at the same elevation angles. Because
-   * only visible samples exist in a profile, occlusion is already resolved —
-   * there is no depth buffer and no hidden-surface pass, and nothing behind a
-   * mountain can appear. Colour carries distance (aerial haze) and the
-   * along-ray slope is lit from the north-west, which is what makes the
-   * landscape read as relief rather than flat silhouettes.
-   */
-  _fillTerrain(ctx, w, h, basis, focal) {
-    const H = this.horizon;
-    const heading = headingFromBasis(basis.f, basis.u);
-    const halfDiag = Math.atan(Math.hypot(w, h) / 2 / focal) * RAD;
-    const half = Math.min(179, halfDiag + 4);
-
-    // One strip per azimuth step, widened when the steps fall below a couple
-    // of pixels (zoomed out) so the cost tracks what is actually visible.
-    const pxPerStep = focal * H.azStep * DEG;
-    const stride = pxPerStep < 1.2 ? 3 : pxPerStep < 2.5 ? 2 : 1;
-
-    const i0 = Math.floor((heading - half) / H.azStep);
-    const i1 = Math.ceil((heading + half) / H.azStep);
-    const R2 = 2 * EFFECTIVE_EARTH_RADIUS;
-
-    // Lit by the real sun when it is up, so the slopes that are bright on
-    // screen are the slopes that are bright outside. After it sets, fall back
-    // to the cartographer's north-west light at low contrast — a dusk look
-    // rather than a black screen.
-    const sunPos = this.skySun ?? this.sun?.position;
-    const sunUp = sunPos ? (sunPos.elevation + sunPos.refraction) > -0.5 : false;
-    const LAZ = (sunUp ? sunPos.azimuth : 315) * DEG;
-    const LEL = (sunUp ? Math.max(2, sunPos.elevation) : 45) * DEG;
-    const amb = sunUp ? 0.42 : 0.62;          // flatter, duller light at night
-    const gain = sunUp ? 0.78 : 0.42;
-    // Ground takes the light of the hour, and the far ridges fade into the
-    // same haze colour as the horizon above them.
-    const A = this.atmo;
-    const light = A.light;
-    const haze = A.haze;
-    const night = [26, 32, 56];
-    const lx = Math.sin(LAZ) * Math.cos(LEL), ly = Math.cos(LAZ) * Math.cos(LEL), lz = Math.sin(LEL);
-
-    for (let i = i0; i < i1; i += stride) {
-      const a = idx(H.n, i);
-      const azA = i * H.azStep, azB = (i + stride) * H.azStep;
-      const s = H.profStart[a], e = H.profStart[a + 1];
-      if (e - s < 2) continue;
-
-      const cosAz = Math.cos(azA * DEG), sinAz = Math.sin(azA * DEG);
-      let prevA = null, prevB = null, prevH = null, prevD = null;
-      let firstA = null, firstB = null, firstCss = null;
-
-      for (let k = s; k < e; k++) {
-        const ang = H.profAng[k], dist = H.profDist[k];
-        const pa = projectDir(dirFromAzEl(azA, ang), basis, focal, w, h);
-        const pb = projectDir(dirFromAzEl(azB, ang), basis, focal, w, h);
-        // Height back out of the apparent angle, for the slope shading.
-        const hh = H.obsElev + dist * Math.tan(ang * DEG) + (dist * dist) / R2;
-
-        if (pa && pb && prevA && prevB) {
-          const dd = dist - prevD;
-          const slope = dd > 1 ? (hh - prevH) / dd : 0;
-          // Surface normal for a slope along this azimuth, lit by (lx,ly,lz).
-          const nrm = Math.hypot(slope, 1);
-          const shade = clamp(((-sinAz * slope * lx - cosAz * slope * ly) / nrm + lz / nrm) * gain + amb, 0.16, 1.18);
-          const t = clamp(((dist + prevD) / 2) / H.maxDist, 0, 1) ** 0.65;
-          const base = mixRGB(TERRAIN_NEAR, TERRAIN_FAR, t);
-          const lit = mixRGB(night, base.map(v => v * shade), light);
-          const col = mixRGB(lit, haze, t * (0.34 + 0.24 * light));
-
-          // Fill and stroke with the same colour: adjacent quads otherwise
-          // leave hairline gaps where the canvas antialiases both edges.
-          const css = `rgb(${col[0] | 0},${col[1] | 0},${col[2] | 0})`;
-          ctx.fillStyle = css;
-          ctx.strokeStyle = css;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(prevA.x, prevA.y);
-          ctx.lineTo(pa.x, pa.y);
-          ctx.lineTo(pb.x, pb.y);
-          ctx.lineTo(prevB.x, prevB.y);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-        }
-
-        if (k === s) { firstA = pa; firstB = pb; }
-        else if (!firstCss && prevA && pa) firstCss = ctx.fillStyle;
-
-        prevA = pa; prevB = pb; prevH = hh; prevD = dist;
-      }
-
-      // Skirt below the nearest visible sample — the ground at your feet.
-      // It takes the colour of the segment just above it so the join is
-      // invisible; a fixed darkening leaves a hard horizontal seam.
-      if (firstA && firstB) {
-        ctx.fillStyle = firstCss ?? `rgb(${TERRAIN_NEAR[0]},${TERRAIN_NEAR[1]},${TERRAIN_NEAR[2]})`;
-        ctx.strokeStyle = ctx.fillStyle;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(firstA.x, firstA.y);
-        ctx.lineTo(firstB.x, firstB.y);
-        ctx.lineTo(firstB.x, h + 60);
-        ctx.lineTo(firstA.x, h + 60);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
   }
 
   // ----- peaks -------------------------------------------------------------------
@@ -1414,8 +1252,8 @@ export class Renderer {
    * a ridge is dashed exactly as a hidden icon is. The selected one is
    * drawn firmer.
    */
-  _drawTrails(ctx, P, w) {
-    for (const it of this.traffic) {
+  _drawTrails(ctx, P, w, traffic = this.traffic) {
+    for (const it of traffic) {
       if (!it.trail?.length) continue;
       const pts = it.trail.map(q => {
         const s = P(dirFromAzEl(q.az, q.angle));
@@ -1556,9 +1394,9 @@ export class Renderer {
    * then what can be seen before what is hidden, nearest first. Returns
    * tap targets: { item, x, y, rect }.
    */
-  _drawTrafficEdges(ctx, basis, focal, w, h, placed = [], taken = []) {
+  _drawTrafficEdges(ctx, basis, focal, w, h, placed = [], taken = [], traffic = this.traffic) {
     const sel = this.selectedTrafficId;
-    const list = [...this.traffic]
+    const list = [...traffic]
       .sort((a, b) => (b.id === sel) - (a.id === sel) || a.hidden - b.hidden || a.dist - b.dist)
       .map(it => ({
         id: it.id, item: it, az: it.az, angle: it.angle, dist: it.dist, hidden: it.hidden,
@@ -1644,13 +1482,13 @@ export class Renderer {
     return this._drawEdgeNotes(ctx, basis, focal, w, h, placed, notes, { max: 6, taken });
   }
 
-  _drawTraffic(ctx, P, w, h, placed) {
+  _drawTraffic(ctx, P, w, h, placed, traffic = this.traffic) {
     const hits = [];
     const H = this.horizon;
-    if (!this.traffic.length || !H) return hits;
+    if (!traffic.length || !H) return hits;
     const floor = h - this.insets.bottom;
 
-    for (const it of this.traffic) {
+    for (const it of traffic) {
       const s = P(dirFromAzEl(it.az, it.angle));
       if (!s || s.x < -30 || s.x > w + 30 || s.y < -30 || s.y > h + 30) continue;
       hits.push({ item: it, x: s.x, y: s.y });

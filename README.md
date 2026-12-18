@@ -49,7 +49,8 @@ skyline-ar/
 │   │   ├── cards.js        the tag beside the crosshair, its ring, the full card
 │   │   ├── cardactions.js  what a card can do: turn to it, extras, stand there, share
 │   │   ├── points.js       your own points
-│   │   ├── sunbar.js       the sun and its time slider
+│   │   ├── sunbar.js       the sun: where it is, its path, when it reaches you
+│   │   ├── compassui.js    the compass at the top: its canvas, its style, a tap for the next
 │   │   ├── trafficui.js    live traffic's settings, status and side notes
 │   │   ├── onscreen.js     the tag beside the crosshair and the side notes for names: their buttons and switches
 │   │   ├── wholepath.js    an aircraft's or ship's whole path, asked for on its card
@@ -76,6 +77,8 @@ skyline-ar/
 │   ├── ways.js             trails and roads: the open map's tiles around you, draped on the terrain, in sight
 │   ├── mvt.js              reading vector map tiles (just what the trails and roads need)
 │   ├── photoview.js        the photo-like 3D view: a WebGL2 shader over the horizon's own ray samples
+│   ├── compasstape.js      the compass at the top, in four styles: tape, glass, large figures, dial
+│   ├── daybar.js           the day at the bottom: the sky hour by hour, the sun's times, a track lit where it reaches you
 │   ├── sensors.js          device orientation → camera basis, the iPhone's compass, GPS
 │   ├── camera.js           rear camera stream
 │   ├── align.js            auto-align: skyline detection + matching
@@ -108,14 +111,14 @@ skyline-ar/
     ├── geomagnetic.test.mjs  official NOAA WMM test values, 21 checks
     ├── sensors.test.mjs      the iPhone's compass made up from known poses: across the horizon, either Euler form, landscape, a shaky compass, a real change, 17 checks
     ├── sun.test.mjs          solar geometry from first principles, 31 checks
-    ├── poi.test.mjs          points of interest, 40 checks
+    ├── poi.test.mjs          points of interest, delete all and its undo, 43 checks
     ├── engine.test.mjs       94 checks on the horizon engine
     ├── peaks.test.mjs        summit names: reading them, saved answers, small tops, a Romsdalen-like valley, 60 checks
     ├── falsepeaks.test.mjs   a summit behind its own false peak, the 1 000 m and 30 m rules, Kartverket names moved to their top, 30 checks
     ├── truepeaks.test.mjs    true peaks on the line you see (not mid-face), crowds of small tops named once, 21 checks
     ├── overpass.test.mjs     the polite name-server client: spacing, waits, status page, daily cap, which server holds which region, 108 checks
     ├── names.test.mjs        the one question per area, with and without a summit pack, 48 checks
-    ├── kartverket.test.mjs   Kartverket's register: municipality boxes, the questions, summits, towns and water, paging and splitting, failures, the settings, 80 checks
+    ├── kartverket.test.mjs   Kartverket's register: municipality boxes, the questions, summits, towns and water, paging and splitting, failures, the settings, 82 checks
     ├── norway.test.mjs       Norway's border: which side, how far, when a view reaches over it, Kartverket's names joined with OpenStreetMap's, 19 checks
     ├── ways.test.mjs         trails and roads: reading vector tiles, which ways count, the two rings, fetching and keeping tiles, draped and in sight on a fjord, 55 checks
     ├── peakpack.test.mjs     the summit pack: index, tiles a circle needs, gzip, stale and missing packs, 44 checks
@@ -127,16 +130,19 @@ skyline-ar/
     ├── status.test.mjs       the Settings status lines for names, trails and roads, and live traffic, and what Test found, word for word, 63 checks
     ├── traffic.test.mjs      traffic feed, trails and where each one was before the view opened, the whole path, motion and visibility, 173 checks
     ├── relay.test.mjs        the relay against fake upstreams, ship and aircraft tracks and whole paths too, 96 checks
-    ├── render.test.mjs       headless draw test, every name straight over its summit or place, side notes for traffic and names (clear of the crosshair and the tag), trails and roads too, 74 scenarios
+    ├── render.test.mjs       headless draw test, every name straight over its summit or place, side notes for traffic and names (clear of the crosshair and the tag), traffic out of sight hidden on a switch, trails and roads too, 77 scenarios
+    ├── compass.test.mjs      the compass at the top: four styles at every heading, names where their directions are, through north, 23 checks
+    ├── daybar.test.mjs       the day at the bottom: the sky's colours, the icons on an ordinary day, in the polar night and under the midnight sun, 18 checks
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, the times along a whole path, 168 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
     ├── nogps.test.mjs        tracking without GPS on a synthetic fjord: motion filter, sensor, camera contour, snow, fixes, a run found by itself, 91 checks
     ├── integration.test.mjs  mocked-network data flow (npm test)
     └── browser/              the app itself in headless Chromium, on made-up terrain and names:
-                              starting, names, the crosshair (a tap opens the card; the tag, switched on, names
-                              what you look at by itself) and cards, side notes for names, the sun, your points,
-                              Settings, the big map, keys, leaving and starting again, Kartverket's
+                              starting (photo-like 3D), the compass at the top and its styles, names, the
+                              crosshair (a tap opens the card; the tag, switched on, names what you look at by
+                              itself) and cards, side notes for names, the day strip on a phone and on a wide
+                              screen, your points and deleting them all, Settings, the big map, keys, leaving and starting again, Kartverket's
                               names first, and standing in when the name servers are busy, trails
                               and roads, the map opening on what you looked at, the name switches,
                               a ship through a relay: its trail from before the view opened, its own page,
@@ -219,6 +225,18 @@ the view and goes dashed — still exact in azimuth, just no longer on the
 horizon. The pitch ladder down the left side reads your aim in degrees above
 or below horizontal, with 0° marked in pink. Both can be turned off in
 Settings.
+
+**The compass at the top** shows where you are looking, in the middle at the
+top of the screen: a heading tape with the figures every 30° under a ▼,
+and underneath it the heading (317° NW) and the line the old card had —
+the ground's height, how high you have flown in 3D, your tilt, the GPS's
+accuracy, and "loading terrain…" while it loads. It comes in four styles:
+**Tape** (figures over a dashed line, like a camera's heading strip),
+**Glass** (the same on a frosted bar, the heading in a window at its
+centre), **Large** (the heading in big figures over a fine run of ticks)
+and **Dial** (the top of a compass dial turning under the ▼). Tap the
+compass to try the next one, or choose in **Settings → On screen → Compass
+at the top**.
 
 **Aim the crosshair** at anything — a summit, an aircraft or a ship, one of
 your points, a town, or bare skyline — and its ring takes that thing's
@@ -465,10 +483,21 @@ every direction, so it gives you the real answer:
   so the slopes that are bright on screen are the slopes that are bright
   outside
 
-Drag the **time slider** to move through the day and watch the light move
-with it; **now** snaps back to the present. Midnight sun and polar night are
-handled, and so is their local equivalent — in a deep enough valley the bar
-simply reads "never clears the ridges", which in a Norwegian winter is the
+**The day** sits at the bottom, beside the compass map: a strip of the
+whole local day coloured like the sky hour by hour, from the sun's real
+height where you stand — deep blue night with stars, violet twilight, the
+warm colours of dawn and dusk, blue day. The moon marks the nights; the
+sunrise and sunset icons stand at the times the sun clears and leaves the
+real skyline, with those times beside them, and the sun stands at its
+highest. The glass track under them is lit **gold where the sun reaches
+you** over the terrain — in the mountains that can be twice a day, or not
+at all. On a phone the strip is wider than the bar: **scroll it left and
+right** under the handle in the middle, and the clock over the handle is
+the time the view shows. On a wide screen the whole day is laid out at once
+with the date beside the clock; click or drag along it. **now** snaps back
+to the present. Midnight sun and polar night are handled, and so is their
+local equivalent — in a deep enough valley the strip simply says "no sun
+here today" by a faint sun at noon, which in a Norwegian winter is the
 honest answer.
 
 ### Your own points
@@ -499,7 +528,9 @@ Points are kept in this browser, on this device — which is convenient and
 also fragile, since clearing site data takes them with it. **Export** writes
 them to a JSON file; **Import** reads one back, skipping anything already
 there, so sending your points to a friend or moving them to a new phone is a
-file and two taps.
+file and two taps. **Delete all** (Settings → Your points) clears every
+point — it asks for a second tap first, and its toast can undo it for a few
+seconds.
 
 ### The toposcope
 
@@ -544,9 +575,9 @@ the terrain is drawn as a 3D landscape from that point — lit by the real
 sun, hazed by distance, with the near ridges overlapping the far ones
 exactly as they would in life.
 
-**Photo-like.** Where the browser has WebGL2 (practically every phone and
-computer of the last few years), the 3D view is drawn the way a photograph
-of the place would look: rock and grass textured on the ground itself, snow
+**Photo-like.** With WebGL2 (practically every phone and computer of the
+last few years), the 3D view is drawn the way a photograph of the place
+would look: rock and grass textured on the ground itself, snow
 on the tops, cliffs left bare, water that takes the sky's light and
 darkens toward you, far ridges fading into the haze. The sun lights it from
 where it really stands at the time on the slider, with cast shadows — at a
@@ -555,9 +586,10 @@ of evening. The snow line follows the latitude and the season (about
 1300 m in a Norwegian late summer, some 600 m lower in late winter; about
 2900 m in the Alps). It is drawn from the very terrain samples the contour
 comes from, so the picture's skyline and the contour line agree to a
-fraction of a pixel. **Settings → On screen → Photo-like 3D view** switches
-back to the drawn look; without WebGL2 the drawn look is used by itself. The
-camera view is unchanged — there, the picture is the camera's.
+fraction of a pixel. It is the only look the 3D view has (from 1.30 the
+older drawn look is gone); a device whose GPU cannot draw it shows the lines
+and names on a dark ground. The camera view is unchanged — there, the
+picture is the camera's.
 
 **The sky keeps time.** Its colour follows the sun's actual elevation for
 your position and the time on the slider: blue at midday, warm toward the
@@ -690,6 +722,9 @@ actually are — over the camera, in the 3D view and on the map:
 - **ships** side-on and bow first, labelled with the name and speed
 - anything **behind a mountain** as a dashed outline: it is there, but you
   will not see it from where you stand. It is the same test the contour uses.
+  **Settings → Live traffic → Hide those out of sight (dotted)** leaves them
+  out of the view altogether — icon, label, trail and side note — all but
+  one you have chosen; the maps still show every one.
 
 Aim at one, or tap it, for its card: what it is ("Airbus Helicopters H135"),
 where it is in words ("In the air 26.4 km to the north-east, heading
@@ -981,10 +1016,8 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    every ray step towards the sun over the same grid for the cast shadows.
    Because the search is the march's own visibility test on the march's own
    samples, the picture's skyline is the contour line; in a browser the two
-   agree to a median of 0.2 px. The drawn look (the fallback) stacks each
-   ray's visible profile as quads shaded by distance and by the slope along
-   the ray. Neither has a depth buffer or samples the DEM at render time:
-   occlusion was resolved by the march.
+   agree to a median of 0.2 px. It has no depth buffer and never samples
+   the DEM at render time: occlusion was resolved by the march.
 6. **Instruments** — compass ticks and ladder rungs are projected through
    the same pinhole camera as the terrain, each on the meridian of its own
    azimuth, so they track the landscape through pitch, yaw and roll. Heading
@@ -1263,7 +1296,7 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1730 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~1720 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
 npm run test:browser   # the app itself in a headless browser, 68 checks (once: npm install, then npx playwright install chromium)
 ```
@@ -1311,6 +1344,10 @@ npm run test:browser   # the app itself in a headless browser, 68 checks (once: 
 | A point I saved has disappeared | You have moved, and the ground it marks is now behind something. Settings → "Include points hidden behind terrain". |
 | "No room left in this browser's storage" | Export your points, then delete a few. Long notes and many points add up. |
 | My points vanished after clearing site data | They live in the browser only. Export regularly — that file is the backup. |
+| I deleted all my points by mistake | Tap **Undo** on the toast straight away. After it has gone, only an exported file brings them back. |
+| The compass at the top looks different | A tap on it tries the next of its four styles; Settings → On screen → Compass at the top picks one. |
+| The 3D view is only lines on dark | This device's GPU cannot draw the photo-like view (WebGL2); since 1.30 there is no other 3D look. The camera view works as before. |
+| Aircraft or ships are missing in the view but on the map | Settings → Live traffic → Hide those out of sight is on: those behind the terrain are left out of the view. |
 | Map corners look flat/grey | Terrain is downloaded in a circle around you, so the square corners of the map may have no data. |
 | iOS: nothing moves | The motion permission prompt was dismissed. Settings → Safari → Motion & Orientation Access, or reload and tap Allow. |
 | A card says "Working out the light there…" for a while | It is fetching a few coarse tiles around the target to compute its own horizon. Offline, it says so instead. |

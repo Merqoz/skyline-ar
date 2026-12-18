@@ -123,6 +123,21 @@ ui.onPoiExport = () => {
   ui.toast(`Exported ${pois.size} point${pois.size === 1 ? '' : 's'}.`, { ttl: 3000 });
 };
 
+ui.poiCount = () => pois.size;
+
+ui.onPoiClear = async () => {
+  const gone = pois.list();
+  pois.clear();
+  renderer.selectedPoiId = null;
+  ui.closePoiEditor();
+  await refreshPois();
+  ui.toast(`Deleted all ${gone.length} point${gone.length === 1 ? '' : 's'}`, {
+    actionLabel: 'Undo',
+    action: async () => { pois.restore(gone); await refreshPois(); },
+    ttl: 9000,
+  });
+};
+
 ui.onPoiImport = async (file) => {
   try {
     const res = pois.importJson(await file.text());
