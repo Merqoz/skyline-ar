@@ -328,6 +328,8 @@ console.log('the setting');
   eq(C.upgradeSettings({ showTrafficEdges: true }).showTrafficEdges, false, 'side notes saved on by an earlier version start off now');
   eq(C.upgradeSettings({ showTrafficEdges: true, showNameEdges: false }).showTrafficEdges, true, 'switched on in this version, they stay on');
   eq([C.DEFAULTS.showTag, C.DEFAULTS.showNameEdges, C.DEFAULTS.showTrafficEdges].join(), 'false,false,false', 'the tag and every side note start off');
+  ok(!('photoTerrain' in C.upgradeSettings({ photoTerrain: false })) && !('photoTerrain' in C.DEFAULTS), 'the 3D view has no plain look left to choose');
+  eq(C.DEFAULTS.hideTrafficOutOfSight, false, 'aircraft and ships out of sight still show, dotted, until hidden');
   eq(C.settings.everySmallTop, false, 'crowds of small tops named once, by default');
 }
 

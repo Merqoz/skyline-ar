@@ -265,6 +265,23 @@ console.log('renderer.js — the user\'s own points');
       ok(Array.isArray(r.trafficHits) && r.trafficHits.length >= 4, `${mode}: ${r.trafficHits.length} traffic targets drawn and hittable`);
     }
     ok(renderer.traffic.some(t => t.hidden), 'one of them is behind the terrain, and still draws (as an outline)');
+
+    // "Hide those out of sight": the one behind the terrain leaves the view —
+    // no target, no side note — unless it is the one you chose.
+    const placedTraffic = renderer.traffic;
+    renderer.traffic = placedTraffic.map((t, i) => ({ ...t, hidden: i === 1 }));
+    renderer.selectedTrafficId = null;
+    const lost = renderer.traffic[1];
+    const view = (extra, az = 180) => renderer.render({ basis: basisFor(az, 12, 0), focal: 680, mode: 'ar', settings: { ...settings, showTrafficEdges: true, ...extra } });
+    const shown = view({}), hid = view({ hideTrafficOutOfSight: true });
+    ok(shown.trafficHits.some(t => t.item.id === lost.id) && !hid.trafficHits.some(t => t.item.id === lost.id) &&
+       hid.trafficHits.length === shown.trafficHits.length - 1, `hide those out of sight: the hidden one leaves the view, the other ${hid.trafficHits.length} stay`);
+    renderer.traffic = renderer.traffic.slice(0, 3);          // few enough that all get a side note
+    const behind = view({ hideTrafficOutOfSight: true }, 0), behindAll = view({}, 0);
+    ok(behindAll.trafficEdgeHits.some(t => t.item.id === lost.id) && !behind.trafficEdgeHits.some(t => t.item.id === lost.id),
+      'and gets no side note when out of the frame');
+    renderer.selectedTrafficId = lost.id;
+    ok(view({ hideTrafficOutOfSight: true }).trafficHits.some(t => t.item.id === lost.id), 'unless it is the one you chose');
     renderer.traffic = [];
     renderer.selectedTrafficId = null;
   }

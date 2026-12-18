@@ -133,11 +133,12 @@ export const DEFAULTS = {
   showVessels: true,
   showTrails: true,        // the line behind each aircraft and ship
   showTrafficEdges: false, // side notes: pointers at the screen's edge to traffic out of view
+  hideTrafficOutOfSight: false, // leave aircraft and ships hidden behind the terrain (drawn dotted) out of the view
+  compassStyle: 'tape',    // the compass at the top: tape, glass, big (large figures) or arc (a dial)
   showNameEdges: false,    // side notes for names out of view: summits, islands, towns, your points
   showTag: false,          // the tag beside the crosshair, shown by itself when you look at something; off: a tap opens the card
   trafficRelay: '',        // address of your own relay (relay/worker.js)
   noGps: false,            // Track without GPS (js/nogps/): loaded only while on
-  photoTerrain: true,      // the 3D view drawn photo-like on the GPU (photoview.js)
   showHills: true,         // small tops (natural=hill), with the summit names
   everySmallTop: false,    // off: six or more small tops close together are named once (truepeaks.js)
   namesSource: 'kartverket',  // names in Norway: 'kartverket' first, or 'osm' first; the other stands in (nameflow.js)
@@ -192,6 +193,7 @@ export function upgradeSettings(s, saved = s) {
   }
   delete s.includeUnnamed;
   if (!('showNameEdges' in saved)) s.showTrafficEdges = false;
+  delete s.photoTerrain;            // the 3D view is always photo-like now
   return s;
 }
 

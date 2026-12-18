@@ -19,7 +19,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v27';  // bumped for names straight over their summits (1.29.1)
+const SHELL_CACHE = 'skylinear-shell-v28';  // bumped for the compass at the top, the day strip and photo-only 3D (1.30.0)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 

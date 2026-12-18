@@ -391,6 +391,41 @@ button { cursor: pointer; }
 }
 .ro-sub b { color: var(--snow); font-weight: 600; }
 
+/* The compass at the top centre (compasstape.js): the tape on its own
+   canvas, the circumstances in a line underneath. No plate of its own
+   except in the glass style; text keeps a shadow over a bright sky. */
+.readout.compass {
+  left: 50%; transform: translateX(-50%);
+  width: min(320px, calc(100vw - 132px)); min-width: 0; max-width: none;
+  padding: 0; background: none; border: 0; border-radius: 14px;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  text-align: center; cursor: pointer;
+  -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none;
+}
+.readout.compass canvas { display: block; width: 100%; height: 56px; }
+/* Over a bright sky: a soft shade behind the figures, gone at its edges. */
+.readout.compass:not([data-style="glass"]) {
+  background: radial-gradient(closest-side, rgba(8,10,12,.30), rgba(8,10,12,.14) 55%, transparent);
+}
+.readout.compass .ro-sub {
+  margin-top: 1px;
+  color: rgba(244,241,234,.9);
+  text-shadow: 0 1px 2px rgba(0,0,0,.85), 0 0 8px rgba(0,0,0,.55);
+}
+.readout.compass .ro-sub b { color: #fff; }
+.readout.compass[data-style="glass"] {
+  padding: 5px 0 6px;
+  background: var(--plate); border: 1px solid var(--hairline);
+  backdrop-filter: blur(12px) saturate(1.2); -webkit-backdrop-filter: blur(12px) saturate(1.2);
+}
+.readout.compass[data-style="glass"] .ro-sub { text-shadow: none; color: var(--stone); }
+.readout.compass[data-style="glass"] .ro-sub b { color: var(--snow); }
+.seg.seg4 button { padding-left: 4px; padding-right: 4px; }
+.sr-only {
+  position: absolute !important; width: 1px; height: 1px; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
 /* round plate buttons */
 .rb {
   display: grid; place-items: center;
@@ -735,39 +770,75 @@ button { cursor: pointer; }
 .map-hint.gone { opacity: 0; }
 .map-wrap.collapsed .map-hint { display: none; }
 
+/* The day (daybar.js): the strip is the bar's face; the now button, the
+   clock and the sun's times float over it, and the handle marks the time.
+   On a phone the strip scrolls under the handle in the middle; .full (a
+   wide bar) lays the whole day across and the handle moves. */
 .sun-bar {
+  position: relative;
   flex: 1 1 auto; min-width: 0;
-  padding: 10px 12px 11px;
+  height: 74px; overflow: hidden;
   border-radius: var(--r);
-  background: var(--plate);
-  border: 1px solid var(--hairline);
-  backdrop-filter: blur(12px) saturate(1.2); -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  background: rgb(27, 28, 58);                  /* night, past either end of the day */
+  border: 1px solid rgba(255,255,255,.16);
+  box-shadow: 0 14px 34px -14px rgba(0,0,0,.75);
 }
 .sun-bar.hidden { display: none !important; }
-.sun-row { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.sun-row + .sun-row { margin-top: 7px; }
-.sun-row.scrub { gap: 10px; }
-.sun-now {
-  display: inline-flex; align-items: center; gap: 5px;
-  border: 1px solid rgba(255,212,122,.35);
-  background: rgba(255,212,122,.1);
-  color: var(--sun);
-  border-radius: 999px; padding: 4px 9px 4px 6px;
-  font: 600 11px var(--f-mono); font-stretch: 75%;
+.sun-day {
+  position: absolute; inset: 0;
+  display: flex; overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: none; overscroll-behavior-x: contain;
+  touch-action: pan-x; cursor: grab;
 }
-.sun-now .ic { width: 15px; height: 15px; }
-.sun-now.active { background: var(--sun); color: #2b2005; border-color: transparent; }
+.sun-day::-webkit-scrollbar { display: none; }
+.sun-pad { flex: 0 0 50%; }                     /* midnight at either end can reach the middle */
+#sunStrip { flex: 0 0 auto; display: block; height: 74px; }
+.sun-bar.full .sun-day { overflow: hidden; touch-action: none; cursor: pointer; }
+.sun-bar.full .sun-pad { display: none; }
+.sun-handle {
+  position: absolute; z-index: 1; top: 41px; left: 50%;
+  width: 10px; height: 20px; margin-left: -5px;
+  border-radius: 6px; border: 2px solid #fff;
+  background: rgba(255,255,255,.24);
+  box-shadow: 0 0 10px rgba(255,255,255,.6), 0 1px 4px rgba(0,0,0,.45);
+  pointer-events: none;
+}
+.sun-top {
+  position: absolute; z-index: 2; left: 6px; right: 9px; top: 5px;
+  display: flex; align-items: center; gap: 8px;
+  pointer-events: none;
+  text-shadow: 0 1px 3px rgba(0,0,0,.55);
+}
+.sun-now {
+  pointer-events: auto;
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid rgba(255,255,255,.32);
+  background: rgba(10,12,24,.32);
+  color: #fff;
+  border-radius: 999px; padding: 2px 8px 2px 5px;
+  font: 600 10.5px var(--f-mono); font-stretch: 75%;
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.sun-now .ic { width: 13px; height: 13px; color: var(--sun); }
+.sun-now.active { background: var(--sun); color: #2b2005; border-color: transparent; text-shadow: none; }
+.sun-now.active .ic { color: #2b2005; }
+.sun-when {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: baseline; gap: 7px; white-space: nowrap;
+}
+.sun-date { display: none; font: 600 11px var(--f-ui); color: rgba(255,255,255,.82); }
+.sun-bar.full .sun-date { display: inline; }
 .sun-clock {
-  flex: 0 0 auto; min-width: 3.1em;
-  font: 600 16px var(--f-mono); font-stretch: 75%;
+  font: 700 16px var(--f-mono); font-stretch: 75%; color: #fff;
   font-variant-numeric: tabular-nums; letter-spacing: -0.01em;
 }
 .sun-times {
   margin-left: auto;
-  font: 500 11px var(--f-mono); font-stretch: 75%;
-  color: var(--stone); white-space: nowrap;
+  font: 500 10px var(--f-mono); font-stretch: 75%;
+  color: rgba(255,255,255,.86); white-space: nowrap;
 }
 .sun-times b { color: var(--sun); font-weight: 600; }
+/* (#sunTimes is for screen readers: the strip writes the times by its icons) */
 
 /* ---------- range sliders ---------- */
 input[type="range"] {
@@ -893,6 +964,8 @@ input[type="checkbox"][role="switch"]:checked::after { transform: translateX(18p
   font-size: 13px; font-weight: 600; font-stretch: 100%;
 }
 .chip-btn .ic { width: 15px; height: 15px; }
+.chip-btn.danger { color: var(--warn); border-color: rgba(255,124,110,.35); }
+.chip-btn.danger.armed { background: rgba(255,124,110,.18); border-color: var(--warn); }
 .poi-io { display: flex; gap: 7px; }
 
 /* ---------- point editor ---------- */
@@ -927,7 +1000,7 @@ input[type="checkbox"][role="switch"]:checked::after { transform: translateX(18p
 #toasts {
   position: fixed; z-index: 60;
   left: 10px; right: 66px;
-  top: calc(80px + var(--safe-top));
+  top: calc(96px + var(--safe-top));             /* under the compass */
   display: flex; flex-direction: column; align-items: center; gap: 8px;
   pointer-events: none;
 }

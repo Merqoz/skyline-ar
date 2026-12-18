@@ -140,6 +140,13 @@ export class PoiStore {
 
   clear() { this.items = []; this.save(); }
 
+  /** Put back points removed a moment ago (an undo), as they were. */
+  restore(list) {
+    const have = new Set(this.items.map(p => p.id));
+    for (const p of list) if (!have.has(p.id)) this.items.push(p);
+    this.save();
+  }
+
   /** A portable file: the points plus enough context to know what they are. */
   exportJson() {
     return JSON.stringify({

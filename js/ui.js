@@ -6,6 +6,7 @@ import { cardinal, fmtElev } from './geo.js';
 import { settings, saveSettings } from './config.js';
 import { POI_KINDS } from './poi.js';
 import { drawProfile, layoutProfile, sampleAt } from './profile.js';
+import { DayBar } from './daybar.js';
 
 /** The switches for names on the water, and the settings they set (placenames.js PLACE_SWITCHES). */
 const WATER_SWITCHES = [
@@ -50,6 +51,8 @@ export class UI {
     this.onPoiDelete = null;
     this.onPoisToggled = null;
     this.onPoiExport = null;
+    this.onPoiClear = null;          // delete every point (after the second tap)
+    this.poiCount = null;            // () => how many points there are
     this.onPoiImport = null;
     this._poiDraft = null;
     this._installKindSymbols();
@@ -57,6 +60,9 @@ export class UI {
     this._makeSegmented(this.el.selDist);
     this._makeSegmented(this.el.selDist2);
     this._makeSegmented(this.el.selNames);
+    this._makeSegmented($('selCompass'));
+    this.dayBar = new DayBar($('sunBar'), { onScrub: (m) => this.onTimeScrubbed?.(m) });
+    this.onCompassStyle = null;      // a compass style chosen in Settings (compassui.js)
     this._buildPoiKinds();
     this.onSettingsOpened = null;
     this.onPeekOpen = null;        // the peek was tapped
@@ -772,7 +778,7 @@ export class UI {
     $('chkEveryTop').checked = !!settings.everySmallTop;
     $('chkAllIslands').checked = !!settings.allIslands;
     e.selNames.value = settings.namesSource === 'osm' ? 'osm' : 'kartverket';
-    $('chkPhoto').checked = settings.photoTerrain !== false;
+    $('selCompass').value = settings.compassStyle || 'tape';
     $('chkTowns').checked = settings.showTowns !== false;
     $('chkPaths').checked = !!settings.showPaths;
     $('chkRoads').checked = !!settings.showRoads;
@@ -782,6 +788,7 @@ export class UI {
     $('chkVessels').checked = settings.showVessels;
     $('chkTrails').checked = settings.showTrails;
     $('chkTrafficEdges').checked = !!settings.showTrafficEdges;
+    $('chkTrafficHidden').checked = !!settings.hideTrafficOutOfSight;
     $('chkTag').checked = !!settings.showTag;
     $('chkNameEdges').checked = !!settings.showNameEdges;
     $('chkNoGps').checked = !!settings.noGps;
@@ -801,11 +808,6 @@ export class UI {
       this._syncNameSwitches();
       this.onSettingsChanged?.();
     };
-    $('chkPhoto').onchange = () => {
-      settings.photoTerrain = $('chkPhoto').checked;
-      saveSettings();
-      this.onSettingsChanged?.();
-    };
     $('chkHills').onchange = () => {
       settings.showHills = $('chkHills').checked;
       saveSettings();
@@ -822,6 +824,7 @@ export class UI {
       saveSettings();
       this.onSettingsChanged?.('places');
     };
+    $('selCompass').onchange = () => this.onCompassStyle?.($('selCompass').value);
     e.selNames.onchange = () => {
       settings.namesSource = e.selNames.value === 'osm' ? 'osm' : 'kartverket';
       saveSettings();
@@ -908,6 +911,11 @@ export class UI {
       saveSettings();
       this.onSettingsChanged?.();
     };
+    $('chkTrafficHidden').onchange = () => {
+      settings.hideTrafficOutOfSight = $('chkTrafficHidden').checked;
+      saveSettings();
+      this.onSettingsChanged?.();
+    };
     $('chkNoGps').onchange = () => {
       settings.noGps = $('chkNoGps').checked;
       saveSettings();
@@ -925,6 +933,28 @@ export class UI {
     relayIn.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); commitRelay(); relayIn.blur(); } };
     $('btnRelayTest').onclick = () => { commitRelay(); this.onRelayTest?.(relayIn.value.trim()); };
     $('btnPoiExport').onclick = () => this.onPoiExport?.();
+    // Delete all: the first tap only arms the button; a second within four
+    // seconds deletes (and the toast can still undo it).
+    let clearArmed = 0, clearTimer = 0;
+    const disarmClear = () => {
+      clearArmed = 0;
+      clearTimeout(clearTimer);
+      $('btnPoiClear').classList.remove('armed');
+      $('btnPoiClear').querySelector('span').textContent = 'Delete all';
+    };
+    $('btnPoiClear').onclick = () => {
+      const n = this.poiCount?.() ?? 0;
+      if (!n) { disarmClear(); this.toast('No points to delete.', { ttl: 2500 }); return; }
+      if (!clearArmed) {
+        clearArmed = performance.now();
+        $('btnPoiClear').classList.add('armed');
+        $('btnPoiClear').querySelector('span').textContent = `Tap again to delete ${n}`;
+        clearTimer = setTimeout(disarmClear, 4000);
+        return;
+      }
+      disarmClear();
+      this.onPoiClear?.();
+    };
     $('btnPoiImport').onclick = () => $('poiFile').click();
     $('poiFile').onchange = (ev) => {
       const file = ev.target.files?.[0];
@@ -943,7 +973,7 @@ export class UI {
     $('btnPoiDelete').onclick = () => {
       if (this._poiDraft?.id) this.onPoiDelete?.(this._poiDraft.id);
     };
-    $('btnSunNow').onclick = () => this.onSunNow?.();
+    $('btnSunNow').onclick = () => { this.dayBar.release(); this.onSunNow?.(); };
     e.chkTrueNorth.onchange = () => {
       settings.trueNorth = e.chkTrueNorth.checked;
       saveSettings();
@@ -982,9 +1012,11 @@ export class UI {
   }
 
   /** Show the sun bar, its slider position and the real rise/set times. */
-  setSunState({ visible, minutes, following, events }) {
+  setSunState({ visible, minutes, following, events, path, lit, day }) {
     $('sunBar').classList.toggle('hidden', !visible);
     if (!visible) return;
+    if (day) $('sunDate').textContent = day.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+    this.dayBar.set({ minutes, path, events, lit });
     const hhmm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     if (minutes != null) {
       this.el.rngTime.value = minutes;
@@ -995,7 +1027,7 @@ export class UI {
     $('btnSunNow').classList.toggle('active', !!following);
     if (!events) this.el.sunTimes.textContent = '—';
     else if (events.alwaysUp) this.el.sunTimes.textContent = 'up all day';
-    else if (events.alwaysDown) this.el.sunTimes.textContent = 'no sun here today';
+    else if (events.alwaysDown) this.el.sunTimes.textContent = 'no sun today';
     else this.el.sunTimes.innerHTML =
       `↑<b>${events.rise ? hhmm(events.rise) : '—'}</b> ↓<b>${events.set ? hhmm(events.set) : '—'}</b>`;
   }
