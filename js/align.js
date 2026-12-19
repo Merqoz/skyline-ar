@@ -23,12 +23,15 @@
  * contour and the video, so the cover-crop must be reproduced here.
  * Returns ImageData or null if the video has no frames yet.
  */
+let grab = null;                       // one canvas, reused: Align by itself grabs often
 export function captureFrame(video, viewW, viewH, W = 360) {
   const vw = video.videoWidth, vh = video.videoHeight;
   if (!vw || !vh || !viewW || !viewH) return null;
   const H = Math.max(40, Math.round(W * viewH / viewW));
-  const cv = document.createElement('canvas');
-  cv.width = W; cv.height = H;
+  if (!grab) grab = document.createElement('canvas');
+  const cv = grab;
+  if (cv.width !== W) cv.width = W;
+  if (cv.height !== H) cv.height = H;
   const ctx = cv.getContext('2d', { willReadFrequently: true });
   const scale = Math.max(viewW / vw, viewH / vh);      // cover
   const sw = viewW / scale, sh = viewH / scale;
@@ -89,6 +92,97 @@ export function skylineColumns(pts, viewW, viewH, W) {
     }
   }
   return out;
+}
+
+/**
+ * The drawn skyline (projectSkylinePoints, asked for `ext` columns' worth
+ * more either side) as one row per column of the W-wide analysis picture,
+ * from column −ext to W + ext: { y, w } for skyfinder.predicted(y, w, ext).
+ * w weighs each column by how far its ridge is: a near ridge is drawn less
+ * surely (the terrain grid is coarse, and trees stand on it).
+ */
+export function drawnRows(pts, viewW, W, ext) {
+  const k = W / viewW;
+  const n = W + 2 * ext;
+  const y = new Float32Array(n).fill(NaN), w = new Float32Array(n);
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    if (!a || !b) continue;
+    let x0 = a.x * k + ext, ya = a.y * k, da = a.dist ?? 5000;
+    let x1 = b.x * k + ext, yb = b.y * k, db = b.dist ?? 5000;
+    if (x1 < x0) { [x0, x1] = [x1, x0]; [ya, yb] = [yb, ya]; [da, db] = [db, da]; }
+    if (x1 - x0 > W) continue;                      // a jump across the back
+    const c0 = Math.max(0, Math.ceil(x0)), c1 = Math.min(n - 1, Math.floor(x1));
+    for (let c = c0; c <= c1; c++) {
+      const t = x1 === x0 ? 0 : (c - x0) / (x1 - x0);
+      y[c] = ya + (yb - ya) * t;
+      const d = da + (db - da) * t;
+      w[c] = 0.35 + 0.65 * Math.max(0, Math.min(1, (d - 600) / 2400));
+    }
+  }
+  return { y, w };
+}
+
+/**
+ * Align by itself keeps the compass error and the tilt error as two of
+ * these: an estimate that moves only on measurements that agree with it.
+ *
+ *   - First lock: two measurements within `agree` degrees of each other.
+ *   - Then each measurement z (variance r) is weighed against the estimate
+ *     (Kalman): one far outside its spread (gate σ) is set aside, not used.
+ *   - Three set aside that agree with one another mean the error itself
+ *     changed (the phone's compass recalibrated): start again from them.
+ *   - Between measurements the estimate grows less sure (q, deg² per s),
+ *     as a compass drifts.
+ */
+export class AlignFilter {
+  constructor({ q = 0.02, gate = 3, agree = 0.8 } = {}) {
+    this.q = q; this.gate = gate; this.agree = agree;
+    this.reset();
+  }
+
+  /** Forget (value null), or start sure-ish of a value (after a hand drag or a snap). */
+  reset(value = null, variance = 0.25) {
+    this.x = value;
+    this.P = value == null ? Infinity : variance;
+    this.locked = value != null;
+    this.pending = [];
+    this.out = [];
+  }
+
+  /** dt seconds have passed. */
+  predict(dt) {
+    if (this.locked) this.P = Math.min(25, this.P + this.q * Math.max(0, dt));
+  }
+
+  /** A measurement: 'init' | 'wait' | 'accept' | 'reject' | 'reset'. */
+  update(z, r) {
+    if (!Number.isFinite(z)) return 'reject';
+    r = Math.max(1e-4, r);
+    const agreeing = (list) => list.length >= 2 && Math.max(...list) - Math.min(...list) <= this.agree;
+    const mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
+    if (!this.locked) {
+      this.pending.push(z);
+      if (this.pending.length > 3) this.pending.shift();
+      const last2 = this.pending.slice(-2);
+      if (agreeing(last2)) { this.reset(mean(last2), r); return 'init'; }
+      return 'wait';
+    }
+    const nu = z - this.x, S = this.P + r;
+    if (nu * nu <= this.gate * this.gate * S) {
+      const K = this.P / S;
+      this.x += K * nu;
+      this.P = (1 - K) * this.P;
+      this.out = [];
+      return 'accept';
+    }
+    this.out.push(z);
+    if (this.out.length > 3) this.out.shift();
+    if (this.out.length === 3 && agreeing(this.out)) { this.reset(mean(this.out), r); return 'reset'; }
+    return 'reject';
+  }
+
+  get sigma() { return Math.sqrt(this.P); }
 }
 
 /**

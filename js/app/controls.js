@@ -13,6 +13,7 @@ import { recomputeView, setEye, stepTo } from './viewpoint.js';
 import { openPoiDraft, openPoiForEdit, placeFromScreen, setPlacing } from './points.js';
 import { askPeek, dismissPeek, openDetail, summitFor } from './cards.js';
 import { closeDevMap, devMap, devMapOpen, openDevMap, syncMapChrome } from './bigmap.js';
+import { resetAutoAlign } from './autoalign.js';
 
 // Set up once: a second session (after ✕) reuses these. Without the guard,
 // each new session added another copy, so one tap on ↑ climbed 50 m, then
@@ -199,7 +200,9 @@ export function startGestures() {
       t.heading = wrap360(t.heading - dx * degPerPx);
       t.pitch = clamp(t.pitch + dy * degPerPx, -55, 75);
     } else if (app.tracker instanceof OrientationTracker) {
-      // Calibration drag: slide the drawn world onto the real one.
+      // Calibration drag: slide the drawn world onto the real one (Align by
+      // itself waits a while, and starts again from here).
+      app.alignTouchedAt = performance.now();
       app.tracker.manualYaw += dx * degPerPx;
       app.tracker.manualPitch = clamp(app.tracker.manualPitch + dy * degPerPx, -10, 10);
       ui.setCalReadout(app.tracker.manualYaw);
@@ -340,6 +343,7 @@ export function resetAlignment() {
   if (app.tracker instanceof OrientationTracker) {
     app.tracker.manualYaw = 0;
     app.tracker.manualPitch = 0;
+    resetAutoAlign();                 // Align by itself starts afresh too
     ui.setCalReadout(0);
     invalidate();
     ui.toast('Alignment reset', { ttl: 2000 });

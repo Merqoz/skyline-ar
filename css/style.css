@@ -444,6 +444,20 @@ button { cursor: pointer; }
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
 }
 .rb.solo .ic { width: 19px; height: 19px; }
+/* Align by itself (app/autoalign.js), as a dot on the Align button: lichen
+   when it has the skyline, a breathing ring while it looks, a faint ring
+   while it waits after a drag. */
+#btnAlign { position: relative; }
+#btnAlign::after {
+  content: ''; position: absolute; top: 8px; right: 8px;
+  width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box;
+  opacity: 0; transition: opacity .3s ease, background .3s ease;
+}
+#btnAlign[data-auto="locked"]::after { opacity: 1; background: var(--lichen); box-shadow: 0 0 6px rgba(205,220,106,.8); }
+#btnAlign[data-auto="searching"]::after { opacity: .9; border: 1.5px solid rgba(244,241,234,.75); animation: alignLook 1.6s ease-in-out infinite; }
+#btnAlign[data-auto="paused"]::after { opacity: .55; border: 1.5px solid rgba(244,241,234,.6); }
+@keyframes alignLook { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { #btnAlign[data-auto="searching"]::after { animation: none; } }
 .rb.small { width: 36px; height: 36px; border-radius: 50%; background: rgba(255,255,255,.06); }
 .rb.small .ic { width: 17px; height: 17px; }
 .rb.armed { background: var(--lichen); color: #1d2208; }
