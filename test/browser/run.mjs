@@ -11,12 +11,14 @@
 // npx playwright install chromium. PLAYWRIGHT=<path to playwright/index.js>
 // uses a copy installed elsewhere.
 import { readFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { serve } from './server.mjs';
 import { terrariumTile, height, COAST, coastAt, coastTile } from './terrain.mjs';
 import { writeTile, toTileUnits } from '../mvt-write.mjs';
+import { writeCameraPicture } from './camera-picture.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const pw = await import(process.env.PLAYWRIGHT ?? 'playwright');
@@ -66,8 +68,12 @@ const NAMES = {
 };
 
 const site = await serve(ROOT);
-// a camera that films a test pattern, granted without asking (the camera view's tests)
-const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+// A camera, granted without asking (the camera view's tests). It films a
+// made-up mountain view (camera-picture.mjs) rather than Chromium's own green
+// test picture, so a screenshot of the camera view looks like one.
+const cameraFile = await writeCameraPicture(path.join(os.tmpdir(), 'skylinear-test-camera.y4m'));
+const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+  `--use-file-for-fake-video-capture=${cameraFile}`] });
 const errors = [];
 
 // Kartverket's two services, standing in: 120 municipalities in a grid
@@ -383,6 +389,45 @@ try {
   await page.setViewportSize({ width: W, height: H });
   await page.waitForFunction(() => !document.getElementById('sunBar').classList.contains('full'), null, { timeout: 5000 });
   await page.waitForTimeout(600);
+
+  console.log('the timeline’s four looks');
+  const look = () => inApp(page, () => {
+    const b = document.getElementById('sunBar'), hd = document.querySelector('.sun-handle');
+    const toasts = [...document.querySelectorAll('#toasts .toast')].map(t => t.textContent);
+    return { style: b.dataset.style, h: Math.round(b.getBoundingClientRect().height), toast: toasts.at(-1) ?? '',
+      sunY: parseFloat(hd.style.getPropertyValue('--sun-y')), dot: getComputedStyle(hd, '::after').display !== 'none' && getComputedStyle(hd, '::after').content !== 'none',
+      saved: window.__skylinear.settings.dayStyle, label: document.getElementById('btnDayStyle').getAttribute('aria-label'),
+      strip: document.getElementById('sunStrip').getBoundingClientRect().height };
+  });
+  ok((await look()).style === 'sky', 'it starts as Sky, as before');
+  const looks = [];
+  for (let k = 0; k < 4; k++) {
+    await page.click('#btnDayStyle');
+    await page.waitForTimeout(250);
+    looks.push(await look());
+  }
+  ok(looks.map(l => l.style).join() === 'ridges,light,slim,sky' && looks.every(l => l.saved === l.style),
+    `the button at its right tries the next look, and it is kept: ${looks.map(l => l.style).join(' → ')}`);
+  ok(/^Timeline 2 of 4: Ridges/.test(looks[0].toast) && /^Timeline 4 of 4: Slim/.test(looks[2].toast) && /Light/.test(looks[1].label),
+    `each says which it is (“${looks[0].toast}”), and the button’s name follows`);
+  const [lkRidges, , lkSlim, lkSky] = looks;
+  ok(lkRidges.dot && lkRidges.sunY >= -4 && lkRidges.sunY <= 38 && !lkSky.dot,
+    `Ridges: the sun rides the handle at its height now (${lkRidges.sunY}px down it); the other looks keep the plain handle`);
+  ok(lkSlim.h < 50 && lkSlim.strip === 48 && lkRidges.h === lkSky.h && lkSky.h >= 74, `Slim is lower (${lkSlim.h} px against ${lkSky.h}); the others keep the size`);
+  await page.click('#btnSettings');
+  await page.waitForTimeout(300);
+  ok(await inApp(page, () => document.getElementById('selDayStyle').value === 'sky'), 'Settings → On screen shows the look in use');
+  await page.click('#selDayStyle button[data-v="light"]');
+  await page.waitForTimeout(250);
+  ok((await look()).style === 'light', 'and choosing Light there changes the timeline');
+  await page.click('#btnCloseSettings');
+  await page.waitForTimeout(300);
+  await inApp(page, () => { document.querySelector('.sun-day').scrollLeft = (20 / 24) * document.getElementById('sunStrip').getBoundingClientRect().width; });
+  await page.waitForFunction(() => document.getElementById('sunClock').textContent === '20:00', null, { timeout: 5000 });
+  ok(true, 'it scrolls to a time in another look just the same (20:00)');
+  await page.click('#btnSunNow');
+  await inApp(page, () => window.__skylinear.ui.onDayStyle('sky'));
+  await page.waitForTimeout(300);
 
   console.log('your own point');
   await setView(page, 20, sky.angle - 4);             // the crosshair on the slope below the skyline
@@ -801,6 +846,8 @@ try {
 
   console.log('align by itself, in the camera view');
   const arPage = await openApp({ camera: true });
+  // Align by itself reads the test's own picture of this skyline (below), never the camera's made-up mountains.
+  await inApp(arPage, () => { window.__skylinear.align.frameSource = () => null; });
   // The phone's motion sensors: held upright and still, facing wherever __pose says.
   await inApp(arPage, () => {
     window.__pose = { alpha: 0, beta: 90.5, gamma: 0 };
@@ -888,10 +935,12 @@ try {
      saved.analysis.drawn.length > 320 && typeof saved.match.yawOk === 'boolean' && saved.position?.lat,
     `“Save a camera frame for tuning Align” saves the picture, the drawn skyline, the pose and the match (${dl.suggestedFilename()})`);
   await arPage.click('#btnCloseSettings');
+  const yawOff = await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw);
   await inApp(arPage, () => { window.__truth.yaw = 2; });
   await arPage.waitForTimeout(2500);
-  ok(await inApp(arPage, () => Math.abs(window.__skylinear.app.tracker.manualYaw - 7.5) < 0.05 && document.getElementById('btnAlign').dataset.auto === 'off'),
-    'switched off, it leaves the view alone');
+  const offAfter = await inApp(arPage, () => ({ yaw: window.__skylinear.app.tracker.manualYaw, auto: document.getElementById('btnAlign').dataset.auto }));
+  ok(Math.abs(offAfter.yaw - yawOff) < 0.01 && offAfter.auto === 'off',
+    `switched off, it leaves the view alone, though the compass error changes (${yawOff.toFixed(2)}° → ${offAfter.yaw.toFixed(2)}°)`);
 
   ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {

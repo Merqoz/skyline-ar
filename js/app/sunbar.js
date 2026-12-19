@@ -3,7 +3,8 @@
 // over the terrain, the time slider and its clock.
 // ---------------------------------------------------------------------------
 
-import { settings } from '../config.js';
+import { saveSettings, settings } from '../config.js';
+import { DAY_STYLES, dayStyleOf } from '../daybar.js';
 import { startOfLocalDay, sunPath, sunPosition, sunlitIntervals, terrainSunEvents } from '../sun.js';
 import { app, renderer, ui } from './state.js';
 import { invalidate } from './loop.js';
@@ -16,6 +17,25 @@ ui.onTimeScrubbed = (minutes) => {
   app.sunTime = d;
   updateSun();
 };
+
+// The timeline's look: chosen in Settings, or the next with the button on it.
+ui.onDayStyle = (id) => setDayStyle(id);
+ui.onDayStyleNext = () => {
+  const i = DAY_STYLES.findIndex(s => s.id === dayStyleOf(settings.dayStyle));
+  setDayStyle(DAY_STYLES[(i + 1) % DAY_STYLES.length].id, { announce: true });
+};
+
+/** Change the timeline's look; with `announce`, a toast says which one this is. */
+export function setDayStyle(id, { announce = false } = {}) {
+  settings.dayStyle = dayStyleOf(id);
+  saveSettings();
+  ui.setDayStyle(settings.dayStyle);
+  if (announce) {
+    const i = DAY_STYLES.findIndex(s => s.id === settings.dayStyle), st = DAY_STYLES[i];
+    ui.toast(`Timeline ${i + 1} of ${DAY_STYLES.length}: ${st.name} — ${st.blurb}.`, { ttl: 2600 });
+  }
+}
+ui.setDayStyle(dayStyleOf(settings.dayStyle));
 
 // ===========================================================================
 // The sun

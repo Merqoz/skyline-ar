@@ -136,6 +136,7 @@ export const DEFAULTS = {
   hideTrafficOutOfSight: false, // leave aircraft and ships hidden behind the terrain (drawn dotted) out of the view
   autoAlign: true,         // in the camera view, match the camera's skyline and keep the names on their summits
   compassStyle: 'tape',    // the compass at the top: tape, glass, big (large figures) or arc (a dial)
+  dayStyle: 'sky',         // the timeline at the bottom: sky, ridges (the sun against the ridges), light (blue and golden hours) or slim
   showNameEdges: false,    // side notes for names out of view: summits, islands, towns, your points
   showTag: false,          // the tag beside the crosshair, shown by itself when you look at something; off: a tap opens the card
   trafficRelay: '',        // address of your own relay (relay/worker.js)
