@@ -134,6 +134,7 @@ export const DEFAULTS = {
   showTrails: true,        // the line behind each aircraft and ship
   showTrafficEdges: false, // side notes: pointers at the screen's edge to traffic out of view
   hideTrafficOutOfSight: false, // leave aircraft and ships hidden behind the terrain (drawn dotted) out of the view
+  autoAlign: true,         // in the camera view, match the camera's skyline and keep the names on their summits
   compassStyle: 'tape',    // the compass at the top: tape, glass, big (large figures) or arc (a dial)
   showNameEdges: false,    // side notes for names out of view: summits, islands, towns, your points
   showTag: false,          // the tag beside the crosshair, shown by itself when you look at something; off: a tap opens the card

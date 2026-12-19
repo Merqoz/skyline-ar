@@ -13,6 +13,7 @@ import { updateAim } from './cards.js';
 import { drawMap } from './bigmap.js';
 import { lineBehind } from './wholepath.js';
 import { drawCompass } from './compassui.js';
+import { easeAlign } from './autoalign.js';
 
 // Render-on-change: the loop only redraws when the view moved or something
 // below called invalidate(). Cuts battery drain massively on a still phone.
@@ -48,9 +49,13 @@ const COS_STILL = Math.cos(0.03 * DEG);
 
 export function startLoop() {
   let sig = null; // last-rendered view signature
+  let lastT = 0;
 
   const frame = (t) => {
     if (!app.running) return;
+    // Align by itself eases its corrections in, a little each frame.
+    easeAlign(lastT ? Math.min(0.25, (t - lastT) / 1000) : 0);
+    lastT = t;
 
     const basis = app.tracker.getBasis();
     const focal = focalPx();

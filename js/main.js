@@ -13,10 +13,8 @@
 // ---------------------------------------------------------------------------
 
 import { EYE_HEIGHT_M, TILE_CACHE_NAME, settings } from './config.js';
-import { DEG, clamp } from './geo.js';
+import { clamp } from './geo.js';
 import { OrientationTracker, VirtualOrientation } from './sensors.js';
-import { projectSkylinePoints } from './renderer.js';
-import { captureFrame, detectSkyline, skylineColumns, solveAlignment } from './align.js';
 import { $, app, camera, canvas, location, logFailure, noGps, pois, renderer, store, traffic, ui } from './app/state.js';
 import { focalPx, invalidate, startLoop } from './app/loop.js';
 import { autoFov, cancelLoading, initFromUrlAndSettings, keepAwake, loadTerrain, releaseWake, startSession, stopSession } from './app/session.js';
@@ -27,10 +25,11 @@ import { applyTag, syncOnScreen } from './app/onscreen.js';
 import { backToGps, devMap, syncMapChrome, syncMapWays } from './app/bigmap.js';
 import { refreshWays, showWaysStatus } from './app/waysflow.js';
 import { resetAlignment } from './app/controls.js';
+import { alignHooks, alignNow, saveAlignFrame, startAutoAlign } from './app/autoalign.js';
 
 // ?debug exposes the internals to the console (and to automated tours).
 if (new URLSearchParams(window.location.search).has('debug')) {
-  window.__skylinear = { app, renderer, ui, settings, traffic, noGps, pois };
+  window.__skylinear = { app, renderer, ui, settings, traffic, noGps, pois, align: alignHooks };
   Object.defineProperty(window.__skylinear, 'devMap', { get: () => devMap });   // whichever map is in use
 }
 
@@ -77,7 +76,8 @@ $('btnVirtual').onclick = () => startSession('virtual');
 
 // HUD buttons
 $('btnSettings').onclick = () => ui.toggleSettings();
-$('btnAlign').onclick = () => autoAlign();
+$('btnAlign').onclick = () => alignNow();
+$('btnSaveFrame').onclick = () => saveAlignFrame();
 $('btnExit').onclick = () => stopSession();
 $('btnResetCal').onclick = () => resetAlignment();
 $('btnRefresh').onclick = () => { if (app.pos) loadTerrain(app.pos.lat, app.pos.lon); };
@@ -196,60 +196,7 @@ if (settings.noGps) setNoGps(true);
 
 configureTraffic();
 syncOnScreen();
-
-// ===========================================================================
-// Auto-align: match the computed contour against the camera image (align.js)
-// ===========================================================================
-
-function autoAlign() {
-  if (app.mode !== 'ar' || !camera.stream || !app.horizon ||
-      !(app.tracker instanceof OrientationTracker)) {
-    ui.toast('Auto-align needs the live camera view.', { ttl: 3500 });
-    return;
-  }
-
-  const vw = canvas.clientWidth, vh = canvas.clientHeight;
-  const img = captureFrame(camera.video, vw, vh);
-  if (!img) { ui.toast('Camera frame not ready — try again.', { ttl: 3000 }); return; }
-
-  const focal = focalPx();
-  const basis = app.tracker.getBasis();
-  const yComp = skylineColumns(projectSkylinePoints(app.horizon, basis, focal, vw, vh), vw, vh, img.width);
-
-  let top = Infinity, bot = -Infinity;
-  for (const y of yComp) if (Number.isFinite(y)) { top = Math.min(top, y); bot = Math.max(bot, y); }
-  if (!Number.isFinite(top)) {
-    ui.toast('No computed skyline in view — point at the mountains first.', { ttl: 4000 });
-    return;
-  }
-
-  const ppd = focal * DEG * (img.width / vw);   // px per degree at analysis scale
-  const pad = 6 * ppd + 30;                     // search band: pitch error + terrain spread
-  const yMeas = detectSkyline(img, { top: top - pad, bottom: bot + pad });
-
-  let found = 0;
-  for (const y of yMeas) if (y >= 0) found++;
-  if (found < yMeas.length * 0.35) {
-    ui.toast('Not enough sky/terrain contrast to match — drag to align by hand.', { error: true, ttl: 5000 });
-    return;
-  }
-
-  const sol = solveAlignment(yMeas, yComp, ppd);
-  if (!sol.ok) {
-    ui.toast(sol.reason === 'featureless'
-      ? 'Ridge too featureless to lock onto — drag to align by hand.'
-      : 'No confident match (clouds or foreground clutter?) — drag to align by hand.',
-      { error: true, ttl: 5000 });
-    return;
-  }
-
-  app.tracker.manualYaw = clamp(app.tracker.manualYaw + sol.yawDeg, -45, 45);
-  app.tracker.manualPitch = clamp(app.tracker.manualPitch + sol.pitchDeg, -10, 10);
-  ui.setCalReadout(app.tracker.manualYaw);
-  ui.hint(false);
-  invalidate();
-  ui.toast(`Aligned to the ridge — matched ${Math.round(sol.inlierFrac * 100)}% of the skyline.`, { ttl: 3500 });
-}
+startAutoAlign();            // Align by itself (app/autoalign.js): it waits for the camera view
 
 // ===========================================================================
 // Offline terrain cache (backed by the service worker — see sw.js)

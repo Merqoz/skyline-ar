@@ -10,6 +10,7 @@
 // Needs Playwright and its Chromium once: npm install, then
 // npx playwright install chromium. PLAYWRIGHT=<path to playwright/index.js>
 // uses a copy installed elsewhere.
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
@@ -65,7 +66,8 @@ const NAMES = {
 };
 
 const site = await serve(ROOT);
-const browser = await chromium.launch();
+// a camera that films a test pattern, granted without asking (the camera view's tests)
+const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
 const errors = [];
 
 // Kartverket's two services, standing in: 120 municipalities in a grid
@@ -104,9 +106,10 @@ const json = (body) => ({ status: 200, contentType: 'application/json', headers:
  * `overpass` put the page somewhere else: its tiles, where it stands, and
  * what the name server says there.
  */
-async function openApp({ names = 'ok', kv = 'ok', terrain = terrariumTile, view = VIEW, overpass = NAMES } = {}) {
+async function openApp({ names = 'ok', kv = 'ok', terrain = terrariumTile, view = VIEW, overpass = NAMES, camera = false } = {}) {
   const asked = { overpass: 0, kommuner: 0, sted: 0, tilejson: 0, tiles: 0 };
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', timezoneId: 'Europe/Oslo' });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', timezoneId: 'Europe/Oslo',
+    ...(camera ? { permissions: ['camera', 'geolocation', 'accelerometer', 'gyroscope', 'magnetometer'], geolocation: { latitude: view.lat, longitude: view.lon, accuracy: 8 } } : {}) });
   // Nothing leaves the machine (routes added later are tried first).
   await ctx.route((url) => !url.href.startsWith(site.url), (r) => r.abort());
   await ctx.route('**/terrarium/**', (r) => {
@@ -795,6 +798,100 @@ try {
   ok(await inApp(iPage, () => document.getElementById('chkAllIslands').disabled), 'with islands off, “Every island and islet” has no say');
   await iPage.click('#chkIslands');
   await iPage.click('#btnCloseSettings');
+
+  console.log('align by itself, in the camera view');
+  const arPage = await openApp({ camera: true });
+  // The phone's motion sensors: held upright and still, facing wherever __pose says.
+  await inApp(arPage, () => {
+    window.__pose = { alpha: 0, beta: 90.5, gamma: 0 };
+    setInterval(() => {
+      for (const type of ['deviceorientationabsolute', 'deviceorientation']) window.dispatchEvent(new DeviceOrientationEvent(type, { ...window.__pose, absolute: true }));
+    }, 50);
+  });
+  await arPage.click('#btnAR');
+  await hudUp(arPage);
+  await arPage.waitForFunction(() => window.__skylinear.app.mode === 'ar' && window.__skylinear.app.horizon && window.__skylinear.app.lastResult, null, { timeout: 60000 });
+  // face the highest stretch of the skyline (the heading runs opposite to alpha)
+  const aim = await inApp(arPage, () => {
+    const h = window.__skylinear.app.horizon;
+    let best = 0;
+    for (let i = 0; i < h.n; i++) if (h.skyline[i] > h.skyline[best]) best = i;
+    return best * h.azStep;
+  });
+  await inApp(arPage, (az) => { window.__pose.alpha = (360 - az + 360) % 360; }, aim);
+  await arPage.waitForTimeout(600);
+  const off1 = await inApp(arPage, (az) => ((window.__skylinear.app.lastResult.heading - az + 540) % 360) - 180, aim);
+  await inApp(arPage, (d) => { window.__pose.alpha = (window.__pose.alpha + d + 360) % 360; }, off1);
+  await arPage.waitForTimeout(600);
+  ok(await inApp(arPage, () => window.__skylinear.app.tracker.constructor.name === 'OrientationTracker' && window.__skylinear.settings.autoAlign !== false),
+    'the camera view runs on the motion sensors, with Align by itself on');
+  // What the real camera sees: the skyline as it would be drawn with the compass 5° off and the tilt 0.8° off.
+  await inApp(arPage, async () => {
+    const { projectSkylinePoints } = await import('./js/renderer.js');
+    const { drawnRows } = await import('./js/align.js');
+    const { OrientationTracker } = await import('./js/sensors.js');
+    const S = window.__skylinear, app = S.app;
+    window.__truth = { yaw: 5, pitch: 0.8 };
+    S.align.frameSource = () => {
+      const cv = document.getElementById('view'), vw = cv.clientWidth, vh = cv.clientHeight;
+      const W = 320, H = Math.round(W * vh / vw);
+      const t = app.tracker, real = new OrientationTracker();
+      Object.assign(real, { alpha: t.alpha, beta: t.beta, gamma: t.gamma, alphaOffset: t.alphaOffset, declination: t.declination,
+        manualYaw: window.__truth.yaw, manualPitch: window.__truth.pitch });
+      const focal = (vh / 2) / Math.tan(S.settings.vFovDeg / 2 * Math.PI / 180);
+      const { y } = drawnRows(projectSkylinePoints(app.horizon, real.getBasis(), focal, vw, vh, 1), vw, W, 0);
+      const img = new ImageData(W, H);
+      for (let r = 0; r < H; r++) for (let x = 0; x < W; x++) {
+        const i = (r * W + x) * 4, yt = y[x];
+        const land = Number.isFinite(yt) ? Math.min(1, Math.max(0, r + 1 - yt)) : 0;
+        const n = ((x * 7919 + r * 104729) % 29) - 14;
+        const sky = [118 + r * 0.12, 158 + r * 0.08, 226], g = [72 + n, 84 + n, 60 + n];
+        for (let k = 0; k < 3; k++) img.data[i + k] = sky[k] * (1 - land) + g[k] * land;
+        img.data[i + 3] = 255;
+      }
+      return img;
+    };
+  });
+  await arPage.waitForFunction(() => {
+    const t = window.__skylinear.app.tracker;
+    return Math.abs(t.manualYaw - 5) < 0.3 && Math.abs(t.manualPitch - 0.8) < 0.3;
+  }, null, { timeout: 20000 });
+  ok(true, 'held still, it finds the compass 5° and the tilt 0.8° off, and turns the drawn skyline onto the real one');
+  ok(await inApp(arPage, () => document.getElementById('btnAlign').dataset.auto === 'locked'), 'the Align button’s dot says it has the skyline');
+  // the compass shifts (it recalibrated): three pictures agreeing, and it follows
+  await inApp(arPage, () => { window.__truth.yaw = 7.5; });
+  await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 7.5) < 0.3, null, { timeout: 20000 });
+  ok(true, 'the compass shifts by 2.5°: once three pictures agree, it follows');
+  // a drag by hand: it waits, and the Align button puts it right at once
+  await arPage.mouse.move(195, 520);
+  await arPage.mouse.down();
+  await arPage.mouse.move(215, 520, { steps: 4 });
+  await arPage.mouse.move(245, 520, { steps: 4 });
+  await arPage.mouse.up();
+  await arPage.waitForTimeout(300);
+  const dragged = await inApp(arPage, () => ({ yaw: window.__skylinear.app.tracker.manualYaw, auto: document.getElementById('btnAlign').dataset.auto }));
+  ok(Math.abs(dragged.yaw - 7.5) > 1 && dragged.auto === 'paused', `a drag by hand moves it (${dragged.yaw.toFixed(1)}°) and Align by itself waits`);
+  await arPage.waitForTimeout(1200);
+  ok(Math.abs(await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw) - dragged.yaw) < 0.01, 'and leaves the drag alone while it waits');
+  await arPage.click('#btnAlign');
+  await arPage.waitForTimeout(200);
+  ok(Math.abs(await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw) - 7.5) < 0.3, 'the Align button matches at once and puts it right');
+  // switched off, it leaves the view alone
+  await arPage.click('#btnSettings');
+  await arPage.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
+  ok(await inApp(arPage, () => document.getElementById('chkAutoAlign').checked), 'Settings → Camera and compass: “Align by itself”, on');
+  await arPage.click('#chkAutoAlign');
+  // and a camera frame saved for tuning, from the same Settings
+  const [dl] = await Promise.all([arPage.waitForEvent('download', { timeout: 10000 }), arPage.click('#btnSaveFrame')]);
+  const saved = JSON.parse(await readFile(await dl.path(), 'utf8'));
+  ok(/^skylinear-frame-.*\.json$/.test(dl.suggestedFilename()) && saved.kind === 'skylinear-align-frame' && /^data:image\/jpeg/.test(saved.image) &&
+     saved.analysis.drawn.length > 320 && typeof saved.match.yawOk === 'boolean' && saved.position?.lat,
+    `“Save a camera frame for tuning Align” saves the picture, the drawn skyline, the pose and the match (${dl.suggestedFilename()})`);
+  await arPage.click('#btnCloseSettings');
+  await inApp(arPage, () => { window.__truth.yaw = 2; });
+  await arPage.waitForTimeout(2500);
+  ok(await inApp(arPage, () => Math.abs(window.__skylinear.app.tracker.manualYaw - 7.5) < 0.05 && document.getElementById('btnAlign').dataset.auto === 'off'),
+    'switched off, it leaves the view alone');
 
   ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {

@@ -233,6 +233,17 @@ export class OrientationTracker {
     return { f: F, u: U, r: R };
   }
 
+  /**
+   * Where the camera points (f) and which way is up the screen (u), straight
+   * from the latest reading: no smoothing, no corrections, and no effect on
+   * the smoothing getBasis keeps — for telling whether the phone is held still.
+   */
+  rawDirections() {
+    const M = eulerToMat((this.alpha + (this.alphaOffset ?? 0)) * DEG, this.beta * DEG, this.gamma * DEG);
+    const a = screenAngleDeg() * DEG;
+    return { f: matVec(M, v3(0, 0, -1)), u: matVec(M, v3(-Math.sin(a), Math.cos(a), 0)) };
+  }
+
   headingPitch() {
     const { f, u } = this.getBasis();
     return { heading: headingFromBasis(f, u), pitch: pitchFromBasis(f) };
