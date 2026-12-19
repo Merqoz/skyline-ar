@@ -296,11 +296,13 @@ function viewSpan(horizon, focal, w, h) {
  * Project the skyline into screen space. Points are sampled finely enough
  * that the curve stays smooth when pinched in, and interpolated with a
  * clamped spline so no fake summits appear between DEM samples.
- * Used by the render loop and by auto-align (align.js).
+ * Used by the render loop and by auto-align (align.js), which asks for
+ * `extraDeg` more either side — the skyline it slides by the compass's error.
  */
-export function projectSkylinePoints(horizon, basis, focal, w, h) {
+export function projectSkylinePoints(horizon, basis, focal, w, h, extraDeg = 0) {
   const heading = headingFromBasis(basis.f, basis.u);
-  const { half, step } = viewSpan(horizon, focal, w, h);
+  const span = viewSpan(horizon, focal, w, h);
+  const half = Math.min(179, span.half + extraDeg), step = span.step;
   const pts = [];
   for (let a = -half; a <= half; a += step) {
     const az = heading + a;
