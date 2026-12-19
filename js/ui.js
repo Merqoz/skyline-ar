@@ -6,7 +6,7 @@ import { cardinal, fmtElev } from './geo.js';
 import { settings, saveSettings } from './config.js';
 import { POI_KINDS } from './poi.js';
 import { drawProfile, layoutProfile, sampleAt } from './profile.js';
-import { DayBar } from './daybar.js';
+import { DAY_STYLES, DayBar, dayStyleOf } from './daybar.js';
 
 /** The switches for names on the water, and the settings they set (placenames.js PLACE_SWITCHES). */
 const WATER_SWITCHES = [
@@ -61,8 +61,11 @@ export class UI {
     this._makeSegmented(this.el.selDist2);
     this._makeSegmented(this.el.selNames);
     this._makeSegmented($('selCompass'));
+    this._makeSegmented($('selDayStyle'));
     this.dayBar = new DayBar($('sunBar'), { onScrub: (m) => this.onTimeScrubbed?.(m) });
     this.onCompassStyle = null;      // a compass style chosen in Settings (compassui.js)
+    this.onDayStyle = null;          // a timeline look chosen in Settings (app/sunbar.js)
+    this.onDayStyleNext = null;      // the button on the timeline: the next look
     this._buildPoiKinds();
     this.onSettingsOpened = null;
     this.onPeekOpen = null;        // the peek was tapped
@@ -779,6 +782,7 @@ export class UI {
     $('chkAllIslands').checked = !!settings.allIslands;
     e.selNames.value = settings.namesSource === 'osm' ? 'osm' : 'kartverket';
     $('selCompass').value = settings.compassStyle || 'tape';
+    $('selDayStyle').value = dayStyleOf(settings.dayStyle);
     $('chkTowns').checked = settings.showTowns !== false;
     $('chkPaths').checked = !!settings.showPaths;
     $('chkRoads').checked = !!settings.showRoads;
@@ -826,6 +830,8 @@ export class UI {
       this.onSettingsChanged?.('places');
     };
     $('selCompass').onchange = () => this.onCompassStyle?.($('selCompass').value);
+    $('selDayStyle').onchange = () => this.onDayStyle?.($('selDayStyle').value);
+    $('btnDayStyle').onclick = () => this.onDayStyleNext?.();
     e.selNames.onchange = () => {
       settings.namesSource = e.selNames.value === 'osm' ? 'osm' : 'kartverket';
       saveSettings();
@@ -1018,6 +1024,16 @@ export class UI {
   }
 
   /** Show the sun bar, its slider position and the real rise/set times. */
+  /** Show the timeline in a look: the bar, the Settings choice and the button's name follow. */
+  setDayStyle(id) {
+    const st = DAY_STYLES.find(s => s.id === dayStyleOf(id));
+    this.dayBar.setStyle(st.id);
+    $('selDayStyle').value = st.id;
+    const b = $('btnDayStyle'), say = `Timeline: ${st.name}. Tap for the next look.`;
+    b.title = say;
+    b.setAttribute('aria-label', say);
+  }
+
   setSunState({ visible, minutes, following, events, path, lit, day }) {
     $('sunBar').classList.toggle('hidden', !visible);
     if (!visible) return;

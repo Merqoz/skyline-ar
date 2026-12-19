@@ -247,6 +247,7 @@
         <button id="btnSunNow" class="sun-now" title="Back to now"><svg class="ic"><use href="#i-sun"/></svg><span>now</span></button>
         <span class="sun-when"><span id="sunDate" class="sun-date"></span><span id="sunClock" class="sun-clock">—</span></span>
         <span id="sunTimes" class="sun-times sr-only">—</span>
+        <button id="btnDayStyle" class="sun-style" type="button" title="Timeline: Sky. Tap for the next look." aria-label="Timeline: Sky. Tap for the next look."><svg class="ic"><use href="#i-layers"/></svg></button>
       </div>
       <input id="rngTime" class="sr-only" type="range" min="0" max="1439" step="5" aria-label="Time of day" />
     </div>
@@ -415,6 +416,16 @@
       <label class="row sw"><span>Compass and pitch scale</span><input id="chkInstruments" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Toposcope map</span><input id="chkMap" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Sun path and real sunset</span><input id="chkSun" type="checkbox" role="switch" checked /></label>
+      <div class="row stack">
+        <span class="row-top"><span>Timeline at the bottom</span></span>
+        <div id="selDayStyle" class="seg seg4" role="radiogroup" aria-label="Timeline at the bottom">
+          <button type="button" role="radio" data-v="sky">Sky</button>
+          <button type="button" role="radio" data-v="ridges">Ridges</button>
+          <button type="button" role="radio" data-v="light">Light</button>
+          <button type="button" role="radio" data-v="slim">Slim</button>
+        </div>
+      </div>
+      <p class="group-note">It comes with the sun path. Sky shows the day’s colours; Ridges, the sun’s height against the mountains in its way; Light, the blue and golden hours; Slim keeps it small. The button at its right tries the next.</p>
     </section>
 
     <section class="group">

@@ -853,6 +853,45 @@ button { cursor: pointer; }
 }
 .sun-times b { color: var(--sun); font-weight: 600; }
 /* (#sunTimes is for screen readers: the strip writes the times by its icons) */
+/* the next look (daybar.js DAY_STYLES) */
+.sun-style {
+  pointer-events: auto; margin-left: auto; flex: 0 0 auto;
+  width: 22px; height: 22px; padding: 0;
+  display: grid; place-items: center;
+  border: 1px solid rgba(255,255,255,.32); border-radius: 50%;
+  background: rgba(10,12,24,.32); color: #fff;
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.sun-style .ic { width: 13px; height: 13px; }
+/* Ridges: the handle is a hairline through the graph and the sun rides it,
+   at its height at the time shown (--sun-y, set by daybar.js); hollow while
+   the ridges hide it. Rows as RIDGE in daybar.js. */
+.sun-bar[data-style="ridges"] .sun-handle {
+  top: 22px; height: 38px; width: 2px; margin-left: -1px;
+  border: 0; border-radius: 1px;
+  background: rgba(255,255,255,.72);
+  box-shadow: 0 0 6px rgba(255,255,255,.45);
+}
+.sun-bar[data-style="ridges"] .sun-handle::after {
+  content: ''; position: absolute; left: 50%; top: var(--sun-y, 19px);
+  width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; box-sizing: border-box;
+  border-radius: 50%; background: var(--sun);
+  box-shadow: 0 0 9px rgba(255,212,122,.95), 0 0 0 2px rgba(10,12,24,.5);
+}
+.sun-bar[data-style="ridges"] .sun-handle.behind::after { background: rgba(10,12,24,.65); border: 2px solid var(--sun); box-shadow: none; }
+.sun-bar[data-style="ridges"] .sun-handle.nosun::after { display: none; }
+/* Slim: lower, and the view shows through it */
+.sun-bar[data-style="slim"] {
+  height: 48px;
+  background: rgba(14,16,28,.5);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+.sun-bar[data-style="slim"] #sunStrip { height: 48px; }
+.sun-bar[data-style="slim"] .sun-top { top: 3px; }
+.sun-bar[data-style="slim"] .sun-clock { font-size: 13.5px; }
+.sun-bar[data-style="slim"] .sun-now { padding: 1px 7px 1px 4px; }
+.sun-bar[data-style="slim"] .sun-style { width: 20px; height: 20px; }
+.sun-bar[data-style="slim"] .sun-handle { top: 22px; width: 8px; height: 13px; margin-left: -4px; border-radius: 4px; }
 
 /* ---------- range sliders ---------- */
 input[type="range"] {
