@@ -352,6 +352,28 @@ export const horizonAngleAt = (h, azDeg) => sampleHorizon(h, azDeg).angle;
 /** Skyline metadata (angle + distance + terrain elevation) at an azimuth. */
 export const horizonInfoAt = sampleHorizon;
 
+/**
+ * The skyline as it shows when haze hides everything beyond maxDist: per
+ * ray, the highest apparent angle of the terrain out to that distance (from
+ * the heights kept along every ray). A horizon-like object with its own
+ * skyline, skyDist and skyElev, for sampleHorizon() and the drawing helpers.
+ */
+export function skylineWithin(h, maxDist) {
+  const { n, nd, rayD, rayH, obsElev } = h;
+  let jMax = nd;
+  for (let j = 0; j < nd; j++) if (rayD[j] > maxDist) { jMax = j; break; }
+  const skyline = new Float32Array(n).fill(-90), skyDist = new Float32Array(n), skyElev = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let best = -91, bd = 0, bh = obsElev;
+    for (let j = 0; j < jMax; j++) {
+      const a = apparentAngle(rayH[i * nd + j], obsElev, rayD[j]);
+      if (a > best) { best = a; bd = rayD[j]; bh = rayH[i * nd + j]; }
+    }
+    skyline[i] = best; skyDist[i] = bd; skyElev[i] = bh;
+  }
+  return { ...h, skyline, skyDist, skyElev, maxDist: Math.min(h.maxDist ?? Infinity, maxDist), ridges: [] };
+}
+
 /** Visible profile of ray i as {ang, dist} arrays — view with profileOf(). */
 export function profileOf(h, i) {
   const a = idx(h.n, i);

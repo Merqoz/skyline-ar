@@ -159,6 +159,7 @@ export function startGestures() {
   const pointers = new Map();
   let pinchStartDist = 0, pinchStartFov = settings.vFovDeg;
   let dragMoved = 0;
+  let calDragged = false;          // this drag moved the alignment by hand
   let lastTap = 0, lastTapX = 0, lastTapY = 0;
 
   canvas.addEventListener('pointerdown', (e) => {
@@ -166,6 +167,7 @@ export function startGestures() {
     cancelAnimationFrame(app.swingRaf);      // a hand on the view beats an animation
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     dragMoved = 0;
+    calDragged = false;
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       pinchStartDist = Math.hypot(a.x - b.x, a.y - b.y);
@@ -203,6 +205,7 @@ export function startGestures() {
       // Calibration drag: slide the drawn world onto the real one (Align by
       // itself waits a while, and starts again from here).
       app.alignTouchedAt = performance.now();
+      calDragged = true;
       app.tracker.manualYaw += dx * degPerPx;
       app.tracker.manualPitch = clamp(app.tracker.manualPitch + dy * degPerPx, -10, 10);
       ui.setCalReadout(app.tracker.manualYaw);
@@ -224,6 +227,17 @@ export function startGestures() {
   const end = (e) => {
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinchStartDist = 0;
+    // The drag put the drawn world where it belongs: a known marker — the
+    // view is held there, and turning follows the gyroscope, not the compass.
+    if (calDragged && dragMoved >= 8 && pointers.size === 0 && app.tracker instanceof OrientationTracker) {
+      calDragged = false;
+      const first = !app.tracker.held;
+      app.tracker.addMarker('hand', app.lastResult?.heading ?? null);
+      if (first && !handHoldTold) {
+        handHoldTold = true;
+        ui.toast('Held where you put it: turning now follows the phone’s gyroscope, not the compass. Double-tap to let the compass lead again.', { ttl: 5000 });
+      }
+    }
 
     // tap / double-tap
     if (dragMoved < 8 && e.type === 'pointerup') {
@@ -333,6 +347,8 @@ function subjectAt(x, y) {
 
 const inBox = (b, x, y) => !!b && x >= b.x - 4 && x <= b.x + b.w + 4 && y >= b.y - 4 && y <= b.y + b.h + 4;
 
+let handHoldTold = false;           // the hold after a drag explained once
+
 export function resetAlignment() {
   if (app.tracker instanceof VirtualOrientation) {
     app.tracker.pitch = 0;
@@ -341,6 +357,7 @@ export function resetAlignment() {
     return;
   }
   if (app.tracker instanceof OrientationTracker) {
+    app.tracker.release('reset');     // the compass leads again
     app.tracker.manualYaw = 0;
     app.tracker.manualPitch = 0;
     resetAutoAlign();                 // Align by itself starts afresh too

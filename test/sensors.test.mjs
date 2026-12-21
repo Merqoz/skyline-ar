@@ -205,4 +205,85 @@ console.log('sensors.js — a real change of the compass');
     'looking below the horizon it gives what the old correction gave');
 }
 
+console.log('sensors.js — known markers: the view held to the gyroscope');
+{
+  // iOS: alpha is the phone's own reckoning; the compass comes beside it
+  const t = new OrientationTracker();
+  let now = 0;
+  t._now = () => now;
+  const step = (P, magnet = 0) => {
+    now += 50;
+    const ev = iosEvent(P);
+    ev.webkitCompassHeading = wrap360(ev.webkitCompassHeading + magnet);
+    return look(t, ev).heading;
+  };
+  ok(t.addMarker('hand') === 0 && !t.held, 'no marker before the first reading');
+  for (let k = 0; k < 5; k++) step(pose(100, -35));
+  ok(t.addMarker('hand', 100) === 1 && t.held, 'a drag that lines the view up is a known marker, and holds the view');
+  let h = null;
+  for (let k = 0; k < 40; k++) h = step(pose(100, -35), 30);
+  ok(Math.abs(angDiff(h, 100)) < 0.05, `held, a magnet pulling the compass 30° leaves the view where it was (${h.toFixed(2)}°)`);
+  ok(Math.abs(t.compassDisagreement() - 30) < 1, `and says how far the compass is out (${t.compassDisagreement().toFixed(1)}°)`);
+  h = step(pose(160, -35), 30);
+  ok(Math.abs(angDiff(h, 160)) < 0.05, `turning 60° right, the view turns with the phone, not with the pulled compass (${h.toFixed(2)}°)`);
+  for (let k = 0; k < 14; k++) t.addMarker('auto', 160);
+  ok(t.markers.length === 12 && t.held, 'the newest 12 markers are kept');
+  t.release('reset');
+  for (let k = 0; k < 20; k++) h = step(pose(160, -35), 30);
+  ok(!t.held && t.markers.length === 0 && t.releasedBecause === 'reset' && Math.abs(angDiff(h, 190)) < 1,
+    `after Reset the compass leads again, magnet and all (${h.toFixed(1)}°)`);
+}
+{
+  // a gap in the readings, or markers half an hour old, let go
+  const t = new OrientationTracker();
+  let now = 0;
+  t._now = () => now;
+  look(t, iosEvent(pose(30, -35)));
+  t.addMarker('align', 30);
+  now += 3000;
+  look(t, iosEvent(pose(30, -35)));
+  ok(!t.held && t.releasedBecause === 'gap', 'no reading for 3 s (the phone may have restarted its reckoning): let go');
+  const u = new OrientationTracker();
+  now = 0;
+  u._now = () => now;
+  look(u, iosEvent(pose(30, -35)));
+  u.addMarker('auto', 30);
+  let heldAt29 = false;
+  for (let s = 1; s <= 31 * 60; s++) {
+    now = s * 1000;
+    look(u, iosEvent(pose(30, -35)));
+    if (s === 29 * 60) heldAt29 = u.held;
+  }
+  ok(heldAt29 && !u.held && u.releasedBecause === 'old', 'held for half an hour after the newest marker, then let go (the gyroscope drifts)');
+}
+{
+  // Android: the compass-backed stream (absolute) and the gyroscope-only one (relative, its own zero)
+  const t = new OrientationTracker();
+  t._eventName = 'deviceorientationabsolute';
+  let now = 0;
+  t._now = () => now;
+  const send = (heading, magnet = 0, rel = true) => {
+    now += 50;
+    const e = euler(pose(heading, -10));
+    if (rel) t._onRelative({ alpha: wrap360(e.alpha + 77), beta: e.beta, gamma: e.gamma, absolute: false });
+    t._onEvent({ alpha: wrap360(e.alpha - magnet), beta: e.beta, gamma: e.gamma, absolute: true });
+    t._sf = null;
+    return t.headingPitch().heading;
+  };
+  let h = null;
+  for (let k = 0; k < 5; k++) h = send(250, 12);
+  ok(Math.abs(angDiff(h, 262)) < 0.05, `not held, a magnet 12° out turns the view with it (${h.toFixed(2)}°)`);
+  t.manualYaw = 12;                                  // the drag that put it right…
+  t.addMarker('hand', 250);                          // …is a marker
+  ok(t.held && t._heldBase === 'rel', 'held to the gyroscope-only stream');
+  for (let k = 0; k < 5; k++) h = send(250, 0);
+  ok(Math.abs(angDiff(h, 250)) < 0.05, `the magnet gone (the car left behind): the view stays put (${h.toFixed(2)}°)`);
+  h = send(205, -20);
+  ok(Math.abs(angDiff(h, 205)) < 0.05, `turning 45° left past another magnet: the view turns 45° (${h.toFixed(2)}°)`);
+  t._onRelative({ alpha: 5, beta: 0, gamma: 0, absolute: true });
+  ok(t._rel.alpha !== 5, 'an absolute reading on the relative stream is no use for holding: passed over');
+  for (let k = 0; k < 60; k++) send(205, -20, false);
+  ok(!t.held && t.releasedBecause === 'gap', 'the gyroscope-only stream stops: let go, the compass leads');
+}
+
 console.log(`\nSENSORS: ${pass} checks passed`);

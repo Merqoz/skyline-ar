@@ -96,6 +96,7 @@ export function startLoop() {
         altitude: app.mode === 'virtual' ? settings.eyeOffset : 0,
         gps: app.mode === 'ar' ? app.gpsAccuracy : null,
         busy: app.busy,
+        marks: app.mode === 'ar' && app.tracker?.held ? app.tracker.markers.length : 0,
       });
     }
     app.raf = requestAnimationFrame(frame);

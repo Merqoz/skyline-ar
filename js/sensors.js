@@ -18,6 +18,19 @@
 // webkitCompassHeading (compassOffset, below). On Android we prefer
 // `deviceorientationabsolute`. Either way magnetic compasses drift near
 // metal — a manual yaw offset (drag to align) is always applied on top.
+//
+// Known markers. Beside a car or a crash barrier the compass is out by a
+// different amount in every direction, so a drag that lines the view up
+// facing north-west is wrong again facing south-east. Once the drawn world
+// has been put on the real one — a drag, or Align sure of a match — that
+// moment is kept as a marker and the view is held: from then on turning
+// follows the phone's gyroscope, which no magnet can pull, and the compass
+// waits. On iOS alpha is the gyroscope's own reckoning already (the compass
+// comes separately), so holding just stops the compass moving the offset;
+// on Android the gyroscope-only stream (`deviceorientation`, relative) is
+// read beside the absolute one for this. The hold lets go on Reset, after a
+// gap in the readings (the phone may have restarted its reckoning), or when
+// the newest marker is half an hour old (the gyroscope drifts slowly).
 // ---------------------------------------------------------------------------
 
 import { DEG, angDiff, dirFromAzEl, headingFromBasis, pitchFromBasis, wrap360 } from './geo.js';
@@ -96,6 +109,11 @@ const SNAP_AFTER = 8;          // readings in a row that disagree before the off
 const SNAP_AFTER_TOUCHY = 60;  // …and near upright or looking up (about a second)
 const SNAP_DEG = 25;
 
+const HOLD_GAP_MS = 2500;          // no reading for this long: let go (the reckoning may have restarted)
+const HOLD_MAX_MS = 30 * 60e3;     // the newest marker this old: let go (the gyroscope drifts)
+const REL_FRESH_MS = 600;          // a gyroscope-only reading this recent is current
+const MARKERS_KEPT = 12;
+
 /**
  * One compass reading folded into the offset (`state`: { offset, miss }).
  * alpha, beta, gamma in degrees as the event gives them; compass as
@@ -159,6 +177,15 @@ export class OrientationTracker {
     this._sf = null; this._su = null; // smoothed basis
     this._eventName = null;
     this._handler = (e) => this._onEvent(e);
+    // known markers and the hold (see the top of this file)
+    this.markers = [];       // [{ src: 'hand' | 'align' | 'auto', at, heading }]
+    this.held = false;
+    this.releasedBecause = null;
+    this._heldOffset = 0;    // the held view's alpha = its base reading + this
+    this._heldBase = 'main'; // which reading the hold turns with: 'main', or 'rel' (Android's gyroscope-only stream)
+    this._rel = null;        // the latest gyroscope-only reading { alpha, at } (Android)
+    this._lastAt = null;     // when the latest reading came
+    this._relHandler = (e) => this._onRelative(e);
   }
 
   /** Must be called from a user gesture on iOS ≥ 13. */
@@ -174,14 +201,32 @@ export class OrientationTracker {
     this._eventName = ('ondeviceorientationabsolute' in window)
       ? 'deviceorientationabsolute' : 'deviceorientation';
     window.addEventListener(this._eventName, this._handler, true);
+    // Android: the gyroscope-only stream too, which no magnet pulls — for holding
+    if (this._eventName === 'deviceorientationabsolute') window.addEventListener('deviceorientation', this._relHandler, true);
   }
 
   stop() {
     if (this._eventName) window.removeEventListener(this._eventName, this._handler, true);
+    window.removeEventListener('deviceorientation', this._relHandler, true);
+  }
+
+  _now() { return globalThis.performance?.now?.() ?? Date.now(); }
+
+  _onRelative(e) {
+    if (e.alpha == null || e.absolute === true) return;   // an absolute reading here is no use for holding
+    this._rel = { alpha: e.alpha, at: this._now() };
   }
 
   _onEvent(e) {
     if (e.alpha == null || e.beta == null || e.gamma == null) return;
+    const now = this._now();
+    if (this.held) {
+      const newest = this.markers[this.markers.length - 1];
+      const relGone = this._heldBase === 'rel' && (!this._rel || now - this._rel.at > HOLD_GAP_MS);
+      if ((this._lastAt != null && now - this._lastAt > HOLD_GAP_MS) || relGone) this.release('gap');
+      else if (newest && now - newest.at > HOLD_MAX_MS) this.release('old');
+    }
+    this._lastAt = now;
     this.hasEvent = true;
     this.alpha = e.alpha; this.beta = e.beta; this.gamma = e.gamma;
 
@@ -189,7 +234,9 @@ export class OrientationTracker {
     if (compass != null && !Number.isNaN(compass)) {
       // A reading iOS itself marks as no good (accuracy −1) is passed over.
       if (e.webkitCompassAccuracy == null || e.webkitCompassAccuracy >= 0) {
-        this.alphaOffset = compassOffset(this._compass, e.alpha, e.beta, e.gamma, compass);
+        // the compass keeps its own count; while held it does not move the view
+        const off = compassOffset(this._compass, e.alpha, e.beta, e.gamma, compass);
+        if (!this.held || this.alphaOffset == null) this.alphaOffset = off;
         this.absolute = true;
       }
     } else if (this._eventName === 'deviceorientationabsolute' || e.absolute === true) {
@@ -198,12 +245,65 @@ export class OrientationTracker {
     }
   }
 
+  /** The alpha the view is drawn with (before the hand's correction and declination). */
+  _alphaView() {
+    if (this.held) {
+      const base = this._heldBase === 'rel' && this._rel ? this._rel.alpha : this.alpha;
+      return base + this._heldOffset;
+    }
+    return this.alpha + (this.alphaOffset ?? 0);
+  }
+
+  /**
+   * Keep where the view stands now: from here, turning follows the
+   * gyroscope, and the compass waits.
+   */
+  hold() {
+    const view = this._alphaView();
+    const relFresh = !!this._rel && this._now() - this._rel.at < REL_FRESH_MS;
+    this._heldBase = relFresh ? 'rel' : 'main';
+    this._heldOffset = view - (relFresh ? this._rel.alpha : this.alpha);
+    this.held = true;
+    this.releasedBecause = null;
+  }
+
+  /**
+   * A known marker: the drawn world was just put on the real one — by hand
+   * ('hand'), by the Align button ('align') or by Align by itself ('auto').
+   * Holds the view if it was not held. Returns how many markers there are.
+   */
+  addMarker(src, heading = null) {
+    if (!this.hasEvent) return 0;
+    this.markers.push({ src, at: this._now(), heading });
+    if (this.markers.length > MARKERS_KEPT) this.markers.shift();
+    if (!this.held) this.hold();
+    return this.markers.length;
+  }
+
+  /** Let go: the compass leads again (Reset, a gap in the readings, or old markers). */
+  release(reason = 'reset') {
+    this.held = false;
+    this.markers = [];
+    this.releasedBecause = reason;
+  }
+
+  /**
+   * How far (degrees, clockwise) the compass alone would turn the view from
+   * where it is held — beside metal, the compass's own error. Null when not
+   * held.
+   */
+  compassDisagreement() {
+    // iOS: the compass's own offset; Android: the absolute stream is the compass
+    const off = this._compass.offset ?? (this.absolute ? 0 : null);
+    if (!this.held || off == null) return null;
+    return angDiff(this._alphaView(), this.alpha + off);   // headings run opposite to alpha
+  }
+
   /** Camera basis {f, u, r} in world coordinates, smoothed. */
   getBasis() {
     // Heading runs opposite to alpha, so a positive (easterly) declination is
     // subtracted here to rotate the world the right way round.
-    const alphaUse = (this.alpha + (this.alphaOffset ?? 0) + this.manualYaw
-                      - this.declination) * DEG;
+    const alphaUse = (this._alphaView() + this.manualYaw - this.declination) * DEG;
     const M = eulerToMat(alphaUse, this.beta * DEG, this.gamma * DEG);
 
     let f = matVec(M, v3(0, 0, -1));
@@ -239,7 +339,7 @@ export class OrientationTracker {
    * the smoothing getBasis keeps — for telling whether the phone is held still.
    */
   rawDirections() {
-    const M = eulerToMat((this.alpha + (this.alphaOffset ?? 0)) * DEG, this.beta * DEG, this.gamma * DEG);
+    const M = eulerToMat(this._alphaView() * DEG, this.beta * DEG, this.gamma * DEG);
     const a = screenAngleDeg() * DEG;
     return { f: matVec(M, v3(0, 0, -1)), u: matVec(M, v3(-Math.sin(a), Math.cos(a), 0)) };
   }
@@ -257,7 +357,7 @@ export class OrientationTracker {
    */
   toWorld(v) {
     if (!this.hasEvent) return null;
-    const alphaUse = (this.alpha + (this.alphaOffset ?? 0) + this.manualYaw - this.declination) * DEG;
+    const alphaUse = (this._alphaView() + this.manualYaw - this.declination) * DEG;
     return matVec(eulerToMat(alphaUse, this.beta * DEG, this.gamma * DEG), v);
   }
 }

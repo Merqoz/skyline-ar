@@ -848,11 +848,16 @@ try {
   const arPage = await openApp({ camera: true });
   // Align by itself reads the test's own picture of this skyline (below), never the camera's made-up mountains.
   await inApp(arPage, () => { window.__skylinear.align.frameSource = () => null; });
-  // The phone's motion sensors: held upright and still, facing wherever __pose says.
+  // The phone's motion sensors: held upright and still, facing wherever __pose says. As on
+  // Android: the compass-backed stream (absolute), which a magnet beside it can pull
+  // (__pull degrees), and the gyroscope-only one (relative, from its own arbitrary zero).
   await inApp(arPage, () => {
     window.__pose = { alpha: 0, beta: 90.5, gamma: 0 };
+    window.__pull = 0;
     setInterval(() => {
-      for (const type of ['deviceorientationabsolute', 'deviceorientation']) window.dispatchEvent(new DeviceOrientationEvent(type, { ...window.__pose, absolute: true }));
+      const p = window.__pose;
+      window.dispatchEvent(new DeviceOrientationEvent('deviceorientationabsolute', { ...p, alpha: (p.alpha + window.__pull + 360) % 360, absolute: true }));
+      window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { ...p, alpha: (p.alpha + 40) % 360, absolute: false }));
     }, 50);
   });
   await arPage.click('#btnAR');
@@ -882,8 +887,9 @@ try {
     S.align.frameSource = () => {
       const cv = document.getElementById('view'), vw = cv.clientWidth, vh = cv.clientHeight;
       const W = 320, H = Math.round(W * vh / vw);
+      // the real world: where the phone truly faces (no magnet pulls it), as the compass would draw it __truth off
       const t = app.tracker, real = new OrientationTracker();
-      Object.assign(real, { alpha: t.alpha, beta: t.beta, gamma: t.gamma, alphaOffset: t.alphaOffset, declination: t.declination,
+      Object.assign(real, { alpha: window.__pose.alpha, beta: t.beta, gamma: t.gamma, alphaOffset: 0, declination: t.declination,
         manualYaw: window.__truth.yaw, manualPitch: window.__truth.pitch });
       const focal = (vh / 2) / Math.tan(S.settings.vFovDeg / 2 * Math.PI / 180);
       const { y } = drawnRows(projectSkylinePoints(app.horizon, real.getBasis(), focal, vw, vh, 1), vw, W, 0);
@@ -923,10 +929,45 @@ try {
   await arPage.click('#btnAlign');
   await arPage.waitForTimeout(200);
   ok(Math.abs(await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw) - 7.5) < 0.3, 'the Align button matches at once and puts it right');
+  // Known markers: the drag and the matches hold the view; a magnet pulling the compass no longer moves it
+  const heldNow = await inApp(arPage, () => {
+    const t = window.__skylinear.app.tracker;
+    return { held: t.held, marks: t.markers.length, srcs: t.markers.map(m => m.src), sub: document.getElementById('roSub').textContent, heading: window.__skylinear.app.lastResult.heading };
+  });
+  ok(heldNow.held && heldNow.srcs.includes('hand') && heldNow.srcs.includes('align') && /\d+ marks?/.test(heldNow.sub),
+    `the drag and the matches are known markers, and the view is held to them (${heldNow.marks}: ${[...new Set(heldNow.srcs)].join(', ')}; “${heldNow.sub.split('·').pop().trim()}”)`);
+  await inApp(arPage, () => { window.__pull = 12; });
+  await arPage.waitForTimeout(1500);
+  const pulled = await inApp(arPage, () => ({ heading: window.__skylinear.app.lastResult.heading, off: window.__skylinear.app.tracker.compassDisagreement() }));
+  ok(Math.abs(((pulled.heading - heldNow.heading + 540) % 360) - 180) < 0.3 && Math.abs(Math.abs(pulled.off) - 12) < 1,
+    `held, a magnet pulling the compass 12° does not move the view (the gyroscope turns it; the compass now disagrees by ${Math.abs(pulled.off).toFixed(1)}°)`);
+  // a compass 28° out, far beyond the edge search's ±15°: the puzzle finds it
+  await inApp(arPage, () => {
+    window.__sawPuzzle = null;
+    window.__pollPuzzle = setInterval(() => {
+      const l = window.__skylinear.align.last;
+      if (!window.__sawPuzzle && l?.yawOk && l.wide && !l.edge && Math.abs(l.yawDeg) > 15) {
+        window.__sawPuzzle = { yaw: l.yawDeg, skyline: l.skyline, score: l.puzzle?.score, distinct: l.puzzle?.distinct, ms: l.ms, timing: l.timing, h: l.img?.height };
+      }
+    }, 50);
+    window.__pull = 0; window.__truth.yaw = 35.5;
+  });
+  await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 35.5) < 0.3, null, { timeout: 30000 });
+  const far = await inApp(arPage, () => { clearInterval(window.__pollPuzzle); return window.__sawPuzzle; });
+  ok(far && Math.abs(far.yaw - 28) < 0.5,
+    `the real skyline 28° further round (the edge search reaches 15°): the puzzle fits it (${far?.yaw.toFixed(2)}°, on the ${far?.skyline} skyline, score ${far?.score?.toFixed(2)}, rival ${far?.distinct?.toFixed(2)}; ${far?.ms} ms a look: ${JSON.stringify(far?.timing)})`);
+  // what Align sees, drawn on request
+  const seen = await inApp(arPage, () => {
+    const s = window.__skylinear.align.seen;
+    return { pts: s?.pts.filter(Boolean).length ?? 0, land: s?.pts.filter(p => p && !p.tree).length ?? 0, w: document.getElementById('view').clientWidth };
+  });
+  ok(seen.pts > 200 && seen.land > 150, `it keeps the line it found between sky and land (${seen.land} of ${seen.pts} points taken for land), to draw on request`);
   // switched off, it leaves the view alone
   await arPage.click('#btnSettings');
   await arPage.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
   ok(await inApp(arPage, () => document.getElementById('chkAutoAlign').checked), 'Settings → Camera and compass: “Align by itself”, on');
+  await arPage.click('#chkAlignSeen');
+  ok(await inApp(arPage, () => window.__skylinear.settings.showAlignSeen === true), 'Settings → Experimental: “Show what Align sees” switches the line on');
   await arPage.click('#chkAutoAlign');
   // and a camera frame saved for tuning, from the same Settings
   const [dl] = await Promise.all([arPage.waitForEvent('download', { timeout: 10000 }), arPage.click('#btnSaveFrame')]);
