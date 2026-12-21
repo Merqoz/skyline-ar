@@ -251,7 +251,7 @@ export class UI {
    * The instrument readout, top left: where you are aiming in large figures,
    * and the circumstances underneath.
    */
-  readout({ heading, pitch, ground, altitude, gps, busy }) {
+  readout({ heading, pitch, ground, altitude, gps, busy, marks = 0 }) {
     if (heading != null) {
       this.el.roHeading.textContent = `${String(Math.round(heading) % 360).padStart(3, '0')}°`;
       this.el.roCard.textContent = cardinal(heading);
@@ -261,7 +261,10 @@ export class UI {
     if (ground != null) bits.push(`ground <b>${fmtElev(ground)}</b>`);
     if (altitude > 5) bits.push(`up <b>${Math.round(altitude)} m</b>`);
     if (pitch != null) bits.push(`tilt <b>${pitch >= 0 ? '+' : '−'}${Math.abs(pitch).toFixed(0)}°</b>`);
-    if (gps != null) bits.push(`gps ±${Math.round(gps)} m`);
+    // held to known markers (the compass no longer moves the view): how many, in place of a
+    // good GPS fix's accuracy (there is room for one of them on a phone; a poor fix still shows)
+    if (gps != null && !(marks > 0 && gps <= 15)) bits.push(`gps ±${Math.round(gps)} m`);
+    if (marks > 0) bits.push(`<b>${marks}</b> mark${marks > 1 ? 's' : ''}`);
     this.el.roSub.innerHTML = bits.join(' · ');
   }
 
@@ -794,6 +797,7 @@ export class UI {
     $('chkTrafficEdges').checked = !!settings.showTrafficEdges;
     $('chkTrafficHidden').checked = !!settings.hideTrafficOutOfSight;
     $('chkAutoAlign').checked = settings.autoAlign !== false;
+    $('chkAlignSeen').checked = !!settings.showAlignSeen;
     $('chkTag').checked = !!settings.showTag;
     $('chkNameEdges').checked = !!settings.showNameEdges;
     $('chkNoGps').checked = !!settings.noGps;
@@ -922,6 +926,11 @@ export class UI {
       settings.autoAlign = $('chkAutoAlign').checked;
       saveSettings();
       this.onSettingsChanged?.('autoAlign');
+    };
+    $('chkAlignSeen').onchange = () => {
+      settings.showAlignSeen = $('chkAlignSeen').checked;
+      saveSettings();
+      this.onSettingsChanged?.('showAlignSeen');
     };
     $('chkTrafficHidden').onchange = () => {
       settings.hideTrafficOutOfSight = $('chkTrafficHidden').checked;

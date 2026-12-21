@@ -17,6 +17,8 @@
 //    which the confidence gate then reports honestly.
 // ---------------------------------------------------------------------------
 
+import { DEG, RAD, wrap360 } from './geo.js';
+
 /**
  * Grab the camera frame exactly as displayed (object-fit: cover crop) into a
  * small analysis buffer. Screen space is the common frame between the drawn
@@ -246,4 +248,55 @@ export function solveAlignment(yMeas, yComp, pxPerDeg, { maxYawDeg = 15, stepDeg
     costDeg: best.cost,
     inlierFrac: best.inliers / W,
   };
+}
+
+// ---------------------------------------------------------------------------
+// The wide search's geometry (skyfinder.js skyLine and puzzleMatch).
+// ---------------------------------------------------------------------------
+
+/**
+ * A camera basis ({ f, u, r }, world x east, y north, z up) turned to look
+ * dHeadingDeg further clockwise and dPitchDeg higher: what the camera would
+ * be if the compass were out by dHeadingDeg and the tilt by dPitchDeg.
+ */
+export function turnBasis({ f, u, r }, dHeadingDeg, dPitchDeg) {
+  // clockwise seen from above is a turn about the up axis by minus the angle
+  const a = -dHeadingDeg * DEG, c = Math.cos(a), s = Math.sin(a);
+  const rz = (v) => ({ x: c * v.x - s * v.y, y: s * v.x + c * v.y, z: v.z });
+  const F = rz(f), U = rz(u), R = rz(r);
+  // higher: the forward direction leans toward up, about the right axis
+  const b = dPitchDeg * DEG, cb = Math.cos(b), sb = Math.sin(b);
+  return {
+    f: { x: F.x * cb + U.x * sb, y: F.y * cb + U.y * sb, z: F.z * cb + U.z * sb },
+    u: { x: U.x * cb - F.x * sb, y: U.y * cb - F.y * sb, z: U.z * cb - F.z * sb },
+    r: R,
+  };
+}
+
+/**
+ * Where the camera says each column of the found line lies: { az, el, tree,
+ * cand } in degrees (NaN where there is no line); cand: { k, az, el }, the
+ * same for each of the line's candidates (skyLine's cand). line: skyLine()'s
+ * result on a picture W wide (analysis px, the same scale both ways: the view
+ * is viewW × viewH CSS px); basis and focal (CSS px) as the view is drawn
+ * with — the exact inverse of the renderer's projection.
+ */
+export function seenAngles(line, W, basis, focal, viewW, viewH) {
+  const k = W / viewW;
+  const { f, u, r } = basis;
+  const toAngles = (ys, K) => {
+    const az = new Float32Array(W * K).fill(NaN), el = new Float32Array(W * K).fill(NaN);
+    for (let i = 0; i < W * K; i++) {
+      const yy = ys[i];
+      if (!Number.isFinite(yy)) continue;
+      const X = (Math.floor(i / K) + 0.5) / k - viewW / 2, Y = viewH / 2 - yy / k;
+      const dx = f.x * focal + r.x * X + u.x * Y, dy = f.y * focal + r.y * X + u.y * Y, dz = f.z * focal + r.z * X + u.z * Y;
+      az[i] = wrap360(Math.atan2(dx, dy) * RAD);
+      el[i] = Math.asin(dz / Math.hypot(dx, dy, dz)) * RAD;
+    }
+    return { az, el };
+  };
+  const top = toAngles(line.y, 1);
+  const cand = line.cand ? { k: line.cand.k, ...toAngles(line.cand.y, line.cand.k) } : undefined;
+  return { az: top.az, el: top.el, tree: line.tree, cand };
 }

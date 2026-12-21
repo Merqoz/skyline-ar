@@ -135,6 +135,7 @@ export const DEFAULTS = {
   showTrafficEdges: false, // side notes: pointers at the screen's edge to traffic out of view
   hideTrafficOutOfSight: false, // leave aircraft and ships hidden behind the terrain (drawn dotted) out of the view
   autoAlign: true,         // in the camera view, match the camera's skyline and keep the names on their summits
+  showAlignSeen: false,    // draw the line between sky and land Align found (Experimental)
   compassStyle: 'tape',    // the compass at the top: tape, glass, big (large figures) or arc (a dial)
   dayStyle: 'sky',         // the timeline at the bottom: sky, ridges (the sun against the ridges), light (blue and golden hours) or slim
   showNameEdges: false,    // side notes for names out of view: summits, islands, towns, your points

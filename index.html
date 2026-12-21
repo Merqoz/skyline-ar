@@ -434,7 +434,7 @@
       <label class="row sw"><span>True north <em id="declVal"></em></span><input id="chkTrueNorth" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Align by itself</span><input id="chkAutoAlign" type="checkbox" role="switch" checked /></label>
       <div class="row"><span>Alignment <em id="calVal">0°</em></span><button id="btnResetCal" class="chip-btn" title="Reset alignment">Reset</button></div>
-      <p class="group-note">In the camera view, Align by itself matches the skyline the camera sees against the drawn one while you hold the phone still, and keeps the names on their summits as the compass drifts. It only moves the view when it is sure; a drag by hand makes it wait. Double-tap the view also resets the alignment.</p>
+      <p class="group-note">In the camera view, Align by itself finds the line between sky and land while you hold the phone still, fits the drawn skyline to it like a puzzle piece — even with the compass 45° out — and keeps the names on their summits. It only moves the view when it is sure. Each sure match, and each drag by hand, is a marker the view is then held to: turning follows the phone’s gyroscope, not the compass, which beside a car or a crash barrier is out by a different amount in every direction. Reset (or a double-tap on the view) lets the compass lead again.</p>
     </section>
 
     <section class="group">
@@ -491,6 +491,8 @@
       <h3>Experimental</h3>
       <div class="row"><span>Save a camera frame for tuning Align</span><button id="btnSaveFrame" class="chip-btn" type="button">Save</button></div>
       <p class="group-note">In the camera view: saves the picture, the drawn skyline and what Align made of it as one file — send it when Align gets a view wrong.</p>
+      <label class="row sw"><span>Show what Align sees</span><input id="chkAlignSeen" type="checkbox" role="switch" /></label>
+      <p class="group-note">Draws the line between sky and land Align found in its latest picture: green where it took it for land, amber dashes where for trees (they may hide the land, and are not matched).</p>
       <label class="row sw"><span>Track without GPS</span><input id="chkNoGps" type="checkbox" role="switch" /></label>
       <p class="group-note">Carries your position on from a known start with the phone’s motion sensor, and corrects it by itself from the skyline the camera sees — for a boat in a fjord, say. Adds the camera contour (a green line) to the camera view. Its panel sits under the readout. Switched off, none of it is loaded.</p>
     </section>

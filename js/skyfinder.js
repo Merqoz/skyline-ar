@@ -57,9 +57,13 @@ export function planes(img, r0, r1) {
  * rows `top`…`bottom` of the picture. Boundary b lies between rows b and
  * b + 1 (at y = b + 1 in the picture's continuous coordinates, where row r
  * spans r…r + 1). Scores are relative to the picture: its strongest skyline-
- * like edges score 1, so they do not depend on exposure.
+ * like edges score 1, so they do not depend on exposure. snowFoot: an edge
+ * just below a step up to something brighter counts for little (the foot of
+ * a snow cap, for the edge search; skyLine, taking the first step from the
+ * sky down and keeping the next ones too, does without — a white cloud
+ * behind a ridge makes the same pattern).
  */
-export function edgeMap(img, top, bottom) {
+export function edgeMap(img, top, bottom, { snowFoot = true } = {}) {
   const W = img.width, H = img.height;
   const FAR = 30;                                    // rows further up, for the snow test
   const r0 = clamp(Math.floor(top) - 4 - FAR, 0, H - 1);
@@ -105,7 +109,7 @@ export function edgeMap(img, top, bottom) {
   // (within FAR rows) is the foot of the snow, not the top of the land, and
   // counts for little. A cloud behind a ridge has a soft top and is left
   // alone; so is a cloud's flat base over a ridge (darker sky under it).
-  for (let x = 0; x < W; x++) {
+  for (let x = 0; snowFoot && x < W; x++) {
     const q = [];                                       // a falling queue: the window's maximum first
     for (let b = b0; b <= b1; b++) {
       const k = (b - b0) * W + x;
@@ -368,6 +372,418 @@ function invert3(m) {
     [B * k, (a * i - c * g) * k, -(a * f - c * d) * k],
     [C * k, -(a * h - b * g) * k, (a * e - b * d) * k],
   ];
+}
+
+// ---------------------------------------------------------------------------
+// The wide search: the line between sky and land, and the drawn world fitted
+// to it like a puzzle piece to its gap.
+//
+// Matching edge scores near the drawn skyline works when the compass is a
+// few degrees out. Beside a car, a road sign or a power line it can be out by
+// 20° or 30°, and its error changes as you turn — then the drawn skyline at
+// the wrong bearing has nothing to do with the hills in the picture. So
+// first find the line between sky and land as it is, across the whole
+// picture, without the drawn skyline: in each column, the first clear step
+// down from the sky to something that lasts — and the next two below it, as
+// candidates, because the first can be the top or the base of a cloud, with
+// the ridge further down. Thin cloud edges and haze bands are stepped over
+// (the sky goes on below them); trees are told from far land by their zigzag
+// and their darkness. Then slide the terrain's skyline
+// — all 360° of it, and the nearer skylines that show when haze hides the
+// far ridges — over that line for every turn within ±45° and every tilt
+// within a few degrees, and keep the fit where the stretches of land lie on
+// it — each column by whichever of its candidates fits — and no tree top
+// stands below terrain that should show above it (trees may hide the
+// terrain, never the other way round). The fine fit after it takes, in each
+// column, the candidate nearest the skyline as the puzzle placed it.
+// ---------------------------------------------------------------------------
+
+/**
+ * The line between sky and land, wherever it is: in each column of rows
+ * r0…r1, the first clear step down from the sky (an edge score of at least
+ * `theta`) with something lasting below it (the colour 3–14 rows down
+ * differs from the sky just above by `landDev` or more): land, a tree, a
+ * cloud bank — not a thin cloud's edge or a haze band. Then each column is
+ * marked as trees (the line zigzags, or is dark below and somewhat rough) or
+ * land (smooth: far hills and ridges).
+ *
+ * With `sky` — a sky-probability map from a model, one value 0–1 per pixel
+ * (the hook a small sky-detection network plugs into) — the line is where
+ * that map says the sky ends, and the steps are not needed.
+ *
+ * Below the first step, the next clear ones (an edge score of `thetaBelow`
+ * or more) that also last — each below the end of the edge before it, and 4
+ * rows on — are kept as candidates, up to `k` in all, the first one first: a
+ * cloud's top and base can come before the ridge. puzzleMatch tries them
+ * all; pickLine takes the one the match placed the skyline on.
+ *
+ * Returns { y (continuous rows, NaN where none), tree (1 where trees),
+ * score (the edge score there, or the model's certainty), cand: { k, y,
+ * score } (candidate j of column x at x·k + j; NaN where none; j = 0 is y) }.
+ */
+export function skyLine(img, { r0 = 0, r1 = img.height - 1, theta = 0.08, thetaBelow = 0.35, landDev = 9, sky = null, k: K = 5 } = {}) {
+  const { data, width: W, height: H } = img;
+  r0 = clamp(Math.round(r0), 0, H - 1); r1 = clamp(Math.round(r1), r0, H - 1);
+  // brightness and blue-minus-red, summed down each column (means over any rows in O(1))
+  const sumL = new Float32Array(W * (H + 1)), sumC = new Float32Array(W * (H + 1));
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4, o = y * W + x;
+      sumL[o + W] = sumL[o] + 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      sumC[o + W] = sumC[o] + data[i + 2] - data[i];
+    }
+  }
+  const mean = (x, a, b) => {
+    a = clamp(a, 0, H - 1); b = clamp(b, a, H - 1);
+    const n = b - a + 1;
+    return [(sumL[(b + 1) * W + x] - sumL[a * W + x]) / n, (sumC[(b + 1) * W + x] - sumC[a * W + x]) / n];
+  };
+  const y = new Float32Array(W).fill(NaN), score = new Float32Array(W);
+  const cy = new Float32Array(W * K).fill(NaN), cs = new Float32Array(W * K);
+  if (sky) {
+    // the model's word: the first row the sky ends at and stays ended
+    for (let x = 0; x < W; x++) {
+      for (let r = Math.max(1, r0); r <= r1; r++) {
+        if (sky[r * W + x] >= 0.5) continue;
+        let s = 0, n = 0;
+        for (let q = r; q < Math.min(H, r + 12); q++) { s += sky[q * W + x]; n++; }
+        if (s / n > 0.35) continue;
+        const a = sky[(r - 1) * W + x], b = sky[r * W + x];
+        y[x] = cy[x * K] = r + (a > b ? clamp((a - 0.5) / (a - b), 0, 1) : 0);
+        score[x] = cs[x * K] = clamp(a - s / n, 0, 1);
+        break;
+      }
+    }
+  } else {
+    const map = edgeMap(img, r0, r1, { snowFoot: false });
+    for (let x = 0; x < W; x++) {
+      let j = 0;
+      for (let k = 0; k < map.nb && j < K; k++) {
+        if (map.E[k * W + x] < theta) continue;
+        const b = map.b0 + k;                            // the boundary between rows b and b + 1
+        const up = mean(x, b - 10, b - 2), dn = mean(x, b + 3, b + 14);
+        if (Math.hypot(up[0] - dn[0], 0.6 * (up[1] - dn[1])) < landDev) continue;   // the sky goes on below
+        let kb = k;                                      // the strongest step within a few rows
+        for (let q = k + 1; q <= Math.min(map.nb - 1, k + 3); q++) if (map.E[q * W + x] > map.E[kb * W + x]) kb = q;
+        if (j && map.E[kb * W + x] < thetaBelow) continue;   // below the first, only clear steps: a ridge under cloud is one
+        // to a fraction of a row (a parabola through the step and its neighbours)
+        const e0 = kb > 0 ? map.E[(kb - 1) * W + x] : 0, e1 = map.E[kb * W + x], e2 = kb + 1 < map.nb ? map.E[(kb + 1) * W + x] : 0;
+        const den = e0 - 2 * e1 + e2;
+        cy[x * K + j] = map.b0 + kb + 1 + (den < 0 ? clamp((0.5 * (e0 - e2)) / den, -0.5, 0.5) : 0);
+        cs[x * K + j] = e1;
+        j++;
+        // the next candidate below the end of this edge (a cloud's soft top is one edge, however many rows)
+        k = kb;
+        while (k + 1 < map.nb && map.E[(k + 1) * W + x] >= theta) k++;
+        k += 3;
+      }
+      y[x] = cy[x * K]; score[x] = cs[x * K];
+    }
+  }
+  // Trees or land: trees zigzag, and are dark below; land runs smoothly, even a steep or
+  // rugged ridge, over a few columns. How far the line strays from a straight line
+  // through its 9 nearest columns tells them apart (land: under ½ row; trees: over 1).
+  const tree = new Uint8Array(W);
+  for (let x = 0; x < W; x++) {
+    if (!Number.isFinite(y[x])) continue;
+    let sx = 0, sy = 0, sxx = 0, sxy = 0, n = 0;
+    for (let d = -4; d <= 4; d++) {
+      const v = y[x + d];
+      if (Number.isFinite(v)) { sx += d; sy += v; sxx += d * d; sxy += d * v; n++; }
+    }
+    if (n < 5) continue;
+    const slope = (n * sxy - sx * sy) / (n * sxx - sx * sx), at0 = (sy - slope * sx) / n;
+    let dev = 0;
+    for (let d = -4; d <= 4; d++) { const v = y[x + d]; if (Number.isFinite(v)) dev += Math.min(12, Math.abs(v - at0 - slope * d)); }
+    dev /= n;
+    const r = Math.round(y[x]);
+    const dark = mean(x, r + 2, r + 10)[0] < 0.6 * mean(x, r - 10, r - 2)[0];
+    tree[x] = dev > 1.1 || (dark && dev > 0.6) ? 1 : 0;
+  }
+  return { y, tree, score, cand: { k: K, y: cy, score: cs } };
+}
+
+/**
+ * The line as matched: in each column, of skyLine's candidates the one
+ * nearest rowAt(x) — the drawn skyline at the answer so far — within
+ * maxRows (none there if none is that near); trees keep their top, and a
+ * column with nothing drawn keeps the first step. Same shape as skyLine's
+ * result (without candidates).
+ */
+export function pickLine(line, rowAt, maxRows) {
+  const W = line.y.length, K = line.cand?.k ?? 1, cy = line.cand?.y ?? line.y, cs = line.cand?.score ?? line.score;
+  const y = new Float32Array(W).fill(NaN), score = new Float32Array(W), tree = new Uint8Array(W);
+  for (let x = 0; x < W; x++) {
+    if (!Number.isFinite(line.y[x])) continue;
+    const p = rowAt(x);
+    if (line.tree[x] || !Number.isFinite(p)) { y[x] = line.y[x]; score[x] = line.score[x]; tree[x] = line.tree[x]; continue; }
+    let bj = -1, bd = maxRows;
+    for (let j = 0; j < K; j++) {
+      const v = cy[x * K + j];
+      if (Number.isFinite(v) && Math.abs(v - p) <= bd) { bd = Math.abs(v - p); bj = j; }
+    }
+    if (bj >= 0) { y[x] = cy[x * K + bj]; score[x] = cs[x * K + bj]; }
+  }
+  return { y, tree, score };
+}
+
+/**
+ * Fit the drawn world to the line the camera sees, like a puzzle piece to
+ * its gap. obs: { az, el, tree, cand? } — for each column where the line was
+ * found, the bearing and elevation (degrees) the camera says it lies at, and
+ * 1 where it is trees; cand: { k, az, el }, the bearing and elevation of
+ * each of skyLine's candidates (column i's j-th at i·k + j, the 0th the line
+ * itself): a column counts by whichever fits (trees by their top alone).
+ * profiles: the candidate skylines, [{ id, at(az) → el, bias }] — the full
+ * one, and nearer ones for haze (bias: a small extra cost, so the full
+ * skyline wins a tie).
+ *
+ * Every turn within ±yawRange (in `step`s) and the tilt that best lays the
+ * land on the skyline (within ±pitchRange: where the most land agrees, then
+ * the mean of what lies near it) are tried. The score is how much
+ * of the land lies on the skyline — each column counts fully at no distance,
+ * less as it lies further off, nothing beyond kernDeg: a cloud bank or a
+ * mast taken for land is simply not counted — less how much of it is trees
+ * the skyline would stand above by more than treeTolDeg (the terrain would
+ * show there; trees may hide terrain, never the other way round).
+ *
+ * Returns { yawDeg, pitchDeg, score, rival, distinct, coverage, land, shape,
+ * profile } — the true bearing of what the camera sees is its bearing +
+ * yawDeg, the true elevation its elevation + pitchDeg; score 0–1; distinct
+ * the best score outside the best one's own hill of scores over the best
+ * (lower: more distinct), rivalYawDeg where that is; width how many degrees that hill spans within 10%
+ * of the best (how well the turn is pinned down);
+ * coverage the share of land within 0.5° of the skyline; shape how much the
+ * skyline rises and falls there (a flat one cannot tell turns apart). Null
+ * with too little land to go on.
+ */
+export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step = 0.25, kernDeg = 0.4, treeTolDeg = 0.3, treeWeight = 0.5, columns = 160 } = {}) {
+  // the line's columns and their candidates, bearings made continuous (no jump at north)
+  const K = obs.cand?.k ?? 1, cAz = obs.cand?.az ?? obs.az, cEl = obs.cand?.el ?? obs.el;
+  // (about `columns` of them, evenly: more add time, not certainty, at a fraction of the kernel apart)
+  const every = Math.max(1, Math.round(obs.az.length / columns));
+  const idx = [];
+  for (let i = 0; i < obs.az.length; i += every) if (Number.isFinite(obs.az[i]) && Number.isFinite(obs.el[i])) idx.push(i);
+  let nLand = 0;
+  for (const i of idx) if (!obs.tree[i]) nLand++;
+  if (nLand < 8) return null;
+  const n = idx.length;
+  const az = new Float64Array(n * K).fill(NaN), el = new Float64Array(n * K).fill(NaN), tr = new Uint8Array(n);
+  let azLo = Infinity, azHi = -Infinity, prev = null;
+  for (let k = 0; k < n; k++) {
+    const i = idx[k];
+    tr[k] = obs.tree[i];
+    let a0 = obs.az[i];
+    if (prev != null) { while (a0 - prev > 180) a0 -= 360; while (a0 - prev < -180) a0 += 360; }
+    prev = a0;
+    for (let j = 0; j < (tr[k] ? 1 : K); j++) {          // trees: the top alone (nothing shows through them)
+      const a = j ? cAz[i * K + j] : obs.az[i], e = j ? cEl[i * K + j] : obs.el[i];
+      if (!Number.isFinite(a) || !Number.isFinite(e)) continue;
+      let u = a;
+      while (u - a0 > 180) u -= 360;
+      while (u - a0 < -180) u += 360;
+      az[k * K + j] = u; el[k * K + j] = e;
+      azLo = Math.min(azLo, u); azHi = Math.max(azHi, u);
+    }
+  }
+  // each skyline as a table every fifth of a step over the bearings the search can reach
+  const SUB = 5, RES = step / SUB, t0 = azLo - yawRange - 1, nt = Math.ceil((azHi - azLo + 2 * yawRange + 2) / RES) + 2;
+  const tables = profiles.map(p => {
+    const t = new Float32Array(nt);
+    for (let j = 0; j < nt; j++) t[j] = p.at(t0 + j * RES);
+    return t;
+  });
+  const look = (t, a) => {
+    const f = (a - t0) / RES, j = Math.floor(f), u = f - j;
+    return t[j] + (t[j + 1] - t[j]) * u;
+  };
+  // each candidate's place in the tables at no turn: a turn of si steps moves it si·SUB entries on
+  const j0 = new Int32Array(n * K), fu = new Float64Array(n * K);
+  for (let q = 0; q < n * K; q++) {
+    if (el[q] !== el[q]) { j0[q] = -1; continue; }
+    const f = (az[q] - t0) / RES;
+    j0[q] = Math.floor(f); fu[q] = f - j0[q];
+  }
+  const r = new Float64Array(n * K);
+  // the tilt is found where the most land agrees: residuals binned every 0.1°, smoothed over ±kernDeg
+  const BIN = 0.1, lo = -(pitchRange + 2 * kernDeg), NB = Math.ceil((2 * -lo) / BIN) + 1, hw = Math.max(1, Math.round(kernDeg / BIN));
+  // the triangle smoothing as two running sums over the histogram padded by w empty bins either side
+  const w = hw + 1, NP = NB + 2 * w;
+  const hist = new Float64Array(NP), S = new Float64Array(NP + 1), B = new Float64Array(NP + 1);
+  const nSteps = Math.round(yawRange / step);
+  const curve = new Float64Array(2 * nSteps + 1).fill(-Infinity);  // the best score at each turn, any skyline
+  let best = null;
+  for (let pi = 0; pi < profiles.length; pi++) {
+    const t = tables[pi], bias = profiles[pi].bias ?? 0;
+    for (let si = -nSteps; si <= nSteps; si++) {
+      const d = si * step, off = si * SUB;
+      let m = 0;
+      hist.fill(0);
+      for (let k = 0; k < n; k++) {
+        let known = false;
+        for (let j = 0; j < K; j++) {
+          const q = k * K + j;
+          if (j0[q] < 0) { r[q] = NaN; continue; }   // no candidate
+          const jj = j0[q] + off, a = t[jj];
+          const v = el[q] - (a + (t[jj + 1] - a) * fu[q]);   // NaN where the skyline is not known
+          r[q] = v;
+          if (v === v && !tr[k]) {
+            known = true;
+            const b = Math.round((v - lo) / BIN);
+            if (b >= 0 && b < NB) hist[b + w]++;
+          }
+        }
+        if (known) m++;
+      }
+      if (m < Math.max(8, 0.5 * nLand)) continue;     // too little of the line over known skyline
+      // the tilt: where the most land agrees, then the mean of what lies near it (each column by its nearest candidate)
+      for (let i = 0; i < NP; i++) S[i + 1] = S[i] + hist[i];
+      for (let i = 0; i < NP; i++) B[i + 1] = B[i] + (S[Math.min(NP, i + w)] - S[i]);
+      let bestB = 0, bestV = -1;
+      for (let b = 0; b < NB; b++) {
+        const v = B[b + w + 1] - B[b + 1];             // Σ (w − |q|)·hist[b + q], |q| < w
+        if (v > bestV) { bestV = v; bestB = b; }
+      }
+      let eps = -(lo + bestB * BIN);
+      for (let it = 0; it < 2; it++) {
+        let s = 0, c = 0;
+        for (let k = 0; k < n; k++) {
+          if (tr[k]) continue;
+          let bv = 2 * kernDeg, br = NaN;
+          for (let j = 0; j < K; j++) { const v = r[k * K + j]; if (v === v && Math.abs(v + eps) < bv) { bv = Math.abs(v + eps); br = v; } }
+          if (br === br) { s += br; c++; }
+        }
+        if (c) eps = -s / c;
+      }
+      if (Math.abs(eps) > pitchRange) continue;
+      let on = 0, pen = 0, near = 0;
+      for (let k = 0; k < n; k++) {
+        if (tr[k]) {
+          const e = r[k * K] + eps;
+          if (e !== e) continue;                      // unknown there: neither on the line nor against it
+          const v = -e - treeTolDeg;                  // the skyline above the tree top by v: it would show
+          if (v > 0) pen += treeWeight * Math.min(1, v / (2 * kernDeg));
+          continue;
+        }
+        let o = 0, ae = Infinity;
+        for (let j = 0; j < K; j++) {
+          const e = r[k * K + j] + eps;
+          if (e !== e) continue;
+          const q = e / kernDeg;
+          if (q * q < 1 && 1 - q * q > o) o = 1 - q * q;
+          ae = Math.min(ae, Math.abs(e));
+        }
+        on += o;
+        if (ae < 0.5) near++;
+      }
+      const score = (on - pen) / nLand - bias;
+      const ci = si + nSteps;
+      if (score > curve[ci]) curve[ci] = score;
+      if (!best || score > best.score) best = { score, yawDeg: d, pitchDeg: eps, coverage: near / nLand, profile: pi, si };
+    }
+  }
+  if (!best) return null;
+  // a part of a step, from the scores either side
+  const ci = best.si + nSteps, l = curve[ci - 1], rr = curve[ci + 1];
+  if (Number.isFinite(l) && Number.isFinite(rr)) {
+    const den = l - 2 * curve[ci] + rr;
+    if (den < -1e-12) best.yawDeg += step * clamp(0.5 * (l - rr) / den, -0.5, 0.5);
+  }
+  // The rival: the best other peak of scores — a turn that scores well with a
+  // dip between it and the best (on smooth hills, a turn a little off is
+  // nearly as good once the tilt is solved again; that is the same answer,
+  // less precisely, which the fine fit after this pins down). Far below the
+  // best, the match is distinct.
+  let rival = 0, rivalAt = null;
+  for (let j = 1; j < curve.length - 1; j++) {
+    const v = curve[j];
+    if (!(v > curve[j - 1] && v >= curve[j + 1]) || Math.abs(j - ci) * step <= 2 || v <= rival) continue;
+    let dip = v;
+    for (let q = Math.min(j, ci); q <= Math.max(j, ci); q++) dip = Math.min(dip, curve[q]);
+    if (dip < 0.85 * v) { rival = v; rivalAt = (j - nSteps) * step; }   // a peak of its own, not a shoulder of the best
+  }
+  // how wide the hill is where it scores within 10% of the best: how well the turn is pinned down
+  let wl = ci, wh = ci;
+  while (wl > 0 && curve[wl - 1] >= 0.9 * curve[ci]) wl--;
+  while (wh < curve.length - 1 && curve[wh + 1] >= 0.9 * curve[ci]) wh++;
+  const width = (wh - wl) * step;
+  // how much the skyline rises and falls under the land (a flat one says nothing about turns)
+  const t = tables[best.profile];
+  let s1 = 0, s2 = 0, c = 0;
+  for (let k = 0; k < n; k++) if (!tr[k]) { const v = look(t, az[k * K] + best.yawDeg); if (v === v) { s1 += v; s2 += v * v; c++; } }
+  const shape = c > 1 ? Math.sqrt(Math.max(0, s2 / c - (s1 / c) ** 2)) : 0;
+  return {
+    yawDeg: best.yawDeg, pitchDeg: best.pitchDeg, score: best.score, rival, rivalYawDeg: rivalAt, width,
+    distinct: best.score > 0 ? Math.max(0, rival) / best.score : 1,
+    coverage: best.coverage, land: nLand / n, shape, profile: profiles[best.profile].id,
+  };
+}
+
+/**
+ * The precise step after the puzzle (and, once locked, on its own): fit
+ * turn, tilt and roll of the drawn skyline — pred, as drawn at the answer so
+ * far — to the land of the found line (skyLine's result), and say whether
+ * to trust it. First a small puzzle of its own over ±maxShiftDeg, a tenth of
+ * a degree a step, each column by whichever of its candidates fits — so a
+ * start a few degrees out does not take a cloud's base for the ridge; then,
+ * in each column, the candidate nearest the drawn skyline placed there
+ * (pickLine: the line as matched); then turn, tilt and roll fitted to that,
+ * robustly, trees left out. featureless: the skyline was already found too
+ * flat to tell turns by. The answer has alignToSkyline's shape, and the line
+ * as matched (matched) for showing.
+ */
+export function fitToLine(line, pred, ppd, { maxShiftDeg = 3, featureless = false } = {}) {
+  const W = line.y.length;
+  let have = 0, land = 0;
+  for (let x = 0; x < W; x++) {
+    if (!Number.isFinite(pred.at(x))) continue;
+    have++;
+    if (Number.isFinite(line.y[x]) && !line.tree[x]) land++;
+  }
+  const fail = (reason, extra = {}) => ({ ok: false, yawOk: false, reason, support: have ? land / have : 0, ...extra });
+  if (have < W * 0.3) return fail('no-skyline');
+  if (land < Math.max(12, 0.2 * have)) return fail('covered');     // trees, fog or cloud hide the land
+  // the small puzzle, in the picture's own terms: a column is a bearing of x/ppd, a row an elevation of −y/ppd
+  const K = line.cand?.k ?? 1, cy = line.cand?.y ?? line.y;
+  const obs = { az: new Float32Array(W), el: new Float32Array(W), tree: line.tree,
+    cand: { k: K, az: new Float32Array(W * K), el: new Float32Array(W * K) } };
+  for (let x = 0; x < W; x++) {
+    obs.az[x] = x / ppd;
+    obs.el[x] = Number.isFinite(line.y[x]) ? -line.y[x] / ppd : NaN;
+    for (let j = 0; j < K; j++) { obs.cand.az[x * K + j] = x / ppd; obs.cand.el[x * K + j] = -cy[x * K + j] / ppd; }
+  }
+  const m = puzzleMatch(obs, [{ id: 'drawn', at: (a) => -pred.at(a * ppd) / ppd }],
+    { yawRange: maxShiftDeg, pitchRange: maxShiftDeg + 0.5, step: 0.1, columns: W });
+  if (!m || m.score < 0.2) return fail('covered', { distinct: m?.distinct ?? 1 });
+  // drawn at (s, p, q), the drawn skyline lies at pred(x − s) + p + q·(x − cx): pick the line
+  // there and fit it, twice — the second time picked at the first fit, roll and all, more closely
+  const s0 = -m.yawDeg * ppd, p0 = m.pitchDeg * ppd, cx = (W - 1) / 2;
+  let fit = { s: s0, p: p0, q: 0 }, matched = null, y = null, conf = null;
+  for (const win of [1.5, 0.6]) {
+    const f0 = fit;
+    matched = pickLine(line, (x) => pred.at(x - f0.s) + f0.p + f0.q * (x - cx), win * ppd);
+    y = new Float32Array(W).fill(NaN); conf = new Float32Array(W);
+    for (let x = 0; x < W; x++) if (Number.isFinite(matched.y[x]) && !matched.tree[x] && Number.isFinite(pred.at(x))) { y[x] = matched.y[x]; conf[x] = matched.score[x]; }
+    fit = fitPose(y, conf, pred, ppd, f0.s, f0.p, { iters: 10 });
+    if (!fit) return fail('noisy', { matched, distinct: m.distinct });
+  }
+  const ok = fit.coverage >= 0.35 && fit.rmsDeg <= 0.45 && Math.abs(fit.p) / ppd <= maxShiftDeg + 0.5;
+  // sure of the turn: that small puzzle's answer stood out within reach, and the fit stayed in its hill
+  // (it may move a little from it: the fit turns the roll too, which the puzzle does not) — and needed
+  // no more roll than a phone's own sense of level leaves (more: it has matched something else)
+  const rollDeg = Math.atan(fit.q) * RAD;
+  const tipped = Math.abs(rollDeg) > 2.5;
+  const yawOk = ok && !featureless && !tipped && Math.abs(fit.s) / ppd <= maxShiftDeg && fit.sigmaYawDeg <= 0.35 &&
+    m.distinct <= 0.8 && Math.abs(fit.s - s0) < 1.5 * ppd;
+  const reason = !ok ? (fit.coverage < 0.35 ? 'covered' : 'noisy')
+    : !yawOk ? (featureless || fit.sigmaYawDeg > 0.35 ? 'featureless' : tipped ? 'noisy' : m.distinct > 0.8 ? 'ambiguous' : 'edge') : null;
+  return {
+    ok, yawOk, reason,
+    yawDeg: fit.s / ppd, pitchDeg: fit.p / ppd, rollDeg,
+    sigmaYawDeg: fit.sigmaYawDeg, sigmaPitchDeg: fit.sigmaPitchDeg,
+    rmsDeg: fit.rmsDeg, coverage: fit.coverage, support: land / have, distinct: m.distinct,
+    y, conf, matched,
+  };
 }
 
 /**

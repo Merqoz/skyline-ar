@@ -437,6 +437,7 @@ export class Renderer {
       if (this.viewLayer) {
         try { this.viewLayer(ctx, P, w, h, mode); } catch (e) { console.warn('[SkylineAR] view layer', e); }
       }
+      if (mode === 'ar' && settings.showAlignSeen && this.alignSeen) this._drawAlignSeen(ctx, this.alignSeen);
     }
 
     // Trails and roads lie on the ground, under the sun's path and every name.
@@ -1269,6 +1270,35 @@ export class Renderer {
         floor: it.whole ? 0.45 : 0.1,
       });
     }
+  }
+
+  /**
+   * What Align sees (Settings → Experimental): the line it found between sky
+   * and land in its latest picture — green where it took it for land, amber
+   * dashes where for trees. It fades out after a few seconds (the picture
+   * was taken with the phone held still; it does not follow a turn).
+   */
+  _drawAlignSeen(ctx, seen) {
+    const age = performance.now() - seen.at;
+    if (!(age < 3000)) return;
+    ctx.save();
+    ctx.globalAlpha = age > 2000 ? (3000 - age) / 1000 : 1;
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (const tree of [false, true]) {
+      ctx.beginPath();
+      let on = false;
+      for (const p of seen.pts) {
+        if (!p || p.tree !== tree) { on = false; continue; }
+        if (on) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
+        on = true;
+      }
+      ctx.strokeStyle = tree ? 'rgba(255,176,64,0.92)' : 'rgba(118,232,128,0.95)';
+      ctx.setLineDash(tree ? [3, 4] : []);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   /**
