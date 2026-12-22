@@ -114,10 +114,10 @@ skyline-ar/
 │                           contour, terrain, skyline, match, tracker, panel,
 │                           map drawing, tunables
 ├── models/
-│   └── sky-v1.bin          the sky model's weights (150 KB, our own; see tools/skymodel)
+│   └── sky-v2.bin          the sky model's weights (156 KB, our own; see tools/skymodel)
 ├── tools/
 │   └── skymodel/           how the sky model is made: synthetic scenes (scenes.py, make_scenes.py),
-│                           real photos labelled by a teacher (teach.py), the network (model.py),
+│                           real photos labelled by two teachers (teach.py, teach2.py), the network (model.py),
 │                           training (train.py), the weights file (export.py), the test's reference (ref.py)
 ├── relay/
 │   └── worker.js           the optional traffic relay (one Cloudflare Worker)
@@ -1325,13 +1325,25 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    clouds it takes for land), where the old finder more often finds nothing.
    On the author's own window photos it does what it was made for: with
    window bars, a lamp and reflections drawn over them, on the two photos
-   it never trained on, its line is on the ridge in 76% of the columns
-   (the old finder's in 23%) and on something else in 10% (the old finder's
-   in 46%), against where the teacher's agreed sky ends. So it stays a
-   switch for now — on for a window, off where the old finder does well —
-   and frames collected in the field, labelled by the terrain itself where
-   the view was put right by hand, are what it learns from next. (Trained
-   harder on cloudy scenes — `make_scenes.py … cloudy`, `train.py --data2`
+   it never trained on, the first version's line was on the ridge in 76% of
+   the columns (the old finder's in 23%) and on something else in 10% (the
+   old finder's in 46%), against where the teacher's agreed sky ends.
+   Version 2 (`sky-v2.bin`) also learned from a second teacher that knows
+   clouds — xiongzhu666's U²-NetP, a sky model trained on real photos (MIT;
+   its EGE-UNet sibling is as fast as ours but takes a lamp or a blurred
+   window bar for sky, and U²-NetP itself takes half a second a picture,
+   so both only label photos here) — and from six more of the author's
+   photos, with the land just under each photo's skyline said out loud:
+   told only "sky" or "not sky" on real photos, and "near" where window
+   bars were drawn over them, the model had slid into calling real ridges
+   near, and drew no line there. On the same two window photos, version 2
+   is on the ridge in 83% of the columns, on something else in 10%. Heavy
+   overcast is still its weak spot: on a photo of a range under thick cloud
+   it never saw, most of its line lies on cloud bands. So it stays a switch
+   for now — on for a window, off where the old finder does well — and
+   frames collected in the field, labelled by the terrain itself where the
+   view was put right by hand, are what it learns from next. (Trained harder
+   on made-up cloudy scenes — `make_scenes.py … cloudy`, `train.py --data2`
    — it lost far ridges at dusk: a thin dark range on the horizon and a
    dark cloud bank just above it look too much alike at this size. That
    model was not kept.)
@@ -1683,18 +1695,27 @@ npm run test:browser   # the app itself in a headless browser, 170 checks (once:
 
 ### Making the sky model
 
-`tools/skymodel/` makes `models/sky-v1.bin` from scratch on an ordinary
-computer (no GPU; about an hour on two cores):
+`tools/skymodel/` makes `models/sky-v2.bin` from scratch on an ordinary
+computer (no GPU; about an hour and a half on two cores):
 
 ```bash
-pip install jax optax opencv-python onnxruntime
+pip install jax optax opencv-python onnxruntime ncnn
 cd tools/skymodel
-python3 make_scenes.py /tmp/sky 9000            # synthetic scenes with exact labels
+python3 make_scenes.py /tmp/sky 9000 && python3 visibility.py /tmp/sky     # synthetic scenes with exact labels
+# your own photos, labelled sky / not sky by two teachers, kept where they agree
 curl -LO https://github.com/fabio-sim/Depth-Anything-ONNX/releases/download/v2.0.0/depth_anything_v2_vits.onnx
-python3 teach.py depth_anything_v2_vits.onnx /tmp/sky/labels photos/*.jpg   # your own photos, labelled sky / not sky
-python3 train.py --data /tmp/sky --real photos --labels /tmp/sky/labels --out /tmp/sky/run
-cp /tmp/sky/run/sky.bin ../../models/sky-v1.bin
-python3 ref.py ../../models/sky-v1.bin ../../test/fixtures/sky-v1-ref.json   # so the JavaScript is checked against it
+python3 teach.py depth_anything_v2_vits.onnx /tmp/sky/da photos/*.jpg
+git clone --depth 1 https://github.com/xiongzhu666/Sky-Segmentation-and-Post-processing /tmp/u2
+python3 teach2.py /tmp/u2 /tmp/sky/da /tmp/sky/labels photos/*.jpg
+# 1: scenes and photos; 2: window bars and lamps drawn over the photos; 3: both teachers, and the land
+# under each photo's skyline said out loud (without it the model drifts into calling real ridges near)
+python3 train.py --data /tmp/sky --real photos --labels /tmp/sky/da --out /tmp/sky/r1 --steps 2500
+python3 train.py --data /tmp/sky --real photos --labels /tmp/sky/da --out /tmp/sky/r2 --init /tmp/sky/r1/ckpt.npz \
+  --steps 1200 --lr 1.5e-3 --warmup 50 --overlay 0.5 --minvis 20 --n_syn 5 --n_real 3
+python3 train.py --data /tmp/sky --real photos --labels /tmp/sky/labels --out /tmp/sky/r3 --init /tmp/sky/r2/ckpt.npz \
+  --steps 1200 --every 400 --lr 1e-3 --warmup 50 --overlay 0.4 --minvis 20 --n_syn 5 --n_real 3 --land_rows 6
+cp /tmp/sky/r3/sky.bin ../../models/sky-v2.bin     # (shipped: the checkpoint written at step 400 of the last)
+python3 ref.py ../../models/sky-v2.bin ../../test/fixtures/sky-v2-ref.json   # so the JavaScript is checked against it
 ```
 
 Frames collected in the app (Settings → Experimental) unzip to pictures
@@ -1813,10 +1834,13 @@ that go in with the photos.
 - Fonts: **Archivo** © The Archivo Project Authors and **Martian Mono** ©
   The Martian Mono Project Authors, both under the SIL Open Font License 1.1
   (full licences in `fonts/`).
-- The sky model (`models/sky-v1.bin`): our own weights, MIT like the code —
+- The sky model (`models/sky-v2.bin`): our own weights, MIT like the code —
   trained (`tools/skymodel/`) on made-up scenes the tools draw themselves
-  and on the author's own photos, labelled sky / not sky by **Depth
-  Anything V2 Small** (© its authors, Apache-2.0; only the Small model is),
-  in the ONNX export of **fabio-sim/Depth-Anything-ONNX** (Apache-2.0). The
-  teacher is used only for labelling; it is not part of the app.
+  and on the author's own photos, labelled sky / not sky by two teachers:
+  **Depth Anything V2 Small** (© its authors, Apache-2.0; only the Small
+  model is), in the ONNX export of **fabio-sim/Depth-Anything-ONNX**
+  (Apache-2.0), and the small sky model **xiongzhu666** trained with
+  U²-Net (**Sky-Segmentation-and-Post-processing**, MIT; its author does
+  not say what it was trained on). The teachers are used only for
+  labelling; neither is part of the app.
 - App code: MIT — do what you like, a link back is appreciated.

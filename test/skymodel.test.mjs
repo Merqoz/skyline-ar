@@ -15,9 +15,9 @@ import { crc32, zipStore } from '../js/zip.js';
 let pass = 0;
 const ok = (c, msg) => { assert.ok(c, msg); pass++; console.log(`  ✓ ${msg}`); };
 
-const file = readFileSync(new URL('../models/sky-v1.bin', import.meta.url));
+const file = readFileSync(new URL('../models/sky-v2.bin', import.meta.url));
 const net = parseSkyNet(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength));
-const ref = JSON.parse(readFileSync(new URL('./fixtures/sky-v1-ref.json', import.meta.url), 'utf8'));
+const ref = JSON.parse(readFileSync(new URL('./fixtures/sky-v2-ref.json', import.meta.url), 'utf8'));
 
 /** The reference picture (also made by tools/skymodel/ref.py): sky, a ridge, a dark bar, a lamp. */
 function refPicture(w, h) {

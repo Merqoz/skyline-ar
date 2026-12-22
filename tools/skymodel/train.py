@@ -58,6 +58,23 @@ def real_crops(photos, labels_dir, n_per, rng):
     return np.stack(imgs), np.stack(labs)
 
 
+def land_band(lb, rows=6):
+    """Real photos say only sky or not: just under where their sky ends, call it land (3) — the ridge — for
+    `rows` rows (half size), where nothing near was drawn over it. Without this, nothing on a real photo ever
+    says land, and with window bars drawn over them saying near, the model slid into calling real ridges near."""
+    lb = lb.copy()
+    h = lb.shape[0]
+    for x in range(lb.shape[1]):
+        col = lb[:, x]
+        hits = np.where((col[1:] == 1) & (col[:-1] == 0))[0]
+        if len(hits):
+            r = hits[0] + 1
+            seg = col[r:r + rows]
+            seg[seg == 1] = 3
+            lb[r:min(h, r + rows), x] = seg
+    return lb
+
+
 def augment(rng, im, real):
     x = im.astype(np.float32) / 255
     if real and rng.random() < 0.4:
@@ -109,14 +126,14 @@ class Batches:
     """Batches made in a thread: n_syn synthetic and n_real real pictures each, crops ch rows high (all of it: H);
     on a share `overlay` of the real ones, made-up window bars and lamps drawn over them."""
 
-    def __init__(self, syn_img, syn_lab, syn_idx, real_img, real_lab, n_syn, n_real, seed, ch=H, overlay=0.0, second=None):
+    def __init__(self, syn_img, syn_lab, syn_idx, real_img, real_lab, n_syn, n_real, seed, ch=H, overlay=0.0, second=None, land_rows=0):
         self.q = queue.Queue(maxsize=6)
-        self.args = (syn_img, syn_lab, syn_idx, real_img, real_lab, n_syn, n_real, ch, overlay, second)
+        self.args = (syn_img, syn_lab, syn_idx, real_img, real_lab, n_syn, n_real, ch, overlay, second, land_rows)
         self.rng = np.random.default_rng(seed)
         threading.Thread(target=self.run, daemon=True).start()
 
     def run(self):
-        syn_img, syn_lab, syn_idx, real_img, real_lab, n_syn, n_real, ch, overlay, second = self.args
+        syn_img, syn_lab, syn_idx, real_img, real_lab, n_syn, n_real, ch, overlay, second, land_rows = self.args
         sources = [(syn_img, syn_lab, syn_idx)]
         if second:                                         # (img, lab, idx, share): another set of scenes, drawn from that often
             sources.append(second[:3])
@@ -150,6 +167,8 @@ class Batches:
                     im, lb = im[:, ::-1], lb[:, ::-1]
                 if overlay and rng.random() < overlay:
                     im, lb = window_over(rng, np.ascontiguousarray(im), np.ascontiguousarray(lb))
+                if land_rows:
+                    lb = land_band(np.ascontiguousarray(lb), land_rows)
                 x[i] = augment(rng, im, True)
                 yr[i] = lb
             self.q.put((x, ys, yr, ws))
@@ -172,9 +191,10 @@ def loss_fn(p, x, ys, yr, ws):
     # synthetic: soft cross-entropy over the three classes
     ce = -jnp.sum(ys * logp, -1)
     w_syn = ws[:, None, None] * edge_weight(ys[..., SKY])
-    # real: sky against the rest (0 sky, 1 not sky); 2 near (a window drawn over it); −1 ignored
+    # real: sky against the rest (0 sky, 1 not sky); 2 near (a window drawn over it); 3 land (just under the sky's edge); −1 ignored
     lse_rest = jax.nn.logsumexp(z[..., 1:], -1) - jax.nn.logsumexp(z, -1)
-    bce = jnp.where(yr == 0, -logp[..., SKY], jnp.where(yr == 1, -lse_rest, jnp.where(yr == 2, -logp[..., NEAR], 0.0)))
+    bce = jnp.where(yr == 0, -logp[..., SKY], jnp.where(yr == 1, -lse_rest, jnp.where(yr == 2, -logp[..., NEAR],
+                    jnp.where(yr == 3, -logp[..., LAND], 0.0))))
     w_real = (yr >= 0) * edge_weight((yr == 0).astype(jnp.float32))
     total = jnp.sum(w_syn * ce) + jnp.sum(w_real * bce)
     return total / (jnp.sum(w_syn) + jnp.sum(w_real) + 1e-6)
@@ -271,6 +291,7 @@ def main():
     ap.add_argument('--crop', type=int, default=192, help='rows of each training crop (a multiple of 16; 352: whole pictures)')
     ap.add_argument('--overlay', type=float, default=0.0, help='share of real crops with made-up window bars and lamps drawn over them')
     ap.add_argument('--warmup', type=int, default=200)
+    ap.add_argument('--land_rows', type=int, default=0, help='on real photos, call this many rows (half size) under the sky\'s edge land')
     ap.add_argument('--minvis', type=float, default=0, help='train only on scenes whose ridge stands out by this much (visibility.npy beside the scenes: summed |RGB| difference across it)')
     ap.add_argument('--data2', default=None, help='another set of scenes (make_scenes.py), e.g. cloudy ones; its last 200 are held out')
     ap.add_argument('--mix2', type=float, default=0.4, help='share of synthetic pictures drawn from --data2')
@@ -307,7 +328,7 @@ def main():
         second = (img2, lab2, tr2, a.mix2)
         val2 = (img2, lab2, np.arange(n2 - 200, n2))
         print(f'second set: {len(tr2)} scenes to train on, 200 held out, {a.mix2:.0%} of the synthetic pictures', flush=True)
-    batches = Batches(syn_img, syn_lab, tr_idx, real_img, real_lab, a.n_syn + (a.n_real - n_real), n_real, seed=2, ch=a.crop, overlay=a.overlay, second=second)
+    batches = Batches(syn_img, syn_lab, tr_idx, real_img, real_lab, a.n_syn + (a.n_real - n_real), n_real, seed=2, ch=a.crop, overlay=a.overlay, second=second, land_rows=a.land_rows)
 
     p = load_checkpoint(a.init) if a.init else init(0)
     p = {k: (jnp.asarray(w), jnp.asarray(b)) for k, (w, b) in p.items()}

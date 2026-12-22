@@ -32,7 +32,7 @@ export function maskState() {
 /** Called with each new answer (the renderer's tint, tests). */
 export function onMask(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
-export function startMask(url = new URL('../../models/sky-v1.bin', import.meta.url).href) {
+export function startMask(url = new URL('../../models/sky-v2.bin', import.meta.url).href) {
   if (worker || failed) return;
   try {
     worker = new Worker(new URL('../ai/sky-worker.js', import.meta.url), { type: 'module' });
