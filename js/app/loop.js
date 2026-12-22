@@ -24,8 +24,9 @@ export const invalidate = () => { needsRedraw = true; };
 // Render loop
 // ===========================================================================
 
+/** Pixels per unit of tangent: the field of view at 1× (the lines' scale), times the pinch zoom. */
 export function focalPx() {
-  return (canvas.clientHeight / 2) / Math.tan((settings.vFovDeg / 2) * DEG);
+  return (canvas.clientHeight / 2) / Math.tan((settings.vFovDeg / 2) * DEG) * (app.zoom || 1);
 }
 
 let lastPill = 0;

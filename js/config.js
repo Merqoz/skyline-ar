@@ -122,8 +122,10 @@ export function zoomForDistance(d, bands = ZOOM_BANDS) {
 // ---------------------------------------------------------------------------
 export const DEFAULTS = {
   maxDist: 50000,      // metres
-  vFovDeg: 67,         // vertical field of view; auto-estimated from the camera
-  fovCalibrated: false,// true once the user pinches or auto-align solves scale
+  vFovDeg: 67,         // vertical field of view at 1× zoom: the drawn lines' scale; first from the camera's lens, then measured
+  fovCalibrated: false,// true once it is scaled by hand or measured from the skyline (the lens's guess no longer overrides it)
+  autoScale: true,     // let the skyline set the lines' scale (Align's fits); a hand adjustment turns it off, the Auto button on
+  fovFrom: null,       // where the scale came from: 'camera' | 'lens' (the phone's known lens) | 'hand' | 'skyline'
   showLabels: true,
   showRidges: true,
   showInstruments: true,   // compass ribbon + pitch ladder

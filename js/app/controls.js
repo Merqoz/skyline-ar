@@ -14,6 +14,7 @@ import { openPoiDraft, openPoiForEdit, placeFromScreen, setPlacing } from './poi
 import { askPeek, dismissPeek, openDetail, summitFor } from './cards.js';
 import { closeDevMap, devMap, devMapOpen, openDevMap, syncMapChrome } from './bigmap.js';
 import { forgetPlace, resetAutoAlign } from './autoalign.js';
+import { fovTimes, scaleBarOpen, scaleByHand, setZoom } from './lens.js';
 
 // Set up once: a second session (after ✕) reuses these. Without the guard,
 // each new session added another copy, so one tap on ↑ climbed 50 m, then
@@ -147,7 +148,8 @@ export function startMapGestures() {
 }
 
 // ===========================================================================
-// Gestures: drag to align / look, pinch to set FOV, tap peaks, double-tap reset
+// Gestures: drag to align / look, pinch to zoom (with the hand-scale slider
+// open: to scale the lines), tap peaks, double-tap reset
 // ===========================================================================
 
 let gesturesBound = false;
@@ -157,7 +159,7 @@ export function startGestures() {
   gesturesBound = true;
 
   const pointers = new Map();
-  let pinchStartDist = 0, pinchStartFov = settings.vFovDeg;
+  let pinchStartDist = 0, pinchStartFov = settings.vFovDeg, pinchStartZoom = 1;
   let dragMoved = 0;
   let calDragged = false;          // this drag moved the alignment by hand
   let lastTap = 0, lastTapX = 0, lastTapY = 0;
@@ -172,6 +174,7 @@ export function startGestures() {
       const [a, b] = [...pointers.values()];
       pinchStartDist = Math.hypot(a.x - b.x, a.y - b.y);
       pinchStartFov = settings.vFovDeg;
+      pinchStartZoom = app.zoom || 1;
     }
   });
 
@@ -184,12 +187,11 @@ export function startGestures() {
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (pinchStartDist > 0) {
-        settings.vFovDeg = clamp(pinchStartFov * (pinchStartDist / d), 30, 95);
-        if (app.mode === 'ar') settings.fovCalibrated = true;
-        ui.syncFov();
-        saveSettings();
-        invalidate();
+      if (pinchStartDist > 0 && d > 0) {
+        const k = d / pinchStartDist;
+        // as in the camera app, a pinch zooms; with the hand-scale slider open it scales the lines instead
+        if (app.mode === 'ar' && scaleBarOpen()) scaleByHand(fovTimes(pinchStartFov, k));
+        else setZoom(pinchStartZoom * k);
       }
       return;
     }
@@ -216,12 +218,10 @@ export function startGestures() {
   canvas.addEventListener('wheel', (e) => {
     if (!app.running) return;
     e.preventDefault();
-    const k = Math.exp(Math.sign(e.deltaY) * 0.08);
-    settings.vFovDeg = clamp(settings.vFovDeg * k, 30, 95);
-    if (app.mode === 'ar') settings.fovCalibrated = true;
-    ui.syncFov();
-    saveSettings();
-    invalidate();
+    const k = Math.exp(-Math.sign(e.deltaY) * 0.08);          // the wheel away: closer
+    // the wheel zooms, as a pinch does; with Shift (or the hand-scale slider open) it scales the lines
+    if (app.mode === 'ar' && (e.shiftKey || scaleBarOpen())) scaleByHand(fovTimes(settings.vFovDeg, k));
+    else setZoom((app.zoom || 1) * k);
   }, { passive: false });
 
   const end = (e) => {

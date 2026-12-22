@@ -51,7 +51,8 @@ skyline-ar/
 │   │   ├── points.js       your own points
 │   │   ├── sunbar.js       the sun: where it is, its path, when it reaches you
 │   │   ├── compassui.js    the compass at the top: its canvas, its style, a tap for the next
-│   │   ├── autoalign.js    Align by itself, the Align button, known markers and saving a frame for tuning
+│   │   ├── autoalign.js    Align by itself, the Align button, known markers, the search all the way round and over the scale, saving a frame for tuning
+│   │   ├── lens.js         pinch zoom, the lines' scale: Auto scale, the hand-scale slider, the pill above the dock
 │   │   ├── trafficui.js    live traffic's settings, status and side notes
 │   │   ├── onscreen.js     the tag beside the crosshair and the side notes for names: their buttons and switches
 │   │   ├── wholepath.js    an aircraft's or ship's whole path, asked for on its card
@@ -81,9 +82,10 @@ skyline-ar/
 │   ├── compasstape.js      the compass at the top, in four styles: tape, glass, large figures, dial
 │   ├── daybar.js           the day at the bottom in four looks: Sky, Ridges (the sun against the mountains in its way), Light (blue and golden hours), Slim
 │   ├── sensors.js          device orientation → camera basis, the iPhone's compass, known markers (held to the gyroscope), GPS
-│   ├── camera.js           rear camera stream
+│   ├── camera.js           rear camera stream; zoom (the picture enlarged); the plain 1× camera preferred
+│   ├── device.js           the phone and its cameras as far as a page can tell: model or iPhone guess, lenses, the camera in use
 │   ├── align.js            Align: the camera frame, the drawn skyline per column, where each column looks, the filter Align by itself keeps
-│   ├── skyfinder.js        the line between sky and land in a camera picture, the puzzle fit over ±45°, the precise fit
+│   ├── skyfinder.js        the line between sky and land in a camera picture, the puzzle fit over ±45°, the best of several scales, the precise fit
 │   ├── renderer.js         canvas: contour, 3D terrain, sky, labels, instruments
 │   ├── palette.js          the distance colours, shared by everything that draws
 │   ├── minimap.js          the toposcope: relief, range rings, viewshed, drag-to-move
@@ -136,7 +138,8 @@ skyline-ar/
     ├── compass.test.mjs      the compass at the top: four styles at every heading, names where their directions are, through north, 23 checks
     ├── daybar.test.mjs       the day at the bottom: the sky's colours, the icons on an ordinary day, in the polar night and under the midnight sun; the four looks, the photographer's light by place and season, the sun against the ridges, 34 checks
     ├── skyfinder.test.mjs    the real skyline in made-up camera pictures (clouds, snow, haze, trees, dusk, a flat sea), old finder and new; Align by itself's filter; the drawn skyline per column, 31 checks
-    ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand); the angles each column looks at; the skyline haze leaves, 41 checks
+    ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord, 54 checks
+    ├── device.test.mjs       the phone and its cameras: lenses, the cameras a phone lists, which iPhone a screen and its cameras point to, the lines Settings shows, 20 checks
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, the times along a whole path, 168 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
@@ -153,7 +156,10 @@ skyline-ar/
                               its whole path; Align by itself in the camera view, on the phone's sensors and a
                               made-up camera picture: it finds a known compass error, follows a shift, waits
                               after a drag, holds the view to its markers past a magnet, finds a compass 28°
-                              out by the puzzle, measures a camera that sees 5% narrower, draws the view from
+                              out by the puzzle, measures a camera that sees 5% narrower, zooms with a pinch (the
+                              lines and Align's picture with it), keeps a scale set by hand until Auto scale is tapped,
+                              finds the skyline all the way round (and the scale with it), from the Align button too,
+                              draws the view from
                               where the fits put you and back again on Reset, shows what it sees, saves a frame
                               for tuning; islands on a second coast: main ones, one named where it is
                               seen, the crosshair on its slope, every island on a switch
@@ -443,7 +449,8 @@ calibration state). That's why every app like this needs a nudge:
   compass). In the camera view, while you hold the phone still, the app
   reads the camera picture about twice a second, finds the line between sky
   and land in it, and fits the drawn skyline to that line like a puzzle
-  piece to its gap — anywhere within 45° of compass error — and keeps the
+  piece to its gap — anywhere within 45° of compass error, and when nothing
+  fits there, all the way round (below) — and keeps the
   names on their summits. It only moves the view when it is sure, and only
   by what the last few pictures agree on — one cloud, one tree or one bad
   frame cannot pull it off — and eases each correction in so the names
@@ -464,24 +471,61 @@ calibration state). That's why every app like this needs a nudge:
   sensor readings, or half an hour without a new marker (a gyroscope drifts
   slowly; while Align by itself sees the skyline it corrects that as it
   goes).
-- **Tap ⌖ (Align)** to match at once, anywhere within 45° of compass error.
+- **Nothing fits near the compass: it looks all the way round.** When
+  three wide looks in a row see the skyline but fit it nowhere within 45°
+  (the compass far out — below the horizon an iPhone's can flip — or the
+  lines' scale), the drawn skyline is turned the whole circle at five
+  scales, from 15% narrower to 17% wider, one scale a look, so the view does
+  not stutter. The best answer must beat every other direction at every
+  scale clearly (a fjord looks much alike both ways along it: that is
+  refused), and is then checked by the usual close fit before the view is
+  turned there ("Found the skyline 132° round from where the compass
+  pointed — aligned there") and, while Auto scale is on, the lines scaled to
+  it. At most every 15 seconds; tens of milliseconds a look.
+- **Tap ⌖ (Align)** to match at once, anywhere within 45° of compass error,
+  and when nothing fits there it looks all the way round at once.
   It says honestly when it cannot be sure — in thick cloud, fog or the dark,
   or when two places fit about as well. Against a flat sea horizon it levels
   the view (the tilt is plain to see) but cannot set the compass (a flat line
   looks the same in every direction). Then fall back to:
 - **Drag sideways** until the drawn contour sits exactly on the real ridge.
-- **Pinch** (or scroll, on a desktop) until the drawn width of a mountain
-  matches the camera image. The app estimates your camera's field of view
-  from the video frame geometry, and Align by itself then measures it from
-  the skyline (below), so this should seldom be needed.
+- **Pinch to zoom**, as in the phone's camera app (or scroll, on a
+  desktop): 1× to 4×, and the drawn lines stay on the ridges at any zoom.
+  The pill above the dock says how far (a tap: 2×, and back to 1×). The
+  picture is enlarged about its middle rather than the camera zoomed: Safari
+  lets no page zoom an iPhone's camera, and an enlarged picture is exactly a
+  quarter of the view at 4×, so the lines and Align's analysis stay true.
+- **Auto scale: the skyline sets the lines' scale.** How wide the camera
+  sees (the lines' scale) starts from the phone's lens when it is known
+  (below), and Align by itself then measures it from the skyline (below).
+  To scale by hand, tap the ruler beside **Auto scale**: a slider (with − and
+  + for a percent at a time), and while it is open a pinch scales the lines
+  instead of zooming. Scaling by hand — there or in Settings (Camera and
+  compass → Lines' scale) — turns Auto scale off, so your choice stays; the
+  **Auto scale** button (its dot lit while it is on) turns it on again and
+  measures at once. Settings → Camera and compass → Scale the lines by
+  itself is the same switch.
+- **The phone and its camera.** Settings → Camera and compass says what a
+  web page can tell: on Android the model (Chrome says it), on an iPhone a
+  guess from the screen size and the cameras on the back ("iPhone 15 Pro or
+  14 Pro"); the cameras on the back (ultra wide, telephoto); the one in use,
+  its picture size and frame rate; the zoom; and where the lines' scale came
+  from. A known lens sets the starting scale — the 24 mm of the Pro iPhones
+  since the 14 Pro sees about 72° across the long side, the 26 mm of most
+  others about 67°. If Safari hands the page one of the lens-switching back
+  cameras ("Back Dual Wide Camera", "Back Triple Camera" — they change lens,
+  and field of view, by themselves), the plain 1× camera is taken instead
+  when its name gives it away. Saved camera frames carry all of it.
 - **The field of view and where you stand are measured too.** Each sure
   match also says how much narrower or wider the camera sees than drawn
-  (from the far ridges across the picture), and — when hills close by are in
+  (from the far ridges across the picture — only where it can tell a wider
+  view from a turn and a tilt: along a smooth wall at one height it cannot,
+  and those views are left out), and — when hills close by are in
   view — how many metres east, north and up you stand from where GPS put you
-  (a near hill moves with where you stand, a far ridge hardly at all). Once
-  eight views agree on a field of view a degree or more from the one in use,
-  it is taken, as a pinch would be ("Field of view measured from the
-  skyline: 64.5°"). Once six agree that you stand 3 m or more from the GPS
+  (a near hill moves with where you stand, a far ridge hardly at all). While
+  Auto scale is on, once four views agree closely on a field of view a
+  degree or more from the one in use, the lines are scaled to it ("Lines
+  scaled to the skyline: field of view 64.5°"). Once six agree that you stand 3 m or more from the GPS
   fix (or your eyes 2 m higher or lower — an upstairs window, say), the view
   is worked out again from there and the hills close by line up too — never
   further than GPS's own accuracy allows (2.5×, at least 15 m), nor more than
@@ -496,7 +540,7 @@ calibration state). That's why every app like this needs a nudge:
   hide the land, and are never matched).
 
 Once aligned, it stays aligned as you pan around — the offset is remembered
-for the session, and FOV is remembered permanently.
+for the session, and the lines' scale permanently.
 
 ### Offline & repeat visits
 
@@ -1239,7 +1283,31 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    is left over is half of what turning, tilting and rolling alone leave
    (which also got the turn 0.3° wrong). Where only far ridges show, where
    you stand stays as GPS says; where only near hills show, no zoom is
-   measured. The fuller fit takes some 5 ms.
+   measured. The fuller fit takes some 5 ms. A clean picture can still give
+   a small error estimate for a zoom it cannot really tell: along a smooth
+   wall at one height, drawn wider is drawn lower and less steep, which a
+   tilt and a turn put right nearly as well. So the fit also says how much
+   of what it learns about the zoom it learns about those too (the variance
+   inflation factor, `zoomVif`: 4 on a varied skyline, thousands along such
+   a wall), and only views where it is under 100 count towards the scale.
+
+   **All the way round, and over the scale.** When three wide looks see the
+   skyline but fit it nowhere within ±45°, the puzzle is run over the whole
+   circle at five scales of the drawn world (×0.85 to ×1.17), one a look.
+   `pickScaled` takes the best only if it beats every other direction at
+   every scale clearly — the rival is the best score anywhere else, another
+   turn at its own scale or another scale's best at a different turn (a
+   scale off moves the best turn a little too, so within half the picture's
+   width times the scales' log-ratio it is the same answer) — and fits at
+   least two thirds of the land; the scale is refined between the steps from
+   the scores either side. The usual look then checks it there (and if the
+   picture cannot tell that scale from a turn and a tilt, at the lines'
+   scale as it is). On a made-up fjord with the compass anywhere round the
+   circle and the field of view up to 14% out, in six kinds of weather, it
+   was right in 39 of 60 views, never sure of a wrong one at the bar used,
+   and refused the rest — mostly views along the fjord, which look alike
+   both ways, and walls so near that no sky shows. A 360° puzzle takes some
+   20 ms a scale on the test machine.
 
    **A model can plug in.** `alignHooks.skyModel` takes the picture and
    gives the chance of sky for every pixel; the line is then read from that
@@ -1483,7 +1551,7 @@ orientation matrices, the auto-align solver) has a test suite:
 ```bash
 npm test        # ~1770 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 148 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 159 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ## Troubleshooting
@@ -1494,12 +1562,14 @@ npm run test:browser   # the app itself in a headless browser, 148 checks (once:
 | Contour rotated vs reality | Normal compass error — tap ⌖, or drag sideways to align. |
 | On an iPhone, the view turned round (west became east) as the camera crossed the horizon | Fixed in 1.28.1: the compass correction took the phone's top edge for the camera. Update the app (reload it once). |
 | Compass ribbon is dashed | You're aiming too far up/down for the horizon to be in frame; it has pinned to the edge of the view. Azimuth is still correct. |
-| ⌖ says "no confident match" | Point at a well-lit, jagged ridge (not clouds, fog, or a flat horizon); calibrate FOV with a pinch first; or align by hand. |
+| ⌖ says "no confident match" | Point at a well-lit, jagged ridge (not clouds, fog, or a flat horizon); or align by hand. Scaled by hand? Tap Auto scale so the skyline can set the scale. |
 | Contour wrong shape entirely | GPS fix was bad; tap ⟳ after getting a better fix, or enter coordinates manually. |
 | "N elevation tiles didn't load" | Connection dropped mid-load — parts render as sea level. Tap ⟳ to retry the failed tiles. |
 | Stuck on the loading screen | Tap **Cancel**. Every request has a timeout, so it should never hang, but Cancel always gets you out. |
 | Screen dims while I'm using it | Wake lock isn't supported in that browser — add the app to your home screen, or raise the screen timeout. |
-| Mountains wider/narrower than the drawing | Pinch to calibrate FOV once. |
+| Mountains wider/narrower than the drawing | Leave Auto scale on and hold the phone still at a varied ridge: the lines are scaled to it after a few views. By hand: the ruler beside Auto scale (a pinch scales while its slider is open). |
+| A pinch zooms instead of scaling the lines | That is the camera app's way now: pinch zooms 1×–4× and the lines follow. To scale the lines, open the ruler beside Auto scale first. |
+| "Looked all the way round: two directions fit about as well" | Along a fjord the skyline looks much alike both ways. Turn towards something that stands out (a peak, a notch) and tap ⌖ again, or drag close by hand. |
 | No peak names | Settings → Names says where names came from, or why they did not. If the name servers are busy the app asks again by itself, at the times they allow (at least 30 s later, then longer), about three times each; after that, ⟳. Names from an earlier visit to the area show at once, even offline. [Your own packs](#your-own-summit-and-place-packs) take the names off the name servers altogether. |
 | "The summit pack at … could not be read" | The address in `PEAK_PACK_URL` has no pack yet (run the workflow in the pack's repository, and check Pages is on), or the site is down. Meanwhile the app asks the name servers for the summits too. |
 | "Peak names didn't load" on a site hosted on netlify.app (or lovable.app and the like) | overpass-api.de bans apps on those platforms; SkylineAR no longer asks it (1.19), so update the app. |
@@ -1531,7 +1601,7 @@ npm run test:browser   # the app itself in a headless browser, 148 checks (once:
 | My points vanished after clearing site data | They live in the browser only. Export regularly — that file is the backup. |
 | The names drift off their summits in the camera view | Check that Settings → Camera and compass → Align by itself is on, and hold the phone still for a moment pointed at a clear stretch of skyline: the dot on ⌖ lights when it has it. In thick cloud or the dark it cannot see the skyline — drag by hand. If it keeps getting a view wrong, Settings → Experimental → Save a camera frame for tuning Align, and send the file. |
 | The view turned a little by itself | That is Align by itself correcting the compass from the skyline the camera sees. Switch it off in Settings → Camera and compass if you prefer to align by hand. |
-| The field of view changed by itself ("Field of view measured from the skyline") | Align by itself measured how wide the camera really sees from the skyline over several views, and took it as a pinch would. Pinch to set your own; it measures again from there. |
+| The lines' scale changed by itself ("Lines scaled to the skyline") | Auto scale is on: Align by itself measured how wide the camera really sees from the skyline over several views. Scale by hand (the ruler beside Auto scale) to keep your own — that turns Auto scale off until you tap it again. |
 | "The hills close by fit best seen from 6 m east of the GPS fix" | GPS (or the terrain under you) was off by a few metres, which turns a hill a few hundred metres away by a degree or more; the view is now drawn from where the hills say you are. Reset (Settings → Alignment, or a double-tap) goes back to the GPS fix; walking 50 m on starts afresh. |
 | The view no longer follows the compass ("3 marks" under the compass) | It is held to known markers: after Align was sure, or you dragged the view into place, turning follows the gyroscope, because the compass beside a car or a crash barrier is out by a different amount in every direction. Double-tap the view (or Reset) to let the compass lead again — after moving far, say. |
 | Align by itself cannot find the skyline (the dot keeps breathing) | Settings → Experimental → Show what Align sees: green is the line it found between sky and land, amber where it took it for trees. If the green line is on the ridge but the names are still off, save a camera frame and send it; if it is on clouds or trees, point at a clearer stretch of ridge. |

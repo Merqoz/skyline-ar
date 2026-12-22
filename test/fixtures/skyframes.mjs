@@ -59,14 +59,15 @@ const SKIES = {
  * One picture, W × H. opts: sky (clear|overcast|sunset|haze), clouds (n
  * behind the ridge), bottoms (n clouds floating just above it), fog (share
  * of the ridge hidden by low cloud in front), snow (0–1), trees (share of
- * columns), haze (0–1, far ridge fading into the sky), noise (σ), seed.
+ * columns), haze (0–1, far ridge fading into the sky), noise (σ), seed;
+ * skyline: the skyline's row by column to paint (else a made-up one).
  * Returns { img: { data, width, height }, truth: skyline fn }.
  */
 export function makeFrame({ W = 320, H = 600, seed = 1, sky = 'clear', clouds = 0, bottoms = 0, fog = 0, snow = 0,
-  trees = 0, haze = 0, noise = 4, flat = false, base = 270 } = {}) {
+  trees = 0, haze = 0, noise = 4, flat = false, base = 270, skyline = null } = {}) {
   const r = rng(seed * 131 + 17);
   const n1 = noise2(seed), n2 = noise2(seed + 99), n3 = noise2(seed + 7);
-  const truth = skylineFn(seed, { base, flat });
+  const truth = skyline ?? skylineFn(seed, { base, flat });
   const sk = SKIES[sky];
   const data = new Uint8ClampedArray(W * H * 4);
 

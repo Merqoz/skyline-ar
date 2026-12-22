@@ -48,6 +48,7 @@ export const app = {
   running: false,
   tracker: null,         // OrientationTracker | VirtualOrientation
   dragLook: false,       // true when drags steer the view (virtual / no sensors)
+  zoom: 1,               // pinch zoom: the camera picture enlarged (camera view, 1–4×) or the 3D view's lens (0.5–4×)
   horizon: null,
   rawPeaks: null,
   hiddenPeaks: [],       // named summits in range that cannot be seen (for the big map)

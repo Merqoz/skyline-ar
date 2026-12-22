@@ -398,7 +398,14 @@ export function fitPose(yMeas, conf, pred, ppd, s0, p0, { iters = 8, huberDeg = 
  * the zoom held. Returns fitPose's shape plus { z, E, N, U, sigmaZoom,
  * sigmaPosM, sigmaUpM, nearCols (columns of near hills, within 1.5 km, that
  * fit: what tells where you stand), farCols (the far ridge's weight: what
- * tells the zoom), rowAt(x) }.
+ * tells the zoom), zoomVif, rowAt(x) }.
+ *
+ * zoomVif: how much of what the picture says about the zoom it says about
+ * the turn, tilt and roll as well (the variance inflation factor: 1, none;
+ * in the thousands, the zoom cannot be told from them). A smooth skyline at
+ * one height is the usual case: drawn wider, it lies lower and less steep,
+ * which a tilt and a turn put right nearly as well — a clean picture then
+ * gives a small sigmaZoom that is still not to be trusted.
  */
 export function fitPoseFull(yMeas, conf, pred, ppd, s0, p0, {
   iters = 12, huberDeg = 0.3, cy, sigmaPosM = 8, sigmaUpM = 5, sigmaZoom = 0.05, q0 = 0, nearFloor = 0.25,
@@ -456,7 +463,7 @@ export function fitPoseFull(yMeas, conf, pred, ppd, s0, p0, {
   const solve = (P0, free, weightAt) => {
     const P = P0.slice(), idx = free.flatMap((f, a) => (f ? [a] : [])), m = idx.length;
     const Jall = new Float64Array(NPAR), J = new Float64Array(m);
-    let inv = null;
+    let inv = null, Adiag = null;
     for (let it = 0; it < iters; it++) {
       const A = Array.from({ length: m }, () => new Float64Array(m)), g = new Float64Array(m);
       let n = 0;
@@ -477,6 +484,7 @@ export function fitPoseFull(yMeas, conf, pred, ppd, s0, p0, {
         n++;
       }
       if (n < 8) return null;
+      Adiag = A.map((r, i) => r[i]);
       for (let i = 0; i < m; i++) {
         const a = idx[i];
         if (prior[a]) { A[i][i] += sPx2 / prior[a] ** 2; g[i] += sPx2 * (mean[a] - P[a]) / prior[a] ** 2; }
@@ -495,7 +503,8 @@ export function fitPoseFull(yMeas, conf, pred, ppd, s0, p0, {
       if (small) break;
     }
     const varOf = (a) => { const i = idx.indexOf(a); return i < 0 || !inv ? Infinity : Math.max(0, inv[i][i]); };
-    return { P, varOf };
+    const vif = (a) => { const i = idx.indexOf(a); return i < 0 || !inv || !Adiag ? Infinity : inv[i][i] * Adiag[i]; };
+    return { P, varOf, vif };
   };
   // First turn, tilt, roll and zoom, from the far ridges (where you stand hardly moves them): near hills
   // would otherwise lend a zoom and a turn to what is their parallax. Then where you stand, near hills
@@ -546,7 +555,7 @@ export function fitPoseFull(yMeas, conf, pred, ppd, s0, p0, {
     coverage: wAll > 0 ? wIn / wAll : 0,
     inliers: nIn, columns: cols,
     sigmaYawDeg: se(0) / ppd, sigmaPitchDeg: se(1) / ppd,
-    sigmaZoom: se(6), sigmaPosM: Math.max(se(3), se(4)), sigmaUpM: se(5),
+    sigmaZoom: se(6), sigmaPosM: Math.max(se(3), se(4)), sigmaUpM: se(5), zoomVif: zoomFree ? A1.vif(6) : Infinity,
     nearCols: nearIn, farCols: Math.round(farSum),
     rowAt: (x) => model(x, P),
   };
@@ -948,6 +957,64 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
 }
 
 /**
+ * The best of the puzzle's answers at several scales: results [{ s, m }] —
+ * m, puzzleMatch's answer with the drawn world s times as wide (the field
+ * of view's tangent times s; null where too little land showed). For the
+ * search all the way round, and over the scale, when nothing fits near.
+ *
+ * It counts only when it beats every other turn at every scale clearly: the
+ * rival is the best score found anywhere else — another turn at its own
+ * scale (puzzleMatch's rival), or another scale's best when that lies at a
+ * different turn. A scale off moves the best turn a little too (the land
+ * seen off-centre is drawn too far out or in): spanDeg (half the picture's
+ * width, in degrees) times the scales' log-ratio, plus sameDeg, is still the
+ * same answer. Round a whole circle a skyline
+ * has more chances to look like itself (both ways along a fjord), so the
+ * bar is higher than near the compass. The scale is refined between the
+ * steps tried from the scores either side (where those fit the same turn),
+ * and a tie goes to the scale nearest 1 (the lines as they are).
+ *
+ * Returns { ok, s, yawDeg, pitchDeg, score, distinct, rivalYawDeg, at
+ * (the scale tried that won), reason } — reason 'covered' (no land to go
+ * on), 'weak' or 'ambiguous' when not ok.
+ */
+export function pickScaled(results, { minScore = 0.65, maxDistinct = 0.7, sameDeg = 3, spanDeg = 20 } = {}) {
+  const got = results.filter(r => r.m && Number.isFinite(r.m.score));
+  if (!got.length) return { ok: false, reason: 'covered' };
+  const adj = (r) => r.m.score - 0.1 * Math.abs(Math.log(r.s));
+  let best = got[0];
+  for (const r of got) if (adj(r) > adj(best)) best = r;
+  const apart = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+  const same = (r) => apart(r.m.yawDeg, best.m.yawDeg) < sameDeg + spanDeg * Math.abs(Math.log(r.s / best.s));
+  let rival = Math.max(0, best.m.rival ?? 0), rivalYawDeg = best.m.rivalYawDeg ?? null;
+  for (const r of got) {
+    if (r === best) continue;
+    const elsewhere = !same(r);
+    const v = elsewhere ? r.m.score : (r.m.rival ?? 0);
+    if (v > rival) { rival = v; rivalYawDeg = elsewhere ? r.m.yawDeg : r.m.rivalYawDeg ?? null; }
+  }
+  const score = best.m.score;
+  const distinct = score > 0 ? rival / score : 1;
+  // the scale between the steps: a parabola through the best and its neighbours (in log scale) where they agree on the turn
+  const byS = [...got].sort((a, b) => a.s - b.s);
+  const i = byS.indexOf(best);
+  let sBest = best.s;
+  const lo = byS[i - 1], hi = byS[i + 1];
+  if (lo && hi && same(lo) && same(hi)) {
+    const x0 = Math.log(lo.s), x1 = Math.log(best.s), x2 = Math.log(hi.s);
+    const y0 = lo.m.score, y1 = score, y2 = hi.m.score;
+    const den = (x0 - x1) * (x0 - x2) * (x1 - x2);
+    const A = (x2 * (y1 - y0) + x1 * (y0 - y2) + x0 * (y2 - y1)) / den;
+    const B = (x2 * x2 * (y0 - y1) + x1 * x1 * (y2 - y0) + x0 * x0 * (y1 - y2)) / den;
+    if (A < 0) sBest = Math.exp(clamp(-B / (2 * A), x0, x2));
+  }
+  const out = { s: sBest, at: best.s, yawDeg: best.m.yawDeg, pitchDeg: best.m.pitchDeg, score, distinct, rivalYawDeg };
+  if (score < minScore) return { ok: false, reason: 'weak', ...out };
+  if (distinct > maxDistinct) return { ok: false, reason: 'ambiguous', ...out };
+  return { ok: true, ...out };
+}
+
+/**
  * The precise step after the puzzle (and, once locked, on its own): fit
  * turn, tilt and roll of the drawn skyline — pred, as drawn at the answer so
  * far — to the land of the found line (skyLine's result), and say whether
@@ -1021,7 +1088,7 @@ export function fitToLine(line, pred, ppd, { maxShiftDeg = 3, featureless = fals
     rmsDeg: fit.rmsDeg, coverage: fit.coverage, support: land / have, distinct: m.distinct,
     y, conf, matched,
     ...(useFull ? { z: fit.z, E: fit.E, N: fit.N, U: fit.U, sigmaZoom: fit.sigmaZoom, sigmaPosM: fit.sigmaPosM, sigmaUpM: fit.sigmaUpM,
-      nearCols: fit.nearCols, farCols: fit.farCols } : {}),
+      zoomVif: fit.zoomVif, nearCols: fit.nearCols, farCols: fit.farCols } : {}),
   };
 }
 

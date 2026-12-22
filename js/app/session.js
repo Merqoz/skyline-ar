@@ -18,6 +18,8 @@ import { startSunClock, updateSun } from './sunbar.js';
 import { clearPeek } from './cards.js';
 import { closeDevMap, syncMapChrome } from './bigmap.js';
 import { startGestures, startMapGestures } from './controls.js';
+import { knownLensFov, syncLens } from './lens.js';
+import { phoneModel } from '../device.js';
 
 export function initFromUrlAndSettings() {
   const q = new URLSearchParams(window.location.search);
@@ -50,6 +52,7 @@ export async function startSession(mode) {
   if (app.starting || app.running) return;   // ignore a double tap
   app.starting = true;
   app.mode = mode;
+  app.zoom = 1;                              // each view starts unzoomed
   // Must be reset per session: a previous virtual run leaves this true, which
   // would send AR calibration drags to a tracker that has no heading field.
   app.dragLook = (mode === 'virtual');
@@ -80,6 +83,8 @@ export async function startSession(mode) {
       ui.progress('Starting camera…', 0.05, '');
       try {
         await camera.start();
+        // the phone, now its cameras can be named: its lens sets the starting scale (until the skyline measures it)
+        app.phone = await phoneModel(camera.info?.cameras).catch(() => app.phone ?? null);
         autoFov();
       } catch (e) {
         ui.toast(`${e.message} Continuing without camera.`, { error: true, ttl: 6000 });
@@ -117,6 +122,7 @@ export async function startSession(mode) {
     app.running = true;
     app.cardArmedAt = performance.now() + 2000;
     ui.showHUD();
+    syncLens();
     startLoop();
     startGestures();
     startMapGestures();
@@ -132,7 +138,7 @@ export async function startSession(mode) {
       keepAwake();
       setTimeout(checkSensorReality, 1600);
       if (!app.hintShown) {
-        $('hint').textContent = 'Line the contour up with the real ridge — drag it, or tap the snap button · pinch to match zoom';
+        $('hint').textContent = 'Line the contour up with the real ridge — drag it, or tap the snap button · pinch to zoom';
         ui.hint(true); app.hintShown = true; setTimeout(() => ui.hint(false), 9000);
       }
     }
@@ -209,6 +215,8 @@ export function stopSession() {
   ui.toggleSettings(false);
   ui.setCancelVisible(false);
   syncMapChrome();
+  app.zoom = 1;
+  syncLens();
   ui.showStart();
 }
 
@@ -232,16 +240,21 @@ export function releaseWake() {
 }
 
 /**
- * Set the field of view from the camera's own frame geometry, unless the
- * user has already calibrated it by hand. Re-run on rotation, because the
- * cover-crop (and therefore the visible FOV) changes with screen shape.
+ * Set the field of view from the camera's own frame geometry and, when the
+ * phone is known, its lens (device.js: 24 mm on the Pro iPhones since the
+ * 14 Pro, 26 mm on most others) — unless it has been scaled by hand or
+ * measured from the skyline. Re-run on rotation, because the cover-crop (and
+ * therefore the visible FOV) changes with screen shape.
  */
 export function autoFov() {
   if (settings.fovCalibrated || !camera.stream) return;
-  const f = camera.estimateFov(canvas.clientWidth, canvas.clientHeight);
+  const lens = knownLensFov();
+  const f = camera.estimateFov(canvas.clientWidth, canvas.clientHeight, lens ?? 67);
   if (f && f > 25 && f < 100) {
     settings.vFovDeg = Math.round(f * 10) / 10;
+    settings.fovFrom = lens ? 'lens' : 'camera';
     ui.syncFov();
+    syncLens();
     saveSettings();
     invalidate();
   }

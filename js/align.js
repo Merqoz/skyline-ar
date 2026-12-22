@@ -23,11 +23,12 @@ import { distWeight } from './skyfinder.js';
 /**
  * Grab the camera frame exactly as displayed (object-fit: cover crop) into a
  * small analysis buffer. Screen space is the common frame between the drawn
- * contour and the video, so the cover-crop must be reproduced here.
+ * contour and the video, so the cover-crop must be reproduced here — and the
+ * zoom (camera.js setZoom: the picture enlarged about its middle).
  * Returns ImageData or null if the video has no frames yet.
  */
 let grab = null;                       // one canvas, reused: Align by itself grabs often
-export function captureFrame(video, viewW, viewH, W = 360) {
+export function captureFrame(video, viewW, viewH, W = 360, zoom = 1) {
   const vw = video.videoWidth, vh = video.videoHeight;
   if (!vw || !vh || !viewW || !viewH) return null;
   const H = Math.max(40, Math.round(W * viewH / viewW));
@@ -36,7 +37,7 @@ export function captureFrame(video, viewW, viewH, W = 360) {
   if (cv.width !== W) cv.width = W;
   if (cv.height !== H) cv.height = H;
   const ctx = cv.getContext('2d', { willReadFrequently: true });
-  const scale = Math.max(viewW / vw, viewH / vh);      // cover
+  const scale = Math.max(viewW / vw, viewH / vh) * Math.max(1, zoom);   // cover, then enlarged about the middle
   const sw = viewW / scale, sh = viewH / scale;
   ctx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H);
   return ctx.getImageData(0, 0, W, H);
