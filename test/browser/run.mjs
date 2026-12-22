@@ -1193,6 +1193,19 @@ try {
   const offAfter = await inApp(arPage, () => ({ yaw: window.__skylinear.app.tracker.manualYaw, auto: document.getElementById('btnAlign').dataset.auto }));
   ok(Math.abs(offAfter.yaw - yawOff) < 0.01 && offAfter.auto === 'off',
     `switched off, it leaves the view alone, though the compass error changes (${yawOff.toFixed(2)}° → ${offAfter.yaw.toFixed(2)}°)`);
+  // the compass correction kept for where you stand: Reset forgot it; one kept here yesterday is where the next session starts
+  ok(await inApp(arPage, () => JSON.parse(localStorage.getItem('skylinear.corrections') ?? '[]').length === 0), 'Reset forgot the compass correction kept for where you stand');
+  await inApp(arPage, () => {
+    const S = window.__skylinear, fix = S.app.gpsFix;
+    localStorage.setItem('skylinear.corrections', JSON.stringify([{ lat: fix.lat + 0.0002, lon: fix.lon, yaw: 20, at: Date.now() - 864e5 - 60000, src: 'hand' }]));
+    S.align.newSession();
+  });
+  const recalled = await arPage.waitForFunction(() => {
+    const y = window.__skylinear.app.tracker.manualYaw;
+    const toast = [...document.querySelectorAll('#toasts .toast')].map(t => t.textContent).find(t => /correction here last time/.test(t));
+    return Math.abs(y - 20) < 0.01 && toast ? toast : false;
+  }, null, { timeout: 5000 }).then(h => h.jsonValue()).catch(() => null);
+  ok(recalled, `a session that starts 22 m from where a correction was kept yesterday starts from it: “${recalled}”`);
 
   ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {

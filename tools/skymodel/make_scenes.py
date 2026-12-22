@@ -3,7 +3,7 @@ Make N synthetic training pictures into two arrays on disk:
   <out>/scenes_img.npy  (N, 352, 160, 3) uint8 RGB
   <out>/scenes_lab.npy  (N, 352, 160, 3) uint8 class fractions (sky, land, near), summing to 255
 
-  python3 make_scenes.py OUT N [WORKERS] [FIRST_SEED]
+  python3 make_scenes.py OUT N [WORKERS] [FIRST_SEED] [KIND]     (KIND: any, or cloudy)
 """
 import os
 import sys
@@ -16,10 +16,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scenes import make  # noqa: E402
 
 H, W = 352, 160
+KIND = sys.argv[5] if len(sys.argv) > 5 else 'any'
 
 
 def one(seed):
-    return make(seed, H, W)
+    return make(seed, H, W, KIND)
 
 
 if __name__ == '__main__':

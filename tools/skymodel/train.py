@@ -109,14 +109,18 @@ class Batches:
     """Batches made in a thread: n_syn synthetic and n_real real pictures each, crops ch rows high (all of it: H);
     on a share `overlay` of the real ones, made-up window bars and lamps drawn over them."""
 
-    def __init__(self, syn_img, syn_lab, syn_idx, real_img, real_lab, n_syn, n_real, seed, ch=H, overlay=0.0):
+    def __init__(self, syn_img, syn_lab, syn_idx, real_img, real_lab, n_syn, n_real, seed, ch=H, overlay=0.0, second=None):
         self.q = queue.Queue(maxsize=6)
-        self.args = (syn_img, syn_lab, syn_idx, real_img, real_lab, n_syn, n_real, ch, overlay)
+        self.args = (syn_img, syn_lab, syn_idx, real_img, real_lab, n_syn, n_real, ch, overlay, second)
         self.rng = np.random.default_rng(seed)
         threading.Thread(target=self.run, daemon=True).start()
 
     def run(self):
-        syn_img, syn_lab, syn_idx, real_img, real_lab, n_syn, n_real, ch, overlay = self.args
+        syn_img, syn_lab, syn_idx, real_img, real_lab, n_syn, n_real, ch, overlay, second = self.args
+        sources = [(syn_img, syn_lab, syn_idx)]
+        if second:                                         # (img, lab, idx, share): another set of scenes, drawn from that often
+            sources.append(second[:3])
+        share = second[3] if second else 0.0
         rng = self.rng
         n = n_syn + n_real
         c2 = ch // 2
@@ -126,8 +130,9 @@ class Batches:
             yr = np.full((n, c2, w2), -1, np.int8)
             ws = np.zeros((n,), np.float32)
             for i in range(n_syn):
-                j = int(syn_idx[rng.integers(len(syn_idx))])
-                im, lb = np.asarray(syn_img[j]), half(np.asarray(syn_lab[j]))
+                si, sl, sx = sources[1] if second and rng.random() < share else sources[0]
+                j = int(sx[rng.integers(len(sx))])
+                im, lb = np.asarray(si[j]), half(np.asarray(sl[j]))
                 y0 = crop_rows(rng, np.where((lb[:, :, SKY] < 0.5).any(1) & (lb[:, :, SKY] >= 0.5).any(1))[0], ch)
                 im, lb = im[y0:y0 + ch], lb[y0 // 2:y0 // 2 + c2]
                 if rng.random() < 0.5:
@@ -267,6 +272,8 @@ def main():
     ap.add_argument('--overlay', type=float, default=0.0, help='share of real crops with made-up window bars and lamps drawn over them')
     ap.add_argument('--warmup', type=int, default=200)
     ap.add_argument('--minvis', type=float, default=0, help='train only on scenes whose ridge stands out by this much (visibility.npy beside the scenes: summed |RGB| difference across it)')
+    ap.add_argument('--data2', default=None, help='another set of scenes (make_scenes.py), e.g. cloudy ones; its last 200 are held out')
+    ap.add_argument('--mix2', type=float, default=0.4, help='share of synthetic pictures drawn from --data2')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     rng = np.random.default_rng(1)
@@ -289,7 +296,18 @@ def main():
     real_img, real_lab = real_crops(tr_ph, a.labels, 300, rng) if tr_ph else (np.zeros((0, H, W, 3), np.uint8), None)
     vreal_img, vreal_lab = real_crops(va_ph, a.labels, 40, np.random.default_rng(7)) if va_ph else (None, None)
     n_real = a.n_real if len(real_img) else 0
-    batches = Batches(syn_img, syn_lab, tr_idx, real_img, real_lab, a.n_syn + (a.n_real - n_real), n_real, seed=2, ch=a.crop, overlay=a.overlay)
+    second, val2 = None, None
+    if a.data2:
+        img2 = np.load(f'{a.data2}/scenes_img.npy', mmap_mode='r')
+        lab2 = np.load(f'{a.data2}/scenes_lab.npy', mmap_mode='r')
+        n2 = len(img2)
+        tr2 = np.arange(0, n2 - 200)
+        if a.minvis and os.path.exists(f'{a.data2}/visibility.npy'):
+            tr2 = tr2[np.load(f'{a.data2}/visibility.npy')[:n2 - 200] >= a.minvis]
+        second = (img2, lab2, tr2, a.mix2)
+        val2 = (img2, lab2, np.arange(n2 - 200, n2))
+        print(f'second set: {len(tr2)} scenes to train on, 200 held out, {a.mix2:.0%} of the synthetic pictures', flush=True)
+    batches = Batches(syn_img, syn_lab, tr_idx, real_img, real_lab, a.n_syn + (a.n_real - n_real), n_real, seed=2, ch=a.crop, overlay=a.overlay, second=second)
 
     p = load_checkpoint(a.init) if a.init else init(0)
     p = {k: (jnp.asarray(w), jnp.asarray(b)) for k, (w, b) in p.items()}
@@ -314,6 +332,8 @@ def main():
             print(f'step {i}  loss {run:.4f}  {(time.time() - t0) / i:.2f} s/step', flush=True)
         if i % a.every == 0 or i == a.steps:
             sc = evaluate(fwd, p, syn_img, syn_lab, val_idx, vreal_img, vreal_lab)
+            if val2:
+                sc.update({f'set2_{k[4:]}': v for k, v in evaluate(fwd, p, *val2, None, None).items() if k.startswith('syn_')})
             print(f'  eval {i}: ' + '  '.join(f'{k} {v:.3f}' for k, v in sc.items()), flush=True)
             save_checkpoint(p, f'{a.out}/ckpt.npz')
             export(p, f'{a.out}/sky.bin', {'trained': {'steps': i, **{k: round(v, 4) for k, v in sc.items()}}})

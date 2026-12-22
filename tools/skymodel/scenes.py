@@ -118,7 +118,7 @@ class Canvas:
             self.lab = self.lab * (1 - m) + one * m
 
 
-def draw_sky(rng, cv, hz):
+def draw_sky(rng, cv, hz, cloudy=False):
     h, w = cv.h, cv.w
     top, hor = PALETTES[rng.integers(len(PALETTES))]
     top, hor = jitter(rng, top), jitter(rng, hor)
@@ -135,21 +135,33 @@ def draw_sky(rng, cv, hz):
             sky += (np.clip(1.5 - d / (0.02 * w), 0, 1) * 2)[..., None]
         sun = (sx, sy, sc)
     cv.img[:] = sky
-    if rng.random() < 0.75:                  # clouds
-        n = vnoise(rng, h, w, base=rng.uniform(1.5, 6), octaves=6, rough=rng.uniform(0.45, 0.65),
-                   aniso=rng.uniform(1, 5))
-        cover = rng.uniform(0.05, 0.95)
-        th = np.quantile(n, 1 - cover)
-        soft = rng.uniform(0.01, 0.15)
-        m = smoothstep(th - soft, th + soft, n) * rng.uniform(0.5, 1)
-        if rng.random() < 0.5:               # thicker near the horizon, or only up high
-            m *= np.clip(cv.yy / max(hz, 1), 0, 1) if rng.random() < 0.5 else np.clip(1.3 - cv.yy / max(hz, 1), 0, 1)
-        lit = jitter(rng, (0.97, 0.96, 0.95) if rng.random() < 0.6 else (1.0, 0.75, 0.55), 0.08)
-        dark = lit * rng.uniform(0.35, 0.8)
-        shade = smoothstep(-0.4, 0.4, vnoise(rng, h, w, base=3, octaves=4))
-        col = lit * (1 - shade[..., None]) + dark * shade[..., None]
+    for _ in range(rng.integers(1, 3) if cloudy else 1):
+        if not cloudy and rng.random() >= 0.75:
+            break
+        m, col = cloud_layer(rng, cv, hz, cloudy)
+        if cloudy and rng.random() < 0.6:    # a bank just over the ridges, where it is easiest to take for land
+            top = hz - rng.uniform(0.05, 0.35) * h
+            band = rng.uniform(0.04, 0.2) * h
+            m *= smoothstep(top - band, top, cv.yy) * smoothstep(hz + band * 0.5, hz - band * 0.2, cv.yy)
         cv.paint(m.astype(np.float32), col, SKY)
     return hor, sun
+
+
+def cloud_layer(rng, cv, hz, cloudy=False):
+    """A sheet of cloud: its cover (0…1 a pixel) and its colour — white, grey, storm-dark or lit by a low sun."""
+    h, w = cv.h, cv.w
+    n = vnoise(rng, h, w, base=rng.uniform(1.5, 6), octaves=6, rough=rng.uniform(0.45, 0.65), aniso=rng.uniform(1, 6))
+    cover = rng.uniform(0.3, 0.9) if cloudy else rng.uniform(0.05, 0.95)
+    th = np.quantile(n, 1 - cover)
+    soft = rng.uniform(0.005, 0.15)
+    m = smoothstep(th - soft, th + soft, n) * rng.uniform(0.6 if cloudy else 0.5, 1)
+    if rng.random() < 0.5:                   # thicker near the horizon, or only up high
+        m *= np.clip(cv.yy / max(hz, 1), 0, 1) if rng.random() < 0.5 else np.clip(1.3 - cv.yy / max(hz, 1), 0, 1)
+    kind = rng.choice(['white', 'lit', 'dark'], p=[0.25, 0.3, 0.45] if cloudy else [0.6, 0.4, 0.0])
+    lit = jitter(rng, {'white': (0.97, 0.96, 0.95), 'lit': (1.0, 0.72, 0.5), 'dark': (0.42, 0.43, 0.47)}[kind], 0.1)
+    dark = lit * rng.uniform(0.3, 0.8)
+    shade = smoothstep(-0.4, 0.4, vnoise(rng, h, w, base=3, octaves=4))
+    return m, lit * (1 - shade[..., None]) + dark * shade[..., None]
 
 
 def draw_sea(rng, cv, hz, hor, sun):
@@ -429,20 +441,25 @@ def camera(rng, img, lab, hz):
     return out, lab
 
 
-def make(seed, H=352, W=160):
-    """One picture (H×W×3 uint8, RGB) and its labels (H×W×3 uint8 fractions summing to 255)."""
+def make(seed, H=352, W=160, kind='any'):
+    """One picture (H×W×3 uint8, RGB) and its labels (H×W×3 uint8 fractions summing to 255).
+    kind 'cloudy': clouds always (dark, sunlit, banks low over the ridges) and mountains always, clearly seen.
+    (Clouds are sky, always: labelled near when in front of a mountain, they taught the model that any dark
+    band on the horizon may be near. Either way, trained on these, the model lost far ridges at dusk — a thin
+    dark range and a dark cloud bank look too much alike at 160 px — so models/sky-v1.bin was not trained on them.)"""
     rng = np.random.default_rng(seed)
+    cloudy = kind == 'cloudy'
     S = 2
     h, w = H * S, W * S
     cv = Canvas(h, w)
     hz = rng.uniform(0.3, 0.72) * h
-    hor, sun = draw_sky(rng, cv, hz)
+    hor, sun = draw_sky(rng, cv, hz, cloudy)
     sun_low = sun is not None and sun[1] > hz * 0.6
     sea = rng.random() < 0.6
     if sea:
         draw_sea(rng, cv, hz, hor, sun)
     n = rng.choice([0, 1, 2, 3, 4], p=[0.12, 0.3, 0.3, 0.18, 0.1])
-    if not sea and n == 0:
+    if (cloudy or not sea) and n == 0:
         n = 1
     tops = []
     for i in range(n):
@@ -450,6 +467,8 @@ def make(seed, H=352, W=160):
         base = hz + (0 if i == 0 or not sea else rng.uniform(0, 0.12) * h * (1 - far))
         amp = rng.uniform(0.02, 0.32) * h * (0.5 + 0.5 * far if rng.random() < 0.7 else 1)
         haze = np.clip(rng.uniform(0.35, 0.92) * far + rng.uniform(0, 0.25), 0, 0.97)
+        if cloudy:
+            haze = min(haze, rng.uniform(0.1, 0.6))
         extent = 1 if rng.random() < 0.5 else rng.uniform(0.15, 0.9)
         if sea:
             tops.append(draw_range(rng, cv, base, amp, haze, hor, sun_low, extent))
@@ -483,10 +502,11 @@ if __name__ == '__main__':
     import time
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 16
     out = sys.argv[2] if len(sys.argv) > 2 else 'scenes.jpg'
+    kind = sys.argv[3] if len(sys.argv) > 3 else 'any'
     t = time.time()
     tiles = []
     for i in range(n):
-        im, lb = make(1000 + i)
+        im, lb = make(1000 + i, kind=kind)
         tint = np.zeros_like(im)
         tint[..., 0] = lb[..., NEAR]
         tint[..., 1] = lb[..., LAND]
