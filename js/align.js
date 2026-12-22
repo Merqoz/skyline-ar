@@ -18,6 +18,7 @@
 // ---------------------------------------------------------------------------
 
 import { DEG, RAD, wrap360 } from './geo.js';
+import { distWeight } from './skyfinder.js';
 
 /**
  * Grab the camera frame exactly as displayed (object-fit: cover crop) into a
@@ -100,29 +101,35 @@ export function skylineColumns(pts, viewW, viewH, W) {
  * The drawn skyline (projectSkylinePoints, asked for `ext` columns' worth
  * more either side) as one row per column of the W-wide analysis picture,
  * from column −ext to W + ext: { y, w } for skyfinder.predicted(y, w, ext).
- * w weighs each column by how far its ridge is: a near ridge is drawn less
- * surely (the terrain grid is coarse, and trees stand on it).
+ * w weighs each column by how far its ridge is (distWeight): a near ridge is
+ * drawn less surely — a few metres of GPS or height error turn it by a
+ * degree, the terrain grid is coarse, and trees stand on it. geo: { d, az,
+ * el } — each column's ridge distance (m), bearing and elevation (degrees),
+ * for fitting where you stand (skyfinder.fitPoseFull); NaN where none.
  */
 export function drawnRows(pts, viewW, W, ext) {
   const k = W / viewW;
   const n = W + 2 * ext;
   const y = new Float32Array(n).fill(NaN), w = new Float32Array(n);
+  const gd = new Float32Array(n).fill(NaN), gaz = new Float32Array(n).fill(NaN), gel = new Float32Array(n).fill(NaN);
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1], b = pts[i];
     if (!a || !b) continue;
-    let x0 = a.x * k + ext, ya = a.y * k, da = a.dist ?? 5000;
-    let x1 = b.x * k + ext, yb = b.y * k, db = b.dist ?? 5000;
-    if (x1 < x0) { [x0, x1] = [x1, x0]; [ya, yb] = [yb, ya]; [da, db] = [db, da]; }
+    let x0 = a.x * k + ext, ya = a.y * k, da = a.dist ?? 5000, aa = a.az ?? NaN, ea = a.el ?? NaN;
+    let x1 = b.x * k + ext, yb = b.y * k, db = b.dist ?? 5000, ab = b.az ?? NaN, eb = b.el ?? NaN;
+    if (x1 < x0) { [x0, x1] = [x1, x0]; [ya, yb] = [yb, ya]; [da, db] = [db, da]; [aa, ab] = [ab, aa]; [ea, eb] = [eb, ea]; }
+    const dAz = ((ab - aa + 540) % 360) - 180;          // the short way round, across north too
     if (x1 - x0 > W) continue;                      // a jump across the back
     const c0 = Math.max(0, Math.ceil(x0)), c1 = Math.min(n - 1, Math.floor(x1));
     for (let c = c0; c <= c1; c++) {
       const t = x1 === x0 ? 0 : (c - x0) / (x1 - x0);
       y[c] = ya + (yb - ya) * t;
       const d = da + (db - da) * t;
-      w[c] = 0.35 + 0.65 * Math.max(0, Math.min(1, (d - 600) / 2400));
+      w[c] = distWeight(d);                         // near hills count for little (skyfinder.js)
+      gd[c] = d; gaz[c] = aa + dAz * t; gel[c] = ea + (eb - ea) * t;
     }
   }
-  return { y, w };
+  return { y, w, geo: { d: gd, az: gaz, el: gel } };
 }
 
 /**

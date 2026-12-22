@@ -107,10 +107,11 @@ export function apparentAngle(h, obsElev, d) {
   return Math.atan2(h - obsElev - drop, d) * RAD;
 }
 
-// The march's distance schedule: 26 m steps, then growing 1.4% a step, then
-// 260 m steps. Exported so the photo-like view (photoview.js) can turn a
-// distance back into a step index in closed form.
-export const RAY = { start: 40, minStep: 26, growth: 0.014, maxStep: 260 };
+// The march's distance schedule: 10 m steps (the terrain model's own grid,
+// close by), growing 1.4% a step from 700 m, then 260 m steps beyond 19 km.
+// Exported so the photo-like view (photoview.js) can turn a distance back
+// into a step index in closed form.
+export const RAY = { start: 40, minStep: 10, growth: 0.014, maxStep: 260 };
 
 function stepAt(d) {
   // Growing step: dense nearby where detail matters, capped far out so thin

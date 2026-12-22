@@ -28,10 +28,18 @@
 //
 // alignHooks.skyModel is where a small sky-detection network can plug in
 // (ImageData → sky probability per pixel): the line is then read from it.
+//
+// The precise fit also measures the camera's own field of view (a zoom
+// against the one drawn with, from the far ridges) and where you stand (a
+// few metres east, north and up of where GPS put you, from the parallax of
+// the hills close by). Each sure match adds what it says; once enough agree,
+// the field of view is set (as a pinch would) and the view is worked out
+// again from the corrected viewpoint — near hills then line up too.
 // ---------------------------------------------------------------------------
 
-import { settings } from '../config.js';
-import { DEG, clamp, headingFromBasis, pitchFromBasis } from '../geo.js';
+import { saveSettings, settings } from '../config.js';
+import { DEG, clamp, destPoint, haversine, headingFromBasis, pitchFromBasis } from '../geo.js';
+import { compassWords } from '../details.js';
 import { OrientationTracker } from '../sensors.js';
 import { AlignFilter, captureFrame, drawnRows, seenAngles, turnBasis } from '../align.js';
 import { alignToSkyline, fitToLine, predicted, puzzleMatch, skyLine } from '../skyfinder.js';
@@ -39,6 +47,7 @@ import { sampleHorizon, skylineWithin } from '../horizon.js';
 import { projectSkylinePoints } from '../renderer.js';
 import { $, app, camera, canvas, renderer, ui } from './state.js';
 import { focalPx, invalidate } from './loop.js';
+import { recomputeView } from './viewpoint.js';
 
 const FRAME_W = 320;            // the analysis picture's width
 const WIDE = { yaw: 15, pitch: 5 };        // the edge search's reach (the last try)
@@ -58,9 +67,11 @@ let misses = 0;                  // pictures in a row the near look could not ma
  * Float32Array of sky chances 0–1, one per pixel, or null): the line between
  * sky and land is then read from it. `last` is the latest match; `seen` the
  * line found in it, in view pixels (what Settings → Experimental → Show what
- * Align sees draws).
+ * Align sees draws); `learned` what the fits have set (field of view,
+ * viewpoint); `learn(result)` adds a sure fit's zoom and place, as each
+ * look does (for tests and diagnostics).
  */
-export const alignHooks = { frameSource: null, skyModel: null, last: null, seen: null };
+export const alignHooks = { frameSource: null, skyModel: null, last: null, seen: null, learned: {} };
 
 // The skylines to fit: the full one, and the nearer ones haze leaves (made once per horizon).
 const skylineSets = new WeakMap();
@@ -135,7 +146,7 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide) {
   let used = sets.find(st => st.id === lastSkyline) ?? sets[0];
   if (wide) {
     const obs = seenAngles(line, W, basis, focal, vw, vh);
-    const profile = (st) => ({ id: st.id, bias: st.bias, at: (az) => sampleHorizon(st.h, az).angle });
+    const profile = (st) => ({ id: st.id, bias: st.bias, at: (az) => sampleHorizon(st.h, az).angle, dist: (az) => sampleHorizon(st.h, az).dist });
     const opts = { yawRange: PUZZLE.yaw, pitchRange: PUZZLE.pitch };
     // the full skyline first; the nearer ones (haze hiding the far ridges) only when it does not fit clearly
     puzzle = puzzleMatch(obs, [profile(sets[0])], opts);
@@ -154,7 +165,11 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide) {
   const fine = wide ? clamp((puzzle.width ?? 0) / 2 + 1.5, 2.5, 8) : 4;
   const ext = Math.ceil((fine + 1) * ppd) + 4;
   const rows = drawnRows(projectSkylinePoints(used.h, b2, focal, vw, vh, fine + 1), vw, W, ext);
-  const fit = fitToLine(line, predicted(rows.y, rows.w, ext), ppd, { maxShiftDeg: fine, featureless: wide && puzzle.shape < 0.2 });
+  // the fuller fit: the zoom, and — on GPS in the camera view — where you stand, within the fix's accuracy
+  const onGps = app.mode === 'ar' && !app.devPos && !app.noGpsHold;
+  const full = { cy: img.height / 2, sigmaZoom: 0.06,
+    sigmaPosM: onGps ? clamp(app.gpsAccuracy ?? 10, 4, 30) : 0.01, sigmaUpM: onGps ? 5 : 0.01 };
+  const fit = fitToLine(line, predicted(rows.y, rows.w, ext, rows.geo), ppd, { maxShiftDeg: fine, featureless: wide && puzzle?.shape < 0.2, full });
   if (fit.matched) show(fit.matched);
   const matched = fit.matched;
   tm.fit = performance.now();
@@ -184,7 +199,9 @@ function measure(wide) {
   const focal = focalPx();
   const ppd = focal * DEG * (img.width / vw);                 // px per degree at analysis scale
   const basis = app.tracker.getBasis();
-  const base = { yaw0: app.tracker.manualYaw, pitch0: app.tracker.manualPitch, img, ppd, frameMs: Math.round(performance.now() - tf) };
+  const base = { yaw0: app.tracker.manualYaw, pitch0: app.tracker.manualPitch, img, ppd, frameMs: Math.round(performance.now() - tf),
+    fov0: settings.vFovDeg, pos0: app.pos ? { ...app.pos } : null, eye0: app.eyeNudge ?? 0,
+    onGps: app.mode === 'ar' && !app.devPos && !app.noGpsHold };
   const t0 = performance.now();
   let r = seeAndFit(img, basis, focal, vw, vh, ppd, wide);
   if (wide && !r.yawOk) {
@@ -196,6 +213,95 @@ function measure(wide) {
 
 /** The view's heading now (for markers). */
 const headingNow = () => app.lastResult?.heading ?? null;
+
+// ---- what the precise fits say about the field of view and where you stand ----
+// Kept as absolute values (the field of view each fit implies; the place and eye height it puts you at),
+// so a pinch, or the view worked out again from a corrected place, leaves them all comparable.
+const fovSeen = [];             // { fov, w }
+const placeSeen = [];           // { lat, lon, eye, wH, wU }
+let fovTold = false, placeTold = false;
+
+const wmean = (list, key, wkey) => { let a = 0, b = 0; for (const o of list) { a += o[key] * o[wkey]; b += o[wkey]; } return a / b; };
+const spread = (vals, m) => Math.sqrt(vals.reduce((a, v) => a + (v - m) ** 2, 0) / Math.max(1, vals.length - 1));
+
+/** A sure fit's zoom and place, added to what is known; applied once enough agree. */
+function learnFrom(r) {
+  if (!r.yawOk || r.z == null || !(r.coverage >= 0.5)) return;
+  // the field of view: from views with far ridge enough across them to tell a zoom
+  if (Number.isFinite(r.sigmaZoom) && r.sigmaZoom < 0.02 && r.farCols >= 60) {
+    const fov = 2 * Math.atan(Math.tan((r.fov0 / 2) * DEG) / r.z) / DEG;
+    fovSeen.push({ fov, w: 1 / Math.max(r.sigmaZoom, 0.003) ** 2 });
+    if (fovSeen.length > 16) fovSeen.shift();
+    settleFov();
+  }
+  // where you stand: from views with near hills in them, on GPS in the camera view
+  if (r.onGps && r.nearCols >= 30 && r.sigmaPosM < 4 && r.pos0) {
+    const dH = Math.hypot(r.E, r.N);
+    const to = dH > 0.05 ? destPoint(r.pos0.lat, r.pos0.lon, dH, (Math.atan2(r.E, r.N) / DEG + 360) % 360) : r.pos0;
+    if (placeSeen.length && haversine(placeSeen[0].lat, placeSeen[0].lon, to.lat, to.lon) > 60) placeSeen.length = 0;  // moved on
+    placeSeen.push({ lat: to.lat, lon: to.lon, eye: (r.eye0 ?? 0) + r.U, wH: 1 / Math.max(r.sigmaPosM, 0.5) ** 2, wU: 1 / Math.max(r.sigmaUpM, 0.3) ** 2 });
+    if (placeSeen.length > 12) placeSeen.shift();
+    settlePlace();
+  }
+}
+
+alignHooks.learn = (r) => learnFrom(r);
+
+/** Eight or more views that agree on a field of view a degree or more from the one in use: take it. */
+function settleFov() {
+  if (fovSeen.length < 8) return;
+  const fov = wmean(fovSeen, 'fov', 'w'), sd = spread(fovSeen.map(o => o.fov), fov);
+  const old = settings.vFovDeg;
+  if (sd > 2 || sd / Math.sqrt(fovSeen.length) > 0.4 || Math.abs(fov - old) < Math.max(1, 0.015 * old)) return;
+  settings.vFovDeg = Math.round(clamp(fov, 30, 95) * 10) / 10;
+  settings.fovCalibrated = true;                     // as a pinch would: the camera's own estimate no longer overrides it
+  saveSettings();
+  ui.syncFov?.();
+  invalidate();
+  fovSeen.length = 0;
+  alignHooks.learned.fov = { from: old, to: settings.vFovDeg, at: new Date().toISOString() };
+  if (!fovTold) {
+    fovTold = true;
+    ui.toast(`Field of view measured from the skyline: ${settings.vFovDeg}° (it was ${old}°).`, { ttl: 4500 });
+  }
+}
+
+/** Six or more views that agree on where you stand, 3 m or more (or 2 m higher or lower) from where the view is drawn from: move it there. */
+function settlePlace() {
+  if (placeSeen.length < 6 || !app.pos) return;
+  const ref = app.pos, kLat = 111320, kLon = 111320 * Math.cos(ref.lat * DEG);
+  const xs = placeSeen.map(o => (o.lon - ref.lon) * kLon), ys = placeSeen.map(o => (o.lat - ref.lat) * kLat), es = placeSeen.map(o => o.eye);
+  const wH = placeSeen.map(o => o.wH), wU = placeSeen.map(o => o.wU);
+  const avg = (v, w) => v.reduce((a, x, i) => a + x * w[i], 0) / w.reduce((a, x) => a + x, 0);
+  const E = avg(xs, wH), N = avg(ys, wH), eye = avg(es, wU), n = placeSeen.length;
+  const sdH = Math.hypot(spread(xs, E), spread(ys, N)), sdU = spread(es, eye);
+  if (sdH / Math.sqrt(n) > 2 || sdU / Math.sqrt(n) > 1.5) return;              // they do not agree yet
+  const eyeNow = app.eyeNudge ?? 0;
+  if (Math.hypot(E, N) < 3 && Math.abs(eye - eyeNow) < 2) return;               // close enough already
+  const fix = app.gpsFix ?? app.pos;
+  const to = destPoint(ref.lat, ref.lon, Math.hypot(E, N), (Math.atan2(E, N) / DEG + 360) % 360);
+  const fromFix = haversine(fix.lat, fix.lon, to.lat, to.lon);
+  if (fromFix > Math.max(15, 2.5 * (app.gpsAccuracy ?? 10)) || eye < -1.5 || eye > 25) return;   // more than GPS or a house would allow
+  alignHooks.learned.place = { fromFixM: Math.round(fromFix * 10) / 10, eyeM: Math.round(eye * 10) / 10, at: new Date().toISOString() };
+  recomputeView({ lat: to.lat, lon: to.lon, eye, why: 'nudge' });
+  if (!placeTold) {
+    placeTold = true;
+    const brg = (Math.atan2((to.lon - fix.lon) * kLon, (to.lat - fix.lat) * kLat) / DEG + 360) % 360;
+    const where = fromFix >= 1.5 ? `${Math.round(fromFix)} m ${compassWords(brg)} of the GPS fix` : 'where GPS put you';
+    const up = Math.abs(eye) >= 1 ? `, eyes ${Math.round(eye + 2)} m above the ground` : '';
+    ui.toast(`The hills close by fit best seen from ${where}${up} — drawn from there now.`, { ttl: 5500 });
+  }
+}
+
+/** Forget what the fits taught about where you stand (and, if asked, go back to the GPS fix). */
+export function forgetPlace({ back = false } = {}) {
+  placeSeen.length = 0;
+  const fix = app.gpsFix;
+  if (back && fix && app.pos && app.mode === 'ar' && !app.devPos && !app.noGpsHold &&
+      (haversine(fix.lat, fix.lon, app.pos.lat, app.pos.lon) > 1 || (app.eyeNudge ?? 0) !== 0)) {
+    recomputeView({ lat: fix.lat, lon: fix.lon, eye: 0, why: 'nudge' });
+  }
+}
 
 const yawVar = (r) => Math.max(0.15, r.sigmaYawDeg, 0.7 * r.rmsDeg) ** 2;
 const pitchVar = (r) => Math.max(0.12, r.sigmaPitchDeg, 0.7 * r.rmsDeg) ** 2;
@@ -248,6 +354,7 @@ function tick() {
   alignHooks.last = r && { ...r, y: undefined, conf: undefined, img: undefined, line: undefined, matched: undefined, at: now };
   if (!r) return;
   misses = r.yawOk ? 0 : near ? misses + 1 : misses;
+  try { learnFrom(r); } catch (e) { console.warn('[SkylineAR] align: learning', e); }
   if (r.ok) pitchF.update(r.pitch0 + r.pitchDeg, pitchVar(r));
   const verdict = r.yawOk ? yawF.update(r.yaw0 + r.yawDeg, yawVar(r)) : 'skip';
   if (verdict === 'init' || verdict === 'accept' || verdict === 'reset') {
@@ -289,6 +396,7 @@ export function easeAlign(dt) {
 export function resetAutoAlign() {
   yawF.reset(); pitchF.reset();
   lastAt = 0; lastSensor = null; steadySince = 0; lastLock = 0; misses = 0;
+  fovSeen.length = 0; placeSeen.length = 0;
   setState(settings.autoAlign === false ? 'off' : 'searching');
 }
 
@@ -309,6 +417,7 @@ export function alignNow() {
     lastLock = performance.now();
     if (r.skyline) lastSkyline = r.skyline;
     t.addMarker('align', headingNow());
+    learnFrom(r);
     announced = true;
     setState(settings.autoAlign === false ? 'off' : 'locked');
     ui.setCalReadout(t.manualYaw);
@@ -360,7 +469,9 @@ export function saveAlignFrame() {
     pose: { heading: app.lastResult?.heading, pitch: app.lastResult?.pitch, alpha: t.alpha, beta: t.beta, gamma: t.gamma,
       alphaOffset: t.alphaOffset, manualYaw: t.manualYaw, manualPitch: t.manualPitch, declination: t.declination,
       held: t.held, markers: t.markers.map(m => ({ src: m.src, heading: m.heading, ageS: Math.round((performance.now() - m.at) / 1000) })),
-      compassDisagreeDeg: t.compassDisagreement() },
+      compassDisagreeDeg: t.compassDisagreement(),
+      gpsFix: app.gpsFix ?? null, gpsAccuracy: app.gpsAccuracy ?? null, eyeNudgeM: app.eyeNudge ?? 0,
+      learned: { ...alignHooks.learned, fovSeen: fovSeen.length, placeSeen: placeSeen.length } },
     analysis: { width: FRAME_W, height: Math.round(FRAME_W * vh / vw), ppd: r.ppd, ext, drawn: round(rows.y), weight: round(rows.w) },
     // the line between sky and land Align found (rows at analysis size; 1 where taken for trees), the
     // candidates below its first steps (column x's j-th at x·k + j), and the line as the match took it
@@ -369,6 +480,8 @@ export function saveAlignFrame() {
     match: { ok: r.ok, yawOk: r.yawOk, reason: r.reason, yawDeg: r.yawDeg, pitchDeg: r.pitchDeg, rollDeg: r.rollDeg,
       rmsDeg: r.rmsDeg, coverage: r.coverage, support: r.support, distinct: r.distinct, skyline: r.skyline, wide: r.wide,
       ms: r.ms, frameMs: r.frameMs, timing: r.timing ?? null,
+      zoom: r.z ?? null, sigmaZoom: r.sigmaZoom ?? null, standM: r.E != null ? { east: r.E, north: r.N, up: r.U, sigma: r.sigmaPosM, sigmaUp: r.sigmaUpM } : null,
+      nearCols: r.nearCols ?? null, farCols: r.farCols ?? null,
       edgeSearch: !!r.edge, puzzle: r.puzzle ?? null, traced: r.y ? round(r.y) : null },
     image: cv.toDataURL('image/jpeg', 0.92),
   };

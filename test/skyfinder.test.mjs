@@ -157,7 +157,13 @@ console.log('align.js — the drawn skyline per column, wider than the picture')
   ok(y.length === 360 && Math.abs(y[20] - 300 * k) < 0.01 && Math.abs(y[20 + 160] - (300 + 160 / k * 0.1) * k) < 0.02,
     'rows by column, scaled to the analysis picture');
   ok(Number.isFinite(y[0]) && Number.isFinite(y[359]), 'and beyond its edges, for sliding');
-  ok(w[20] < 0.5 && w[300] === 1, 'a near ridge weighs less than a far one');
+  ok(w[20] < 0.2 && w[300] > 0.95, `a near ridge weighs less than a far one (400 m: ${w[20].toFixed(2)}, 9 km: ${w[300].toFixed(2)})`);
+  // each column also knows its ridge's distance, bearing and elevation — the bearing the short way across north
+  const across = [{ x: 0, y: 100, dist: 900, az: 359.5, el: 2 }, { x: 390, y: 100, dist: 1100, az: 0.5, el: 4 }];
+  const g = drawnRows(across, 390, 320, 0).geo;
+  const azMod = ((g.az[160] % 360) + 360) % 360, offNorth = Math.min(azMod, 360 - azMod);
+  ok(Math.abs(g.d[160] - 1000) < 5 && Math.abs(g.el[160] - 3) < 0.02 && offNorth < 0.02,
+    `and its ridge's distance, elevation and bearing, across north the short way (${g.d[160].toFixed(0)} m, ${g.el[160].toFixed(2)}°, ${g.az[160].toFixed(2)}°)`);
 }
 
 console.log(`\nSKYFINDER: ${pass} checks passed`);

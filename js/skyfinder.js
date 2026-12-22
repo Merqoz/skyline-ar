@@ -28,7 +28,7 @@
 // tests run them on made-up pictures without a browser.
 // ---------------------------------------------------------------------------
 
-const RAD = 180 / Math.PI;
+const RAD = 180 / Math.PI, DEG = Math.PI / 180;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 /**
@@ -155,8 +155,8 @@ export function edgeAt(map, x, y) {
  * the same for weights (near ridges count less: trees and the model's coarse
  * grid put them out by more).
  */
-export function predicted(y, w, ext) {
-  return { y, w, ext, at(x) {
+export function predicted(y, w, ext, geo = null) {
+  return { y, w, ext, geo, at(x) {
     const i = x + ext, k = Math.floor(i), f = i - k;
     if (k < 0 || k + 1 >= y.length) return NaN;
     const a = y[k], b = y[k + 1];
@@ -166,6 +166,19 @@ export function predicted(y, w, ext) {
     const k = Math.round(x + ext);
     return k >= 0 && k < w.length ? w[k] : 0;
   } };
+}
+
+/**
+ * How much a stretch of skyline d metres away counts in a match. A few
+ * metres of error in where you stand (GPS), how high your eyes are or the
+ * terrain grid turn a hill by e/d radians — 5 m is a degree at 300 m and a
+ * thirtieth of one at 10 km — so near hills count for little, far ridges
+ * fully: half at NEAR_M, 0.8 at twice that, 0.08 at 300 m.
+ */
+export const NEAR_M = 1000;
+export function distWeight(d) {
+  if (!Number.isFinite(d)) return 1;
+  return 1 / (1 + (NEAR_M / Math.max(d, 1)) ** 2);
 }
 
 /**
@@ -361,6 +374,203 @@ export function fitPose(yMeas, conf, pred, ppd, s0, p0, { iters = 8, huberDeg = 
   };
 }
 
+/**
+ * fitPose with more to fit, for the precise step in the app: besides turn s,
+ * tilt p and roll q, the zoom z (the camera's own field of view against the
+ * one drawn with: z > 1, the picture is narrower than drawn) and where you
+ * stand — E, N, U metres east, north and up of where the skyline was drawn
+ * from. Each is kept near what is known of it by a prior: z near 1
+ * (sigmaZoom), E and N within the GPS's accuracy (sigmaPosM), U within
+ * sigmaUpM. A near hill moves with where you stand (by metres ÷ distance),
+ * a far ridge hardly at all, so where both show they tell turn and standing
+ * place apart; where only far ridges show, E, N and U stay at what the
+ * priors say. pred.geo = { d, az, el } per drawn column (metres, degrees).
+ *
+ * The model, for picture column x: the drawn column u under it (through the
+ * zoom about the middle and the turn), the drawn row there moved by where
+ * you stand (dx along, dy down: parallax), lifted p, tipped q, zoomed z:
+ *   u = cx + (x − cx)/z − s,  row = pred(u − dx) + dy
+ *   ŷ(x) = cy + z·(row + p + q·(x − cx)/z − cy)
+ * Robust (Huber, then Tukey) Gauss–Newton.
+ * In two steps, so near hills lend no zoom or turn to what is their
+ * parallax: turn, tilt, roll and zoom from the ridges beyond 1.5–3 km (no
+ * zoom if there are too few), then where you stand, near hills and all,
+ * the zoom held. Returns fitPose's shape plus { z, E, N, U, sigmaZoom,
+ * sigmaPosM, sigmaUpM, nearCols (columns of near hills, within 1.5 km, that
+ * fit: what tells where you stand), farCols (the far ridge's weight: what
+ * tells the zoom), rowAt(x) }.
+ */
+export function fitPoseFull(yMeas, conf, pred, ppd, s0, p0, {
+  iters = 12, huberDeg = 0.3, cy, sigmaPosM = 8, sigmaUpM = 5, sigmaZoom = 0.05, q0 = 0, nearFloor = 0.25,
+} = {}) {
+  const W = yMeas.length, cx = (W - 1) / 2, dH = huberDeg * ppd, kap = ppd * RAD, geo = pred.geo;
+  // the zoom is about the picture's middle row, which only the caller knows: without it, no zoom
+  const cyRow = Number.isFinite(cy) ? cy : 0;
+  if (!Number.isFinite(cy)) sigmaZoom = 1e-6;
+  const NPAR = 7;                                    // s, p, q, E, N, U, z
+  const prior = [0, 0, 0, sigmaPosM, sigmaPosM, sigmaUpM, sigmaZoom];
+  const mean = [0, 0, 0, 0, 0, 0, 1];
+  const sPx2 = (0.25 * ppd) ** 2;                    // the residuals' expected spread: the priors weigh against it
+  // each drawn column's parallax factors, once: px per metre (κ/d), the bearing's cos and sin, tan(elevation)
+  const nG = pred.y.length, kd0 = new Float64Array(nG), ca0 = new Float64Array(nG), sa0 = new Float64Array(nG), te0 = new Float64Array(nG);
+  if (geo) {
+    for (let i = 0; i < nG; i++) {
+      const d = geo.d[i], a = geo.az[i] * DEG, e = geo.el[i] * DEG;
+      if (!Number.isFinite(d) || !Number.isFinite(a)) continue;
+      kd0[i] = kap / Math.max(d, 30); ca0[i] = Math.cos(a); sa0[i] = Math.sin(a); te0[i] = Number.isFinite(e) ? Math.tan(e) : 0;
+    }
+  }
+  /** The model at picture column x for parameters P, and (if J is given) its derivatives — exact, but for the parallax's own drift. */
+  const model = (x, P, J = null) => {
+    const [s, p, q, E, N, U, z] = P;
+    const u = cx + (x - cx) / z - s;
+    let dx = 0, dy = 0, kd = 0, ca = 0, sa = 0, te = 0;
+    if (geo && (E || N || U || J)) {
+      // the point that lands here came from dx further back: its factors from there (twice, as dx depends on them)
+      for (let k = 0; k < 2; k++) {
+        const gi = Math.round(u - dx + pred.ext);
+        if (gi < 0 || gi >= nG || !kd0[gi]) { kd = 0; dx = 0; dy = 0; break; }
+        kd = kd0[gi]; ca = ca0[gi]; sa = sa0[gi]; te = te0[gi];
+        dx = kd * (-E * ca + N * sa);
+        dy = kd * (U - (E * sa + N * ca) * te);
+      }
+    }
+    const uu = u - dx, row = pred.at(uu);
+    if (!Number.isFinite(row)) return NaN;
+    if (J) {
+      const slope = pred.at(uu + 0.5) - pred.at(uu - 0.5);
+      if (!Number.isFinite(slope)) return NaN;
+      J[0] = -z * slope;
+      J[1] = z;
+      J[2] = x - cx;
+      J[3] = z * kd * (slope * ca - sa * te);
+      J[4] = -z * kd * (slope * sa + ca * te);
+      J[5] = z * kd;
+      J[6] = (row + dy + p - cyRow) - slope * (x - cx) / z;
+    }
+    return cyRow + z * (row + dy + p - cyRow) + q * (x - cx);
+  };
+  const drawnCol = (x, P) => cx + (x - cx) / P[6] - P[0];
+  const lim = [3 * ppd, 3 * ppd, 0.05, 3 * sigmaPosM, 3 * sigmaPosM, 3 * sigmaUpM, 0.03];
+  // One robust Gauss–Newton over the parameters marked free (the rest held), each column weighed by weightAt.
+  const solve = (P0, free, weightAt) => {
+    const P = P0.slice(), idx = free.flatMap((f, a) => (f ? [a] : [])), m = idx.length;
+    const Jall = new Float64Array(NPAR), J = new Float64Array(m);
+    let inv = null;
+    for (let it = 0; it < iters; it++) {
+      const A = Array.from({ length: m }, () => new Float64Array(m)), g = new Float64Array(m);
+      let n = 0;
+      for (let x = 0; x < W; x++) {
+        const ym = yMeas[x];
+        if (!Number.isFinite(ym)) continue;
+        const y0 = model(x, P, Jall);
+        if (!Number.isFinite(y0)) continue;
+        for (let i = 0; i < m; i++) J[i] = Jall[idx[i]];
+        const e = ym - y0, ae = Math.abs(e), c = 3.5 * dH;
+        const wr = it < 3 ? (ae <= dH ? 1 : dH / ae) : (ae >= c ? 0 : (1 - (ae / c) ** 2) ** 2);
+        const w = wr * weightAt(x, P) * (0.25 + conf[x]);
+        if (!(w > 0)) continue;
+        for (let i = 0; i < m; i++) {
+          g[i] += w * J[i] * e;
+          for (let j = 0; j < m; j++) A[i][j] += w * J[i] * J[j];
+        }
+        n++;
+      }
+      if (n < 8) return null;
+      for (let i = 0; i < m; i++) {
+        const a = idx[i];
+        if (prior[a]) { A[i][i] += sPx2 / prior[a] ** 2; g[i] += sPx2 * (mean[a] - P[a]) / prior[a] ** 2; }
+        A[i][i] += 1e-6;
+      }
+      inv = invertN(A);
+      if (!inv) return null;
+      let small = true;
+      for (let i = 0; i < m; i++) {
+        let d = 0;
+        for (let j = 0; j < m; j++) d += inv[i][j] * g[j];
+        const a = idx[i];
+        P[a] += clamp(d, -lim[a], lim[a]);
+        if (Math.abs(d) > (a === 6 ? 1e-4 : a >= 3 ? 0.05 : 0.01)) small = false;
+      }
+      if (small) break;
+    }
+    const varOf = (a) => { const i = idx.indexOf(a); return i < 0 || !inv ? Infinity : Math.max(0, inv[i][i]); };
+    return { P, varOf };
+  };
+  // First turn, tilt, roll and zoom, from the far ridges (where you stand hardly moves them): near hills
+  // would otherwise lend a zoom and a turn to what is their parallax. Then where you stand, near hills
+  // and all, with the zoom held.
+  const farW = (x, P) => {
+    const gi = Math.round(drawnCol(x, P) + pred.ext), d = geo ? geo.d[gi] : NaN;
+    if (!Number.isFinite(d)) return pred.weight(drawnCol(x, P));
+    return clamp((d - 1500) / 1500, 0, 1);         // nothing within 1.5 km, everything beyond 3 km
+  };
+  const nearW = (x, P) => Math.max(nearFloor, pred.weight(drawnCol(x, P)));
+  // (with too little far ridge to go by, no zoom: turn, tilt and roll from all of it)
+  let farSum = 0;
+  for (let x = 0; x < W; x++) if (Number.isFinite(yMeas[x]) && Number.isFinite(pred.at(drawnCol(x, [s0, p0, q0, 0, 0, 0, 1])))) farSum += farW(x, [s0, p0, q0, 0, 0, 0, 1]);
+  const zoomFree = farSum >= 30 && sigmaZoom > 1e-5;
+  const A1 = zoomFree ? solve([s0, p0, q0, 0, 0, 0, 1], [1, 1, 1, 0, 0, 0, 1], farW)
+    : solve([s0, p0, q0, 0, 0, 0, 1], [1, 1, 1, 0, 0, 0, 0], nearW);
+  if (!A1) return null;
+  const fitWhere = geo && (sigmaPosM > 0.01 || sigmaUpM > 0.01);
+  const B1 = fitWhere ? solve(A1.P, [1, 1, 1, 1, 1, 1, 0], nearW) : null;
+  const P = (B1 ?? A1).P;
+  const varOf = (a) => (a === 6 ? (zoomFree ? A1.varOf(6) : Infinity) : !B1 ? A1.varOf(a) : B1.varOf(a));
+  const weightAt = nearW;
+  // residuals at the fit; how many of the columns that fit were near hills (what tells where you stand)
+  let wAll = 0, wIn = 0, ss = 0, nIn = 0, cols = 0, nearIn = 0;
+  const inlier = 0.45 * ppd;
+  for (let x = 0; x < W; x++) {
+    const yc = model(x, P);
+    if (!Number.isFinite(yc)) continue;
+    const w = weightAt(x, P);
+    wAll += w;
+    cols++;
+    const ym = yMeas[x];
+    if (!Number.isFinite(ym)) continue;
+    const e = ym - yc;
+    if (Math.abs(e) <= inlier) {
+      wIn += w; ss += e * e; nIn++;
+      const gi = Math.round(drawnCol(x, P) + pred.ext);
+      if (geo && geo.d[gi] < 1500) nearIn++;
+    }
+  }
+  const rmsPx = nIn ? Math.sqrt(ss / nIn) : Infinity;
+  const sig = Math.max(rmsPx, 0.35);
+  const se = (a) => Math.sqrt(varOf(a)) * sig;
+  const [s, p, q, E, N, U, z] = P;
+  return {
+    s, p, q, z, E, N, U,
+    rmsDeg: rmsPx / ppd,
+    coverage: wAll > 0 ? wIn / wAll : 0,
+    inliers: nIn, columns: cols,
+    sigmaYawDeg: se(0) / ppd, sigmaPitchDeg: se(1) / ppd,
+    sigmaZoom: se(6), sigmaPosM: Math.max(se(3), se(4)), sigmaUpM: se(5),
+    nearCols: nearIn, farCols: Math.round(farSum),
+    rowAt: (x) => model(x, P),
+  };
+}
+
+/** The inverse of a small square matrix (Gauss–Jordan with pivoting), or null. */
+function invertN(M) {
+  const n = M.length, A = M.map((r, i) => { const a = new Float64Array(2 * n); a.set(r); a[n + i] = 1; return a; });
+  for (let c = 0; c < n; c++) {
+    let piv = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+    if (!(Math.abs(A[piv][c]) > 1e-12)) return null;
+    [A[c], A[piv]] = [A[piv], A[c]];
+    const k = 1 / A[c][c];
+    for (let j = 0; j < 2 * n; j++) A[c][j] *= k;
+    for (let r = 0; r < n; r++) {
+      if (r === c || !A[r][c]) continue;
+      const f = A[r][c];
+      for (let j = 0; j < 2 * n; j++) A[r][j] -= f * A[c][j];
+    }
+  }
+  return A.map(r => Array.from(r.subarray(n)));
+}
+
 function invert3(m) {
   const [[a, b, c], [d, e, f], [g, h, i]] = m;
   const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
@@ -534,9 +744,12 @@ export function pickLine(line, rowAt, maxRows) {
  * 1 where it is trees; cand: { k, az, el }, the bearing and elevation of
  * each of skyLine's candidates (column i's j-th at i·k + j, the 0th the line
  * itself): a column counts by whichever fits (trees by their top alone).
- * profiles: the candidate skylines, [{ id, at(az) → el, bias }] — the full
- * one, and nearer ones for haze (bias: a small extra cost, so the full
- * skyline wins a tie).
+ * profiles: the candidate skylines, [{ id, at(az) → el, dist(az) → metres
+ * or weight(az) → 0–1, bias }] — the full one, and nearer ones for haze
+ * (bias: a small extra cost, so the full skyline wins a tie). Each column
+ * counts by how far the skyline under it is (distWeight): a near hill drawn
+ * a degree out, as a few metres of GPS error leave it, hardly moves the
+ * answer the far ridges give.
  *
  * Every turn within ±yawRange (in `step`s) and the tilt that best lays the
  * land on the skyline (within ±pitchRange: where the most land agrees, then
@@ -593,6 +806,14 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
     for (let j = 0; j < nt; j++) t[j] = p.at(t0 + j * RES);
     return t;
   });
+  // and how much each bearing counts (1 where the skyline's distance is not known)
+  const wtables = profiles.map(p => {
+    const wOf = p.weight ?? (p.dist ? (az) => distWeight(p.dist(az)) : null);
+    if (!wOf) return null;
+    const t = new Float32Array(nt);
+    for (let j = 0; j < nt; j++) { const v = wOf(t0 + j * RES); t[j] = Number.isFinite(v) && v > 0 ? v : 1; }
+    return t;
+  });
   const look = (t, a) => {
     const f = (a - t0) / RES, j = Math.floor(f), u = f - j;
     return t[j] + (t[j + 1] - t[j]) * u;
@@ -607,19 +828,23 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
   const r = new Float64Array(n * K);
   // the tilt is found where the most land agrees: residuals binned every 0.1°, smoothed over ±kernDeg
   const BIN = 0.1, lo = -(pitchRange + 2 * kernDeg), NB = Math.ceil((2 * -lo) / BIN) + 1, hw = Math.max(1, Math.round(kernDeg / BIN));
-  // the triangle smoothing as two running sums over the histogram padded by w empty bins either side
-  const w = hw + 1, NP = NB + 2 * w;
+  // the triangle smoothing as two running sums over the histogram padded by pw empty bins either side
+  const pw = hw + 1, NP = NB + 2 * pw;
   const hist = new Float64Array(NP), S = new Float64Array(NP + 1), B = new Float64Array(NP + 1);
+  const cw = new Float64Array(n);                    // each column's weight at the turn being tried
   const nSteps = Math.round(yawRange / step);
   const curve = new Float64Array(2 * nSteps + 1).fill(-Infinity);  // the best score at each turn, any skyline
   let best = null;
   for (let pi = 0; pi < profiles.length; pi++) {
-    const t = tables[pi], bias = profiles[pi].bias ?? 0;
+    const t = tables[pi], wt = wtables[pi], bias = profiles[pi].bias ?? 0;
     for (let si = -nSteps; si <= nSteps; si++) {
       const d = si * step, off = si * SUB;
-      let m = 0;
+      let m = 0, wAll = 0;
       hist.fill(0);
       for (let k = 0; k < n; k++) {
+        const wk = wt ? wt[j0[k * K] + off] ?? 1 : 1;
+        cw[k] = wk;
+        if (!tr[k]) wAll += wk;
         let known = false;
         for (let j = 0; j < K; j++) {
           const q = k * K + j;
@@ -630,7 +855,7 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
           if (v === v && !tr[k]) {
             known = true;
             const b = Math.round((v - lo) / BIN);
-            if (b >= 0 && b < NB) hist[b + w]++;
+            if (b >= 0 && b < NB) hist[b + pw] += wk;
           }
         }
         if (known) m++;
@@ -638,10 +863,10 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
       if (m < Math.max(8, 0.5 * nLand)) continue;     // too little of the line over known skyline
       // the tilt: where the most land agrees, then the mean of what lies near it (each column by its nearest candidate)
       for (let i = 0; i < NP; i++) S[i + 1] = S[i] + hist[i];
-      for (let i = 0; i < NP; i++) B[i + 1] = B[i] + (S[Math.min(NP, i + w)] - S[i]);
+      for (let i = 0; i < NP; i++) B[i + 1] = B[i] + (S[Math.min(NP, i + pw)] - S[i]);
       let bestB = 0, bestV = -1;
       for (let b = 0; b < NB; b++) {
-        const v = B[b + w + 1] - B[b + 1];             // Σ (w − |q|)·hist[b + q], |q| < w
+        const v = B[b + pw + 1] - B[b + 1];            // Σ (pw − |q|)·hist[b + q], |q| < pw
         if (v > bestV) { bestV = v; bestB = b; }
       }
       let eps = -(lo + bestB * BIN);
@@ -651,7 +876,7 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
           if (tr[k]) continue;
           let bv = 2 * kernDeg, br = NaN;
           for (let j = 0; j < K; j++) { const v = r[k * K + j]; if (v === v && Math.abs(v + eps) < bv) { bv = Math.abs(v + eps); br = v; } }
-          if (br === br) { s += br; c++; }
+          if (br === br) { s += cw[k] * br; c += cw[k]; }
         }
         if (c) eps = -s / c;
       }
@@ -662,7 +887,7 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
           const e = r[k * K] + eps;
           if (e !== e) continue;                      // unknown there: neither on the line nor against it
           const v = -e - treeTolDeg;                  // the skyline above the tree top by v: it would show
-          if (v > 0) pen += treeWeight * Math.min(1, v / (2 * kernDeg));
+          if (v > 0) pen += cw[k] * treeWeight * Math.min(1, v / (2 * kernDeg));
           continue;
         }
         let o = 0, ae = Infinity;
@@ -673,13 +898,16 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
           if (q * q < 1 && 1 - q * q > o) o = 1 - q * q;
           ae = Math.min(ae, Math.abs(e));
         }
-        on += o;
-        if (ae < 0.5) near++;
+        on += cw[k] * o;
+        if (ae < 0.5) near += cw[k];
       }
-      const score = (on - pen) / nLand - bias;
+      // weighed against all the land's weight — but not less than 0.4 a column, so a view of nothing
+      // but near hills still has to fit well to count (unweighed, it is the share of the land as before)
+      const D = Math.max(wAll, 0.4 * nLand);
+      const score = (on - pen) / D - bias;
       const ci = si + nSteps;
       if (score > curve[ci]) curve[ci] = score;
-      if (!best || score > best.score) best = { score, yawDeg: d, pitchDeg: eps, coverage: near / nLand, profile: pi, si };
+      if (!best || score > best.score) best = { score, yawDeg: d, pitchDeg: eps, coverage: near / D, profile: pi, si };
     }
   }
   if (!best) return null;
@@ -731,8 +959,12 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
  * robustly, trees left out. featureless: the skyline was already found too
  * flat to tell turns by. The answer has alignToSkyline's shape, and the line
  * as matched (matched) for showing.
+ *
+ * full: { cy, sigmaPosM, sigmaUpM, sigmaZoom } — with pred.geo, fit the
+ * zoom and where you stand too (fitPoseFull; cy: the picture's middle row);
+ * the answer then also has { z, E, N, U, sigmaZoom, sigmaPosM, sigmaUpM }.
  */
-export function fitToLine(line, pred, ppd, { maxShiftDeg = 3, featureless = false } = {}) {
+export function fitToLine(line, pred, ppd, { maxShiftDeg = 3, featureless = false, full = null } = {}) {
   const W = line.y.length;
   let have = 0, land = 0;
   for (let x = 0; x < W; x++) {
@@ -752,20 +984,25 @@ export function fitToLine(line, pred, ppd, { maxShiftDeg = 3, featureless = fals
     obs.el[x] = Number.isFinite(line.y[x]) ? -line.y[x] / ppd : NaN;
     for (let j = 0; j < K; j++) { obs.cand.az[x * K + j] = x / ppd; obs.cand.el[x * K + j] = -cy[x * K + j] / ppd; }
   }
-  const m = puzzleMatch(obs, [{ id: 'drawn', at: (a) => -pred.at(a * ppd) / ppd }],
+  const m = puzzleMatch(obs, [{ id: 'drawn', at: (a) => -pred.at(a * ppd) / ppd, weight: (a) => pred.weight(a * ppd) }],
     { yawRange: maxShiftDeg, pitchRange: maxShiftDeg + 0.5, step: 0.1, columns: W });
   if (!m || m.score < 0.2) return fail('covered', { distinct: m?.distinct ?? 1 });
   // drawn at (s, p, q), the drawn skyline lies at pred(x − s) + p + q·(x − cx): pick the line
   // there and fit it, twice — the second time picked at the first fit, roll and all, more closely
   const s0 = -m.yawDeg * ppd, p0 = m.pitchDeg * ppd, cx = (W - 1) / 2;
+  const useFull = !!(full && pred.geo);
   let fit = { s: s0, p: p0, q: 0 }, matched = null, y = null, conf = null;
+  let rowAt = (x) => pred.at(x - s0) + p0;
   for (const win of [1.5, 0.6]) {
     const f0 = fit;
-    matched = pickLine(line, (x) => pred.at(x - f0.s) + f0.p + f0.q * (x - cx), win * ppd);
+    matched = pickLine(line, rowAt, win * ppd);
     y = new Float32Array(W).fill(NaN); conf = new Float32Array(W);
     for (let x = 0; x < W; x++) if (Number.isFinite(matched.y[x]) && !matched.tree[x] && Number.isFinite(pred.at(x))) { y[x] = matched.y[x]; conf[x] = matched.score[x]; }
-    fit = fitPose(y, conf, pred, ppd, f0.s, f0.p, { iters: 10 });
+    fit = useFull ? fitPoseFull(y, conf, pred, ppd, f0.s, f0.p, { ...full, q0: f0.q ?? 0 })
+      : fitPose(y, conf, pred, ppd, f0.s, f0.p, { iters: 10 });
     if (!fit) return fail('noisy', { matched, distinct: m.distinct });
+    const fs = fit;
+    rowAt = fs.rowAt ?? ((x) => pred.at(x - fs.s) + fs.p + fs.q * (x - cx));
   }
   const ok = fit.coverage >= 0.35 && fit.rmsDeg <= 0.45 && Math.abs(fit.p) / ppd <= maxShiftDeg + 0.5;
   // sure of the turn: that small puzzle's answer stood out within reach, and the fit stayed in its hill
@@ -783,6 +1020,8 @@ export function fitToLine(line, pred, ppd, { maxShiftDeg = 3, featureless = fals
     sigmaYawDeg: fit.sigmaYawDeg, sigmaPitchDeg: fit.sigmaPitchDeg,
     rmsDeg: fit.rmsDeg, coverage: fit.coverage, support: land / have, distinct: m.distinct,
     y, conf, matched,
+    ...(useFull ? { z: fit.z, E: fit.E, N: fit.N, U: fit.U, sigmaZoom: fit.sigmaZoom, sigmaPosM: fit.sigmaPosM, sigmaUpM: fit.sigmaUpM,
+      nearCols: fit.nearCols, farCols: fit.farCols } : {}),
   };
 }
 

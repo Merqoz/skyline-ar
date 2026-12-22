@@ -308,7 +308,7 @@ export function projectSkylinePoints(horizon, basis, focal, w, h, extraDeg = 0) 
     const az = heading + a;
     const s = sampleHorizon(horizon, az);
     const p = projectDir(dirFromAzEl(az, s.angle), basis, focal, w, h);
-    pts.push(p ? { x: p.x, y: p.y, dist: s.dist } : null);
+    pts.push(p ? { x: p.x, y: p.y, dist: s.dist, az, el: s.angle } : null);
   }
   return pts;
 }
