@@ -350,9 +350,6 @@ export function sampleHorizon(h, azDeg) {
 /** Skyline angle at an arbitrary azimuth. */
 export const horizonAngleAt = (h, azDeg) => sampleHorizon(h, azDeg).angle;
 
-/** Skyline metadata (angle + distance + terrain elevation) at an azimuth. */
-export const horizonInfoAt = sampleHorizon;
-
 /**
  * The skyline as it shows when haze hides everything beyond maxDist: per
  * ray, the highest apparent angle of the terrain out to that distance (from

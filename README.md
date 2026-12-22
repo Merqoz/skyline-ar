@@ -52,7 +52,7 @@ skyline-ar/
 │   │   ├── sunbar.js       the sun: where it is, its path, when it reaches you
 │   │   ├── compassui.js    the compass at the top: its canvas, its style, a tap for the next
 │   │   ├── autoalign.js    Align by itself, the Align button, known markers, the search all the way round and over the scale, saving a frame for tuning
-│   │   ├── lens.js         pinch zoom, the lines' scale: Auto scale, the hand-scale slider, the pill above the dock
+│   │   ├── lens.js         pinch zoom, the lines' scale: Auto scale, the hand-scale slider, the pill above the timeline
 │   │   ├── trafficui.js    live traffic's settings, status and side notes
 │   │   ├── onscreen.js     the tag beside the crosshair and the side notes for names: their buttons and switches
 │   │   ├── wholepath.js    an aircraft's or ship's whole path, asked for on its card
@@ -116,7 +116,7 @@ skyline-ar/
     ├── sensors.test.mjs      the iPhone's compass made up from known poses: across the horizon, either Euler form, landscape, a shaky compass, a real change; known markers holding the view to the gyroscope past a magnet, on iPhone and Android, and letting go, 32 checks
     ├── sun.test.mjs          solar geometry from first principles, 31 checks
     ├── poi.test.mjs          points of interest, delete all and its undo, 43 checks
-    ├── engine.test.mjs       94 checks on the horizon engine
+    ├── engine.test.mjs       86 checks on the horizon engine
     ├── peaks.test.mjs        summit names: reading them, saved answers, small tops, a Romsdalen-like valley, 60 checks
     ├── falsepeaks.test.mjs   a summit behind its own false peak, the 1 000 m and 30 m rules, Kartverket names moved to their top, 30 checks
     ├── truepeaks.test.mjs    true peaks on the line you see (not mid-face), crowds of small tops named once, 21 checks
@@ -137,7 +137,7 @@ skyline-ar/
     ├── render.test.mjs       headless draw test, every name straight over its summit or place, side notes for traffic and names (clear of the crosshair and the tag), traffic out of sight hidden on a switch, trails and roads too, 77 scenarios
     ├── compass.test.mjs      the compass at the top: four styles at every heading, names where their directions are, through north, 23 checks
     ├── daybar.test.mjs       the day at the bottom: the sky's colours, the icons on an ordinary day, in the polar night and under the midnight sun; the four looks, the photographer's light by place and season, the sun against the ridges, 34 checks
-    ├── skyfinder.test.mjs    the real skyline in made-up camera pictures (clouds, snow, haze, trees, dusk, a flat sea), old finder and new; Align by itself's filter; the drawn skyline per column, 31 checks
+    ├── skyfinder.test.mjs    the real skyline in made-up camera pictures (clouds, snow, haze, trees, dusk, a storm, a flat sea), found and fitted the way Align does; Align by itself's filter, its first lock and its anchor; the drawn skyline per column, 32 checks
     ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord, 54 checks
     ├── device.test.mjs       the phone and its cameras: lenses, the cameras a phone lists, which iPhone a screen and its cameras point to, the lines Settings shows, 20 checks
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
@@ -159,6 +159,9 @@ skyline-ar/
                               out by the puzzle, measures a camera that sees 5% narrower, zooms with a pinch (the
                               lines and Align's picture with it), keeps a scale set by hand until Auto scale is tapped,
                               finds the skyline all the way round (and the scale with it), from the Align button too,
+                              keeps a drag against a clear view elsewhere (and says so), follows a small drift
+                              from there, reads the whole picture for wide looks when zoomed, keeps the zoom pill
+                              above the timeline and off the crosshair,
                               draws the view from
                               where the fits put you and back again on Reset, shows what it sees, saves a frame
                               for tuning; islands on a second coast: main ones, one named where it is
@@ -471,6 +474,25 @@ calibration state). That's why every app like this needs a nudge:
   sensor readings, or half an hour without a new marker (a gyroscope drifts
   slowly; while Align by itself sees the skyline it corrects that as it
   goes).
+- **Put right by hand, it stays put right.** A drag that lines the view up
+  — or a match from the ⌖ button — anchors it there. From then on Align by
+  itself only follows the gyroscope's slow drift: with clear fits (most of
+  the land on the skyline, closely) within a degree of where the view was
+  put (a quarter of a degree more each minute), never by jumping to a fit
+  that agrees with itself somewhere else — through a window its bars, a
+  lamp's reflection or a cloud bank can make the same wrong fit picture
+  after picture. If the camera keeps seeing the skyline clearly somewhere
+  else, it says so once ("The camera sees the skyline 1.8° from where the
+  lines are put — tap ⌖ to snap them there") and leaves it to you. A first
+  lock, with nothing put right yet, wants three clear fits in a row that
+  agree, and while the view is held to its markers only clear fits can move
+  it to a new place.
+- **Zoomed in, near looks read what is on screen** (at the zoom's own
+  detail) and wide looks — the puzzle, the ⌖ button, the search all the way
+  round — the whole picture the camera takes, so there is more skyline to
+  match than the part shown. Settings → Experimental → Show what Align sees
+  draws either at the zoom shown, broken where the line jumps (a window
+  bar, a post) rather than joined by a wall.
 - **Nothing fits near the compass: it looks all the way round.** When
   three wide looks in a row see the skyline but fit it nowhere within 45°
   (the compass far out — below the horizon an iPhone's can flip — or the
@@ -491,7 +513,8 @@ calibration state). That's why every app like this needs a nudge:
 - **Drag sideways** until the drawn contour sits exactly on the real ridge.
 - **Pinch to zoom**, as in the phone's camera app (or scroll, on a
   desktop): 1× to 4×, and the drawn lines stay on the ridges at any zoom.
-  The pill above the dock says how far (a tap: 2×, and back to 1×). The
+  The pill just above the timeline says how far (a tap: 2×, and back to
+  1×) — out of the middle of the view, where the crosshair is. The
   picture is enlarged about its middle rather than the camera zoomed: Safari
   lets no page zoom an iPhone's camera, and an enlarged picture is exactly a
   quarter of the view at 4×, so the lines and Align's analysis stay true.
@@ -1197,9 +1220,11 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    not at the end of its search, and the drawn skyline has the shape to tell
    turns apart at all. Near ridges count for less (trees stand on them; the
    terrain grid is coarse). Align by itself keeps the turn and the tilt
-   errors in two small Kalman filters: two agreeing pictures lock them, one
-   far outside their spread is set aside, three such that agree start them
-   afresh; locked, it looks only a few degrees either side, once a second.
+   errors in two small Kalman filters: three agreeing clear pictures lock
+   them, one far outside their spread is set aside, three such that agree
+   start them afresh (while the view is held to its markers, only clear
+   ones; once the view is put right by hand, none — it is anchored);
+   locked, it looks only a few degrees either side, once a second.
    It skips pictures taken while the phone moves (judged on the camera's own
    directions, not on raw angles, which swing wildly with the phone upright).
    On made-up camera pictures — clouds behind and in front of the ridge,
@@ -1245,8 +1270,12 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    there; turn, tilt and roll fitted robustly to those, then picked and
    fitted again more closely. It is sure when most of the land agrees to a
    fraction of a degree, the turn stands out within reach, and the fit
-   needs no more roll than a phone's own sense of level leaves (2.5°). The
-   edge search of before stays as the last try. On made-up pictures of the
+   needs no more roll than a phone's own sense of level leaves (2.5°), and
+   never on a skyline too flat to tell turns by (under a fifth of a degree
+   of rise and fall where the land is: a clean picture of a sea horizon
+   fits its small wobbles at whatever turn). The edge search of before is
+   gone: where the puzzle said it could not be sure, it could still be sure
+   of something else. On made-up pictures of the
    terrain's own skyline, with the compass up to 40° out, it finds the turn
    to a few hundredths of a degree; on made-up camera pictures (ten kinds of
    weather, 200 cases with the compass up to 41° out) it was right in 181
@@ -1551,7 +1580,7 @@ orientation matrices, the auto-align solver) has a test suite:
 ```bash
 npm test        # ~1770 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 159 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 163 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ## Troubleshooting
@@ -1568,6 +1597,8 @@ npm run test:browser   # the app itself in a headless browser, 159 checks (once:
 | Stuck on the loading screen | Tap **Cancel**. Every request has a timeout, so it should never hang, but Cancel always gets you out. |
 | Screen dims while I'm using it | Wake lock isn't supported in that browser — add the app to your home screen, or raise the screen timeout. |
 | Mountains wider/narrower than the drawing | Leave Auto scale on and hold the phone still at a varied ridge: the lines are scaled to it after a few views. By hand: the ruler beside Auto scale (a pinch scales while its slider is open). |
+| It drifts off after I put it right by hand | Since 1.36 a drag (or a ⌖ match) anchors the view: only clear fits within a degree of it move it, so wrong fits through a window or against cloud can no longer pull it away. If it still creeps, that is the phone's gyroscope drifting (slowly) where the camera sees nothing clear: drag it back, or tap ⌖. Settings → Experimental → Show what Align sees shows what it is reading. |
+| The crosshair is gone | It is in the middle of the drawing area, which on an iPhone reaches under Safari's toolbars — so a little below the middle of what you see. Before 1.36 the zoom pill could sit on it; the pill is now just above the timeline. |
 | A pinch zooms instead of scaling the lines | That is the camera app's way now: pinch zooms 1×–4× and the lines follow. To scale the lines, open the ruler beside Auto scale first. |
 | "Looked all the way round: two directions fit about as well" | Along a fjord the skyline looks much alike both ways. Turn towards something that stands out (a peak, a notch) and tap ⌖ again, or drag close by hand. |
 | No peak names | Settings → Names says where names came from, or why they did not. If the name servers are busy the app asks again by itself, at the times they allow (at least 30 s later, then longer), about three times each; after that, ⟳. Names from an earlier visit to the area show at once, even offline. [Your own packs](#your-own-summit-and-place-packs) take the names off the name servers altogether. |

@@ -3,9 +3,10 @@
 //
 // Pinch zooms, as in the phone's own camera app: the picture is enlarged
 // about its middle and the drawn world with it (camera.js setZoom, loop.js
-// focalPx), so the lines stay on the ridges at any zoom. The pill above the
-// dock shows how far (a tap: 2×, and back to 1×). In the 3D view a pinch
-// zooms its lens the same way, out to 0.5×.
+// focalPx), so the lines stay on the ridges at any zoom. The pill just above
+// the timeline shows how far (a tap: 2×, and back to 1×) — out of the middle
+// of the view, where the crosshair is. In the 3D view a pinch zooms its lens
+// the same way, out to 0.5×.
 //
 // The lines' scale is how wide the camera sees at 1× (settings.vFovDeg).
 // While Auto is on, the skyline sets it: Align's precise fits measure it,
@@ -83,6 +84,8 @@ export const scaleBarOpen = () => !$('scaleBar').classList.contains('hidden');
 export function openScaleBar(open = true) {
   $('scaleBar').classList.toggle('hidden', !open);
   $('btnScaleHand').setAttribute('aria-expanded', String(open));
+  placedAt = '';
+  placeLens();
   clearTimeout(barTimer);
   if (open) {
     ui.hint(false);
@@ -100,6 +103,7 @@ export function syncLens() {
   const show = app.running && app.mode === 'ar';
   pill.classList.toggle('hidden', !show);
   if (!show) { if (scaleBarOpen()) openScaleBar(false); return; }
+  placeLens();
   const z = app.zoom || 1;
   $('zoomVal').textContent = zoomText(z);
   $('btnZoom').setAttribute('aria-label', `Zoom ${zoomText(z)}: tap for ${z > 1.01 ? '1×' : '2×'}, or pinch`);
@@ -136,6 +140,44 @@ export function deviceRows() {
   return rows;
 }
 
+let placedAt = '';
+/**
+ * Put the pill just above the timeline (the sun bar), centred on it — or,
+ * with the sun path off, in the bottom-right corner — and the hand-scale
+ * slider just above the pill. Called as the view is drawn; writes only when
+ * something moved.
+ */
+export function placeLens() {
+  const pill = $('lensBar');
+  if (!pill || pill.classList.contains('hidden')) return;
+  const pr = pill.getBoundingClientRect();
+  if (!pr.height) return;
+  const sun = $('sunBar');
+  const sr = sun && !sun.classList.contains('hidden') ? sun.getBoundingClientRect() : null;
+  let left, top;
+  if (sr && sr.width > 0) {
+    left = Math.max(pr.width / 2 + 8, Math.min(window.innerWidth - pr.width / 2 - 8, sr.left + sr.width / 2));
+    top = sr.top - pr.height - 8;
+  } else {
+    left = window.innerWidth - pr.width / 2 - 12;
+    top = window.innerHeight - pr.height - 14 - (parseFloat(getComputedStyle(document.body).getPropertyValue('--safe-bottom')) || 0);
+  }
+  const bar = $('scaleBar');
+  const barOpen = !bar.classList.contains('hidden');
+  const br = barOpen ? bar.getBoundingClientRect() : null;
+  const key = `${Math.round(left)},${Math.round(top)},${barOpen ? Math.round(br.height) : 0}`;
+  if (key === placedAt) return;
+  placedAt = key;
+  Object.assign(pill.style, { left: `${left}px`, top: `${top}px`, bottom: 'auto' });
+  if (barOpen) {
+    // above the pill, and clear of the map's buttons beside it
+    const map = $('mapWrap');
+    const mr = map && !map.classList.contains('hidden') ? map.getBoundingClientRect() : null;
+    const above = Math.min(top, mr && mr.height ? mr.top - 6 : top);
+    Object.assign(bar.style, { top: `${Math.max(8, above - br.height - 8)}px`, bottom: 'auto' });
+  }
+}
+
 /** Wire the pill and the slider (once). */
 export function bindLens() {
   if (bound) return;
@@ -148,4 +190,5 @@ export function bindLens() {
   $('rngScale').addEventListener('input', () => { scaleByHand(fovOfSlider(Number($('rngScale').value))); poke(); });
   $('btnScaleLess').addEventListener('click', () => { scaleByHand(fovTimes(settings.vFovDeg, 1 / 1.01)); poke(); });
   $('btnScaleMore').addEventListener('click', () => { scaleByHand(fovTimes(settings.vFovDeg, 1.01)); poke(); });
+  window.addEventListener('resize', () => { placedAt = ''; placeLens(); });
 }

@@ -884,15 +884,16 @@ try {
     const { OrientationTracker } = await import('./js/sensors.js');
     const S = window.__skylinear, app = S.app;
     window.__truth = { yaw: 5, pitch: 0.8 };
-    S.align.frameSource = () => {
+    // (a near look asks for the part on screen at the zoom, a wide look for the whole picture: zoom 1)
+    S.align.frameSource = ({ zoom = app.zoom || 1, width = 320 } = {}) => {
       const cv = document.getElementById('view'), vw = cv.clientWidth, vh = cv.clientHeight;
-      const W = 320, H = Math.round(W * vh / vw);
+      const W = width, H = Math.round(W * vh / vw);
       // the real world: where the phone truly faces (no magnet pulls it), as the compass would draw it __truth off
       const t = app.tracker, real = new OrientationTracker();
       Object.assign(real, { alpha: window.__pose.alpha, beta: t.beta, gamma: t.gamma, alphaOffset: 0, declination: t.declination,
         manualYaw: window.__truth.yaw, manualPitch: window.__truth.pitch });
       // the camera's own field of view (__fovTrue, once set; until then the app's is right), enlarged by the pinch zoom
-      const focal = (vh / 2) / Math.tan((window.__fovTrue ?? S.settings.vFovDeg) / 2 * Math.PI / 180) * (app.zoom || 1);
+      const focal = (vh / 2) / Math.tan((window.__fovTrue ?? S.settings.vFovDeg) / 2 * Math.PI / 180) * zoom;
       const { y } = drawnRows(projectSkylinePoints(app.horizon, real.getBasis(), focal, vw, vh, 1), vw, W, 0);
       const img = new ImageData(W, H);
       for (let r = 0; r < H; r++) for (let x = 0; x < W; x++) {
@@ -927,6 +928,13 @@ try {
   ok(Math.abs(dragged.yaw - 7.5) > 1 && dragged.auto === 'paused', `a drag by hand moves it (${dragged.yaw.toFixed(1)}°) and Align by itself waits`);
   await arPage.waitForTimeout(1200);
   ok(Math.abs(await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw) - dragged.yaw) < 0.01, 'and leaves the drag alone while it waits');
+  // put right by hand, it stays put right: the camera sees the skyline clearly 4° away, and Align by itself
+  // does not take it there — it says so once, and the Align button would snap it
+  const told = await arPage.waitForFunction(() => [...document.querySelectorAll('#toasts .toast')].map(t => t.textContent).find(t => /tap ⌖ to snap them there/.test(t)) ?? false,
+    null, { timeout: 30000 }).then(h => h.jsonValue()).catch(() => null);
+  const afterHand = await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw);
+  ok(told && Math.abs(afterHand - dragged.yaw) < 0.01,
+    `after the drag the view stays where the hand put it (${afterHand.toFixed(2)}°), though the camera sees the skyline clearly elsewhere: “${told}”`);
   await arPage.click('#btnAlign');
   await arPage.waitForTimeout(200);
   ok(Math.abs(await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw) - 7.5) < 0.3, 'the Align button matches at once and puts it right');
@@ -950,7 +958,16 @@ try {
   const turned = ((pulled.heading - heldNow.heading + 540) % 360) - 180, byAlign = -(pulled.yaw - heldNow.yaw);
   ok(Math.abs(turned - byAlign) < 0.3 && Math.abs(byAlign) < 1 && Math.abs(Math.abs(pulled.off) - 12) < 1,
     `held, a magnet pulling the compass 12° does not move the view (it turned ${turned.toFixed(2)}°, Align by itself ${byAlign.toFixed(2)}° of that; the gyroscope turns it; the compass now disagrees by ${Math.abs(pulled.off).toFixed(1)}°)`);
-  // a compass 28° out, far beyond the edge search's ±15°: the puzzle finds it
+  // held where the Align button put it, the gyroscope's slow drift is followed: the real world 0.4° further,
+  // and clear fits within reach bring the view after it
+  await inApp(arPage, () => { window.__truth.yaw = 7.9; });
+  const drifted = await arPage.waitForFunction(() => {
+    const y = window.__skylinear.app.tracker.manualYaw;
+    return Math.abs(y - 7.9) < 0.12 ? y : false;
+  }, null, { timeout: 20000 }).then(h => h.jsonValue()).catch(() => null);
+  ok(drifted != null, `held where the Align button put it, a drift of 0.4° is followed by clear fits within reach (${drifted?.toFixed(2)}°)`);
+  // Reset lets go of the anchor and the hold; from there, a compass 35° out — beyond any near look — the puzzle finds by itself
+  await inApp(arPage, () => { window.__pull = 0; window.__skylinear.resetAlignment(); });
   await inApp(arPage, () => {
     window.__sawPuzzle = null;
     window.__pollPuzzle = setInterval(() => {
@@ -963,8 +980,8 @@ try {
   });
   await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 35.5) < 0.3, null, { timeout: 30000 });
   const far = await inApp(arPage, () => { clearInterval(window.__pollPuzzle); return window.__sawPuzzle; });
-  ok(far && Math.abs(far.yaw - 28) < 0.5,
-    `the real skyline 28° further round (the edge search reaches 15°): the puzzle fits it (${far?.yaw.toFixed(2)}°, on the ${far?.skyline} skyline, score ${far?.score?.toFixed(2)}, rival ${far?.distinct?.toFixed(2)}; ${far?.ms} ms a look: ${JSON.stringify(far?.timing)})`);
+  ok(far && Math.abs(far.yaw - 35.5) < 0.5,
+    `after Reset, the real skyline 35.5° round from where the compass says: the puzzle fits it (${far?.yaw.toFixed(2)}°, on the ${far?.skyline} skyline, score ${far?.score?.toFixed(2)}, rival ${far?.distinct?.toFixed(2)}; ${far?.ms} ms a look: ${JSON.stringify(far?.timing)})`);
   // what Align sees, drawn on request
   const seen = await inApp(arPage, () => {
     const s = window.__skylinear.align.seen;
@@ -987,6 +1004,14 @@ try {
   const kept = await inApp(arPage, () => ({ yaw: window.__skylinear.app.tracker.manualYaw, truth: window.__truth.yaw, place: window.__skylinear.align.learned.place ?? null, eye: window.__skylinear.app.eyeNudge ?? 0 }));
   ok(Math.abs(kept.yaw - kept.truth) < 0.5 && !kept.place && kept.eye === 0,
     `and the compass correction stays (${kept.yaw.toFixed(2)}°); standing where GPS says, the viewpoint is left where it is`);
+  // The zoom pill sits just above the timeline, centred on it — clear of the crosshair in the middle of the view
+  const pillAt = await inApp(arPage, () => {
+    const p = document.getElementById('lensBar').getBoundingClientRect(), b = document.getElementById('sunBar').getBoundingClientRect();
+    const v = document.getElementById('view'), cx = v.clientWidth / 2, cy = v.clientHeight / 2;
+    return { gap: b.top - p.bottom, dx: (p.left + p.right) / 2 - (b.left + b.right) / 2, overCross: cx >= p.left - 12 && cx <= p.right + 12 && cy >= p.top - 12 && cy <= p.bottom + 12 };
+  });
+  ok(pillAt.gap >= 4 && pillAt.gap <= 14 && Math.abs(pillAt.dx) < 3 && !pillAt.overCross,
+    `the zoom pill sits just above the timeline (${pillAt.gap.toFixed(0)} px over it, centred on it), clear of the crosshair`);
   // Zoom: a pinch enlarges the camera picture about its middle, and the drawn world with it
   const unzoomed = await inApp(arPage, () => ({ focal: window.__skylinear.focalPx(), zoom: window.__skylinear.app.zoom }));
   await inApp(arPage, () => {
@@ -1019,6 +1044,14 @@ try {
   await inApp(arPage, () => { window.__truth.yaw = 38.5; });
   await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 38.5) < 0.3, null, { timeout: 20000 });
   ok(true, 'zoomed in 2×, Align by itself still matches what the camera shows (the compass 3° further out: followed)');
+  // zoomed in, the Align button's wide look reads the whole camera picture, not just the part on screen
+  const wideZoomed = await inApp(arPage, () => {
+    document.getElementById('btnAlign').click();                      // (it matches at once: read what it saw before the next look)
+    return { ratio: window.__skylinear.align.seen.focal / window.__skylinear.focalPx(), yaw: window.__skylinear.app.tracker.manualYaw };
+  });
+  ok(Math.abs(wideZoomed.ratio - 0.5) < 0.01 && Math.abs(wideZoomed.yaw - 38.5) < 0.3,
+    `zoomed in 2×, the Align button reads the whole picture the camera takes (more skyline to match), and matches (${wideZoomed.yaw.toFixed(2)}°)`);
+  await inApp(arPage, () => window.__skylinear.resetAlignment());     // (it held the view there: let go again)
   await arPage.click('#btnZoom');
   ok(await inApp(arPage, () => window.__skylinear.app.zoom === 1 && document.getElementById('cam').style.transform === ''), 'a tap on the pill: back to 1×');
   // Scaled by hand: the ruler opens a slider; using it turns Auto scale off, and the skyline then leaves the scale alone
@@ -1063,8 +1096,9 @@ try {
   await arPage.click('#btnAlign');
   const btnRound = await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 60) < 0.3, null, { timeout: 8000 }).then(() => true).catch(() => false);
   ok(btnRound, `the Align button with the compass 160° out: no fit near, so it looks all the way round at once and turns the view there (${(await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw)).toFixed(2)}°)`);
-  await inApp(arPage, () => { window.__truth.yaw = 35.5; });           // back within the puzzle's reach, for what follows
-  await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 35.5) < 0.3, null, { timeout: 20000 });
+  // the button holds the view where it put it; let go, and with the world back within the puzzle's reach it finds it again
+  await inApp(arPage, () => { window.__skylinear.resetAlignment(); window.__truth.yaw = 35.5; });
+  await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 35.5) < 0.3, null, { timeout: 30000 });
   // Where you stand: this terrain has no hills close by to show parallax, so six sure fits are handed in as if
   // near hills had put you 8 m east of the fix and your eyes 3 m higher — the view is worked out again from there.
   const fix0 = await inApp(arPage, () => {

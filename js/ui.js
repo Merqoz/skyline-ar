@@ -807,19 +807,10 @@ export class UI {
     e.selDist.value = String(settings.maxDist);
     e.selDist2.value = String(settings.maxDist);
 
-    // the lines' scale by hand: Auto scale goes off (app/lens.js scaleByHand)
-    e.rngFov.oninput = () => {
-      if (this.onScaleByHand) { this.onScaleByHand(Number(e.rngFov.value)); return; }
-      settings.vFovDeg = Number(e.rngFov.value);
-      e.fovVal.textContent = `${settings.vFovDeg}°`;
-      saveSettings();
-      this.onSettingsChanged?.();
-    };
+    // the lines' scale by hand: Auto scale goes off (app/lens.js scaleByHand); the switch is Auto scale itself
+    e.rngFov.oninput = () => this.onScaleByHand?.(Number(e.rngFov.value));
     $('chkAutoScale').checked = settings.autoScale !== false;
-    $('chkAutoScale').onchange = () => {
-      if (this.onAutoScale) this.onAutoScale($('chkAutoScale').checked);
-      else { settings.autoScale = $('chkAutoScale').checked; saveSettings(); }
-    };
+    $('chkAutoScale').onchange = () => this.onAutoScale?.($('chkAutoScale').checked);
     e.chkLabels.onchange = () => {
       settings.showLabels = e.chkLabels.checked;
       saveSettings();

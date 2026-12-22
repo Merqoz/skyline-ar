@@ -507,13 +507,14 @@ button { cursor: pointer; }
 }
 
 /* ---------- the zoom and the lines' scale (app/lens.js) ----------
-   A pill above the dock, where the camera app keeps its zoom: the zoom
-   (sun-yellow when zoomed in), Auto scale with the Align button's lichen dot
-   while it is on, and the ruler that opens the hand-scale slider above it. */
+   A pill just above the timeline (lens.js placeLens puts it there, centred
+   on the sun bar), out of the middle of the view: the zoom (sun-yellow when
+   zoomed in), Auto scale with the Align button's lichen dot while it is on,
+   and the ruler that opens the hand-scale slider above it. */
 .lens {
   position: fixed; z-index: 20;
   left: 50%; transform: translateX(-50%);
-  bottom: calc(var(--dock-h) + 14px);
+  bottom: calc(var(--dock-h) + 10px);
   display: flex; align-items: stretch;
   padding: 3px;
   border-radius: 999px;

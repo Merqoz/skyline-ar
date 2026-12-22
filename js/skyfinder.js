@@ -2,27 +2,27 @@
 // Finding the real skyline in a camera picture, and how far the drawn one is
 // off: the matching step behind Align and Align by itself.
 //
-// What the field has learnt about this (silhouette matching against a terrain
-// model; skylines traced as one path by dynamic programming; edges sorted by
-// several clues rather than one) and how it is done here:
-//
-//   1. Look only where the skyline can be. The terrain model draws it; the
-//      compass and the tilt can only be so far off. Clouds higher up are
-//      never considered at all.
-//   2. Score every place in that band for "sky above, land below" from
-//      several clues at once: a change of brightness or colour across it;
-//      how sharp it is (a ridge is sharp, a cloud's edge soft); which way it
-//      goes (the sky is usually the lighter); smooth above, textured below.
-//   3. Match the whole drawn skyline against those scores, for every turn
-//      and tilt the error allows: one cloud or one tree cannot outvote the
-//      shape of the mountains.
-//   4. Near that match, trace the skyline as one connected line that follows
-//      the drawn shape (dynamic programming), and fit turn, tilt and roll to
-//      it, ignoring the columns that disagree.
-//   5. Say how sure it is: how much of the skyline agrees and how closely,
-//      whether another turn would have fitted nearly as well, and whether
-//      the skyline has the shape to tell turns apart at all (a flat sea
-//      horizon tells tilt, never turn).
+//   1. The line between sky and land, found across the whole picture on its
+//      own (skyLine): in each column the first step down from the sky,
+//      scored for "sky above, land below" from several clues at once —
+//      a change of brightness or colour, how sharp it is, which way it goes,
+//      smooth above and textured below (edgeMap) — and the clear steps below
+//      it as candidates (a cloud's top or base can come first). Trees are
+//      told from land by their jagged tops.
+//   2. The puzzle (puzzleMatch): the terrain's skyline slid over that line
+//      for every turn within reach, with the tilt that lays the most land on
+//      it, each column counting by whichever candidate fits and by how far
+//      its skyline is (distWeight: near hills, a few metres of GPS out, count
+//      little). The best turn must stand out from every other.
+//   3. When nothing fits near: the puzzle all the way round, at several
+//      scales of the drawn world (pickScaled).
+//   4. The precise fit (fitToLine): a small puzzle of its own near that
+//      answer, in each column the candidate nearest the skyline placed there
+//      (pickLine), then turn, tilt, roll — and the zoom and where you stand
+//      (fitPoseFull) — fitted robustly; with how sure it is: how much of the
+//      skyline agrees and how closely, whether another turn would have fitted
+//      nearly as well, and whether the skyline has the shape to tell turns
+//      apart at all (a flat sea horizon tells tilt, never turn).
 //
 // Pure functions on ImageData-shaped objects ({ data, width, height }): the
 // tests run them on made-up pictures without a browser.
@@ -59,9 +59,9 @@ export function planes(img, r0, r1) {
  * spans r…r + 1). Scores are relative to the picture: its strongest skyline-
  * like edges score 1, so they do not depend on exposure. snowFoot: an edge
  * just below a step up to something brighter counts for little (the foot of
- * a snow cap, for the edge search; skyLine, taking the first step from the
- * sky down and keeping the next ones too, does without — a white cloud
- * behind a ridge makes the same pattern).
+ * a snow cap). skyLine, taking the first step from the sky down and keeping
+ * the next ones too, does without — a white cloud behind a ridge makes the
+ * same pattern.
  */
 export function edgeMap(img, top, bottom, { snowFoot = true } = {}) {
   const W = img.width, H = img.height;
@@ -139,14 +139,6 @@ export function edgeMap(img, top, bottom, { snowFoot = true } = {}) {
   return { E, b0, b1, nb, W };
 }
 
-/** The edge score at column x and continuous row y (interpolated between boundaries). */
-export function edgeAt(map, x, y) {
-  const b = y - 1 - map.b0;
-  if (!(b >= 0) || b > map.nb - 1) return 0;
-  const k = Math.floor(b), f = b - k;
-  const i = k * map.W + x;
-  return k + 1 < map.nb ? map.E[i] * (1 - f) + map.E[i + map.W] * f : map.E[i];
-}
 
 /**
  * The drawn skyline, one row per column over a field wider than the picture
@@ -181,128 +173,7 @@ export function distWeight(d) {
   return 1 / (1 + (NEAR_M / Math.max(d, 1)) ** 2);
 }
 
-/**
- * Slide the drawn skyline over the edge scores: for every turn (s columns)
- * and tilt (p rows) within the allowed error, add up the scores along it.
- * Returns the best { s, p, score } with its share of the skyline (support),
- * and the best score found at any turn more than `apart` columns away
- * (rival) — near the best, the match is distinct; near the rival, it is not.
- */
-export function slideMatch(map, pred, W, { S, P, apart }) {
-  // Coarse: every other turn, tilt and column, at whole rows — on the map
-  // turned column-major so each column's scores are side by side.
-  const nb = map.nb, Et = new Float32Array(W * nb);
-  for (let k = 0; k < nb; k++) for (let x = 0; x < W; x++) Et[x * nb + k] = map.E[k * W + x];
-  const nP = Math.floor(P) + 1;                      // tilts −P, −P+2, … P
-  const acc = new Float32Array(nP);
-  const prof = new Map();
-  let coarse = { s: 0, p: 0, score: -1 };
-  for (let s = -S; s <= S; s += 2) {
-    acc.fill(0);
-    let wsum = 0;
-    for (let x = 0; x < W; x += 2) {
-      const i = x - s + pred.ext;
-      if (i < 0 || i >= pred.y.length) continue;
-      const yc = pred.y[i];
-      if (!Number.isFinite(yc)) continue;
-      const w = pred.w[i];
-      wsum += w;
-      const k0 = Math.round(yc - P) - 1 - map.b0;     // the boundary at tilt −P
-      const col = x * nb;
-      for (let j = 0, k = k0; j < nP; j++, k += 2) if (k >= 0 && k < nb) acc[j] += w * Et[col + k];
-    }
-    if (wsum <= 0) continue;
-    let top = -1, tj = 0;
-    for (let j = 0; j < nP; j++) if (acc[j] > top) { top = acc[j]; tj = j; }
-    top /= wsum;
-    prof.set(s, top);
-    if (top > coarse.score) coarse = { s, p: -P + 2 * tj, score: top };
-  }
-  const score = (s, p) => {
-    let acc = 0, wsum = 0;
-    for (let x = 0; x < W; x += 1) {
-      const yc = pred.at(x - s);
-      if (!Number.isFinite(yc)) continue;
-      const w = pred.weight(x - s);
-      wsum += w;
-      acc += w * edgeAt(map, x, yc + p);
-    }
-    return wsum > 0 ? acc / wsum : 0;
-  };
-  // fine: every turn and tilt around the best, scores between rows interpolated
-  let best = { s: coarse.s, p: coarse.p, score: -1 };
-  for (let s = coarse.s - 2; s <= coarse.s + 2; s++) {
-    for (let p = coarse.p - 2; p <= coarse.p + 2; p++) {
-      const v = score(s, p);
-      if (v > best.score) best = { s, p, score: v };
-    }
-  }
-  // a part of a column, from the scores either side of the best turn
-  const l = score(best.s - 1, best.p), r = score(best.s + 1, best.p), den = l - 2 * best.score + r;
-  const sFine = den < -1e-9 ? best.s + clamp(0.5 * (l - r) / den, -0.5, 0.5) : best.s;
-  // the rival on the same coarse grid as the best's own coarse score, like for like
-  let rival = 0;
-  for (const [s, v] of prof) if (Math.abs(s - coarse.s) > apart && v > rival) rival = v;
-  return { s: sFine, p: best.p, support: best.score, rival: coarse.score > 0 ? rival / coarse.score * best.score : 1 };
-}
 
-/**
- * Trace the skyline as one connected line within `band` rows of yHat (the
- * drawn skyline where the match put it), following its shape: a step away
- * from the drawn slope costs `lambda` per row. Columns where yHat is NaN
- * break the line. Returns rows (y, continuous) and each column's edge score.
- */
-export function traceSkyline(map, yHat, band, { lambda = 0.18, maxDev = 3 } = {}) {
-  const W = yHat.length;
-  const y = new Float32Array(W).fill(NaN), conf = new Float32Array(W);
-  const K = 2 * band + 1;
-  let x = 0;
-  while (x < W) {
-    while (x < W && !Number.isFinite(yHat[x])) x++;
-    const start = x;
-    while (x < W && Number.isFinite(yHat[x])) x++;
-    const end = x;                                   // [start, end)
-    if (end - start < 3) continue;
-    const n = end - start;
-    const acc = new Float32Array(n * K), from = new Int16Array(n * K);
-    const base = new Int32Array(n);
-    const eAt = (c, b) => {
-      const k = b - map.b0;
-      return k >= 0 && k < map.nb ? map.E[k * map.W + c] : 0;
-    };
-    for (let i = 0; i < n; i++) base[i] = Math.round(yHat[start + i] - 1) - band;
-    for (let k = 0; k < K; k++) acc[k] = eAt(start, base[0] + k);
-    for (let i = 1; i < n; i++) {
-      const slope = (yHat[start + i] - yHat[start + i - 1]);
-      for (let k = 0; k < K; k++) {
-        const b = base[i] + k;
-        let bestV = -Infinity, bestJ = 0;
-        // the rows a step away from the drawn slope (base rows are rounded, hence the +2)
-        for (let j = Math.max(0, k - maxDev - 2); j <= Math.min(K - 1, k + maxDev + 2); j++) {
-          const bp = base[i - 1] + j;
-          const dev = Math.abs((b - bp) - slope);
-          if (dev > maxDev + 0.5) continue;
-          const v = acc[(i - 1) * K + j] - lambda * dev;
-          if (v > bestV) { bestV = v; bestJ = j; }
-        }
-        acc[i * K + k] = (bestV === -Infinity ? -1e6 : bestV) + eAt(start + i, b);
-        from[i * K + k] = bestJ;
-      }
-    }
-    let k = 0;
-    for (let j = 1; j < K; j++) if (acc[(n - 1) * K + j] > acc[(n - 1) * K + k]) k = j;
-    for (let i = n - 1; i >= 0; i--) {
-      const c = start + i, b = base[i] + k;
-      const e0 = eAt(c, b), em = eAt(c, b - 1), ep = eAt(c, b + 1);
-      const den = em - 2 * e0 + ep;
-      const off = den < -1e-6 ? clamp(0.5 * (em - ep) / den, -0.5, 0.5) : 0;
-      y[c] = b + 1 + off;
-      conf[c] = e0;
-      if (i > 0) k = from[i * K + k];
-    }
-  }
-  return { y, conf };
-}
 
 /**
  * Fit turn s (columns), tilt p (rows) and roll q (rows per column) so that
@@ -1024,8 +895,12 @@ export function pickScaled(results, { minScore = 0.65, maxDistinct = 0.7, sameDe
  * in each column, the candidate nearest the drawn skyline placed there
  * (pickLine: the line as matched); then turn, tilt and roll fitted to that,
  * robustly, trees left out. featureless: the skyline was already found too
- * flat to tell turns by. The answer has alignToSkyline's shape, and the line
- * as matched (matched) for showing.
+ * flat to tell turns by (it also measures that itself: the drawn skyline's
+ * rise and fall where the land is). Returns { ok, yawOk, reason, yawDeg, pitchDeg,
+ * rollDeg, sigmaYawDeg, sigmaPitchDeg, rmsDeg, coverage, support, distinct,
+ * y, conf } — turn the drawn world by yawDeg (manualYaw += yawDeg) and tilt
+ * it by pitchDeg; ok: the tilt can be trusted, yawOk: the turn too — and the
+ * line as matched (matched) for showing.
  *
  * full: { cy, sigmaPosM, sigmaUpM, sigmaZoom } — with pred.geo, fit the
  * zoom and where you stand too (fitPoseFull; cy: the picture's middle row);
@@ -1077,10 +952,13 @@ export function fitToLine(line, pred, ppd, { maxShiftDeg = 3, featureless = fals
   // no more roll than a phone's own sense of level leaves (more: it has matched something else)
   const rollDeg = Math.atan(fit.q) * RAD;
   const tipped = Math.abs(rollDeg) > 2.5;
-  const yawOk = ok && !featureless && !tipped && Math.abs(fit.s) / ppd <= maxShiftDeg && fit.sigmaYawDeg <= 0.35 &&
+  // too flat to tell turns by (a sea horizon, a far low coast: under a fifth of a degree of rise and fall where
+  // the land is) — whoever calls; a clean picture of one fits its small wobbles at whatever turn
+  const flat = featureless || !(m.shape >= 0.2);
+  const yawOk = ok && !flat && !tipped && Math.abs(fit.s) / ppd <= maxShiftDeg && fit.sigmaYawDeg <= 0.35 &&
     m.distinct <= 0.8 && Math.abs(fit.s - s0) < 1.5 * ppd;
   const reason = !ok ? (fit.coverage < 0.35 ? 'covered' : 'noisy')
-    : !yawOk ? (featureless || fit.sigmaYawDeg > 0.35 ? 'featureless' : tipped ? 'noisy' : m.distinct > 0.8 ? 'ambiguous' : 'edge') : null;
+    : !yawOk ? (flat || fit.sigmaYawDeg > 0.35 ? 'featureless' : tipped ? 'noisy' : m.distinct > 0.8 ? 'ambiguous' : 'edge') : null;
   return {
     ok, yawOk, reason,
     yawDeg: fit.s / ppd, pitchDeg: fit.p / ppd, rollDeg,
@@ -1092,52 +970,3 @@ export function fitToLine(line, pred, ppd, { maxShiftDeg = 3, featureless = fals
   };
 }
 
-/**
- * The whole step: where is the real skyline, and how far is the drawn one
- * off? img: the camera picture at analysis size; pred: the drawn skyline
- * (predicted()); ppd: pixels per degree at that size. yawDeg / pitchDeg:
- * how far off the compass and the tilt may be.
- *
- * Returns { ok, yawOk, yawDeg, pitchDeg, rollDeg, sigmaYawDeg, sigmaPitchDeg,
- * rmsDeg, coverage, support, distinct, reason, y, conf } — turn the drawn
- * world by yawDeg (manualYaw += yawDeg) and tilt it by pitchDeg
- * (manualPitch += pitchDeg). ok: the tilt can be trusted; yawOk: the turn too.
- */
-export function alignToSkyline(img, pred, ppd, { yawDeg = 15, pitchDeg = 5 } = {}) {
-  const W = img.width;
-  const S = Math.max(2, Math.round(yawDeg * ppd)), P = Math.max(2, Math.round(pitchDeg * ppd));
-  let lo = Infinity, hi = -Infinity, have = 0;
-  for (let x = -S; x < W + S; x++) {
-    const y = pred.at(x);
-    if (Number.isFinite(y)) { lo = Math.min(lo, y); hi = Math.max(hi, y); if (x >= 0 && x < W) have++; }
-  }
-  const fail = (reason, extra = {}) => ({ ok: false, yawOk: false, reason, ...extra });
-  if (have < W * 0.3) return fail('no-skyline');
-  const map = edgeMap(img, lo - P - 2, hi + P + 3);
-  if (!map.nb) return fail('no-skyline');
-
-  const m = slideMatch(map, pred, W, { S, P, apart: Math.max(4, 1.5 * ppd) });
-  const distinct = m.support > 0 ? m.rival / m.support : 1;
-  if (m.support < 0.18) return fail('weak', { support: m.support, distinct });
-
-  const yHat = new Float32Array(W);
-  for (let x = 0; x < W; x++) yHat[x] = pred.at(x - m.s) + m.p;
-  const band = Math.max(4, Math.round(1.6 * ppd));
-  const { y, conf } = traceSkyline(map, yHat, band);
-  const fit = fitPose(y, conf, pred, ppd, m.s, m.p);
-  if (!fit) return fail('noisy', { support: m.support, distinct, y, conf });
-
-  // the best turn at the very end of the search: the real one may lie beyond it
-  const atEdge = Math.abs(m.s) > S - 3 || Math.abs(m.p) > P - 2;
-  const ok = fit.coverage >= 0.4 && fit.rmsDeg <= 0.4 && Math.abs(fit.p - m.p) < 1.2 * ppd && Math.abs(m.p) <= P - 2;
-  const yawOk = ok && !atEdge && distinct <= 0.86 && fit.sigmaYawDeg <= 0.35 && Math.abs(fit.s - m.s) < 1.2 * ppd;
-  const reason = !ok ? (fit.coverage < 0.4 ? 'covered' : Math.abs(m.p) > P - 2 ? 'edge' : 'noisy')
-    : !yawOk ? (atEdge ? 'edge' : fit.sigmaYawDeg > 0.35 ? 'featureless' : 'ambiguous') : null;
-  return {
-    ok, yawOk, reason,
-    yawDeg: fit.s / ppd, pitchDeg: fit.p / ppd, rollDeg: Math.atan(fit.q) * RAD,
-    sigmaYawDeg: fit.sigmaYawDeg, sigmaPitchDeg: fit.sigmaPitchDeg,
-    rmsDeg: fit.rmsDeg, coverage: fit.coverage, support: m.support, distinct,
-    y, conf,
-  };
-}

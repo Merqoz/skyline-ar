@@ -58,9 +58,6 @@ export function detectSkyEdge(img, band, { tol = 30, seed = 5, run = 3 } = {}) {
   };
   for (let x = 0; x < W; x++) {
     // the sky at the top of the band: its colour and how it changes per row
-    let r = 0, g = 0, b = 0;
-    for (let y = y0; y < y0 + seed; y++) { const i = (y * W + x) * 4; r += data[i]; g += data[i + 1]; b += data[i + 2]; }
-    r /= seed; g /= seed; b /= seed;
     const i0 = (y0 * W + x) * 4, i1 = ((y0 + seed - 1) * W + x) * 4;
     let dr = (data[i1] - data[i0]) / (seed - 1), dg = (data[i1 + 1] - data[i0 + 1]) / (seed - 1), db = (data[i1 + 2] - data[i0 + 2]) / (seed - 1);
     const lim = (v) => Math.max(-3, Math.min(3, v));

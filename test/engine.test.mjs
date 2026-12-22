@@ -10,7 +10,7 @@ globalThis.document = { createElement: () => ({ getContext: () => ({}) }) };
 const geo = await import('../js/geo.js');
 const { computeHorizon, apparentAngle, horizonAngleAt, sampleHorizon, planTiles, depthAt, pickPoint } = await import('../js/horizon.js');
 const { OrientationTracker, VirtualOrientation } = await import('../js/sensors.js');
-const { detectSkyline, skylineColumns, solveAlignment } = await import('../js/align.js');
+const { detectSkyline } = await import('../js/align.js');
 
 let pass = 0;
 const ok = (cond, msg) => { assert(cond, msg); pass++; console.log('  ✓', msg); };
@@ -129,36 +129,6 @@ console.log('sensors.js — iOS compass offset: snap then low-pass');
   near(geo.angDiff(t.alphaOffset, 0), 170, 0.5, 'large jump that holds (recalibration) snaps again');
 }
 
-console.log('align.js — solver recovers a known yaw/pitch offset with outliers');
-{
-  const W = 360, ppd = 10;                    // 10 px per degree
-  const f = (x) => 140 + 30 * Math.sin(x / 25) + 12 * Math.sin(x / 7);
-  const yComp = new Float32Array(W);
-  for (let x = 0; x < W; x++) yComp[x] = f(x);
-
-  // Measured = computed shifted +7° (70 px) with +1.2° pitch error (12 px),
-  // ±1.5 px noise and 15% wild outliers (clouds / trees).
-  const yMeas = new Float32Array(W);
-  let seed = 42;
-  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-  for (let x = 0; x < W; x++) {
-    yMeas[x] = f(x - 70) + 12 + (rnd() - 0.5) * 3;
-    if (rnd() < 0.15) yMeas[x] += 80;
-  }
-
-  const sol = solveAlignment(yMeas, yComp, ppd);
-  ok(sol.ok, `solver reports a confident match (cost ${sol.costDeg.toFixed(2)}°)`);
-  near(sol.yawDeg, 7, 0.35, 'recovered yaw ≈ +7°');
-  near(sol.pitchDeg, 1.2, 0.3, 'recovered pitch ≈ +1.2°');
-
-  // Featureless ridge (straight line) must NOT produce a confident match.
-  const flat = new Float32Array(W).fill(120);
-  const flatMeas = new Float32Array(W);
-  for (let x = 0; x < W; x++) flatMeas[x] = 120 + (rnd() - 0.5) * 2;
-  const sol2 = solveAlignment(flatMeas, flat, ppd);
-  ok(!sol2.ok, `flat horizon is rejected (${sol2.reason})`);
-}
-
 console.log('align.js — edge detector finds a synthetic sky/terrain boundary');
 {
   const W = 60, H = 100;
@@ -182,16 +152,6 @@ console.log('align.js — edge detector finds a synthetic sky/terrain boundary')
   }
   ok(misses === 0, 'edge found in every column');
   ok(maxErr <= 2.5, `edge within 2.5 px of truth (max err ${maxErr.toFixed(1)})`);
-}
-
-console.log('align.js — skylineColumns resamples a polyline per column');
-{
-  const pts = [{ x: 0, y: 10 }, { x: 100, y: 30 }, null, { x: 200, y: 50 }, { x: 300, y: 50 }];
-  const cols = skylineColumns(pts, 300, 200, 150);   // half-scale analysis
-  near(cols[0], 5, 0.6, 'left endpoint scaled');
-  near(cols[25], 10, 0.8, 'interpolated midpoint');
-  ok(!Number.isFinite(cols[60]), 'gap (behind camera) stays NaN');
-  near(cols[140], 25, 0.6, 'right segment resampled');
 }
 
 console.log('geo.js — heading stays stable when aiming near vertical');

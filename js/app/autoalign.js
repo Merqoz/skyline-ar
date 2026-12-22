@@ -13,7 +13,17 @@
 //
 // Locked, it looks only a few degrees either side and less often (the
 // compass drifts slowly); set aside more than once, or missing three times
-// in a row, it looks wide again.
+// in a row, it looks wide again. A first lock wants three clear fits in a
+// row that agree.
+//
+// Put right by hand — a drag, or the Align button — the view is anchored
+// there (anchorView): from then on Align by itself only follows the
+// gyroscope's slow drift, with clear fits (most of the land on the skyline,
+// closely) within a degree of where the hand put it (a little more as the
+// minutes pass), and never starts again from fits that agree with each
+// other somewhere else — a window bar, a cloud bank, a nearer ridge. If the
+// camera keeps seeing the skyline clearly elsewhere, it says so once (tap ⌖
+// to snap there). Reset, or the hold letting go, ends the anchor.
 //
 // How it looks (skyfinder.js): first the line between sky and land, found
 // across the whole picture on its own — in each column the first step down
@@ -22,9 +32,9 @@
 // fitted to that line like a puzzle piece over ±45° of compass error (and
 // the nearer skylines haze leaves, when the full one does not fit clearly),
 // each column by whichever candidate fits; then a precise fit of turn, tilt
-// and roll to the land of the line as matched. The edge search of before is
-// the last try. Every sure match is a known marker: the view is held to it,
-// and turning follows the gyroscope rather than the compass (sensors.js).
+// and roll to the land of the line as matched. Every sure match is a known
+// marker: the view is held to it, and turning follows the gyroscope rather
+// than the compass (sensors.js).
 //
 // alignHooks.skyModel is where a small sky-detection network can plug in
 // (ImageData → sky probability per pixel): the line is then read from it.
@@ -46,8 +56,9 @@
 // scaled to it. The Align button does the same at once when nothing fits
 // near, and turning Auto scale on measures the scale at once.
 //
-// Zoomed in (app/lens.js), the picture read is the part on screen
-// (captureFrame's crop): the analysis is the same at any zoom.
+// Zoomed in (app/lens.js), a near look reads the part on screen (at the
+// zoom's own detail: captureFrame's crop), a wide look and the search all
+// the way round the whole picture the camera takes (more skyline to match).
 // ---------------------------------------------------------------------------
 
 import { saveSettings, settings } from '../config.js';
@@ -55,7 +66,7 @@ import { DEG, clamp, destPoint, haversine, headingFromBasis, pitchFromBasis } fr
 import { compassWords } from '../details.js';
 import { OrientationTracker } from '../sensors.js';
 import { AlignFilter, captureFrame, drawnRows, seenAngles, turnBasis } from '../align.js';
-import { alignToSkyline, fitToLine, pickScaled, predicted, puzzleMatch, skyLine } from '../skyfinder.js';
+import { fitToLine, pickScaled, predicted, puzzleMatch, skyLine } from '../skyfinder.js';
 import { sampleHorizon, skylineWithin } from '../horizon.js';
 import { projectSkylinePoints } from '../renderer.js';
 import { $, app, camera, canvas, renderer, ui } from './state.js';
@@ -64,10 +75,22 @@ import { recomputeView } from './viewpoint.js';
 import { lensHooks, syncLens } from './lens.js';
 
 const FRAME_W = 320;            // the analysis picture's width
-const WIDE = { yaw: 15, pitch: 5 };        // the edge search's reach (the last try)
 const PUZZLE = { yaw: 45, pitch: 4 };      // the wide search's reach
 const HAZE_KM = [3, 6, 12];                // nearer skylines tried, for when haze hides the far ridges
-const PAUSE_AFTER_DRAG_MS = 8000;
+const PAUSE_AFTER_DRAG_MS = 3000;
+const SAVE_EXT_DEG = 15;                   // a saved frame's drawn skyline reaches this far beyond the picture
+// Put right by hand (or by the Align button): the anchor. Only clear fits (most of the land on the skyline,
+// closely) move the view from there, and only within reach of it — a degree, growing a quarter of a degree
+// a minute for the gyroscope's own drift — and never by starting again from fits that agree elsewhere.
+const ANCHOR = { yawVar: 0.2 ** 2, pitchVar: 0.15 ** 2, q: 0.002, qPitch: 0.001, reachDeg: 1, perMinDeg: 0.25,
+  pitchReachDeg: 0.8, pitchPerMinDeg: 0.15, minCoverage: 0.6, maxRmsDeg: 0.25, fine: 2.5,
+  peekEveryMs: 4000 };       // now and then a wide look — only to tell whether the camera sees the skyline clearly elsewhere
+// A first lock (nothing put right yet) wants three fits in a row that agree, each clear: a wide look's
+// puzzle answer that stands out, most of the land on the skyline.
+const FIRST = { minCoverage: 0.5, minScore: 0.45, maxDistinct: 0.65 };
+// Held to its markers, the view only starts again elsewhere on fits this clear (a near look whose true answer
+// lies beyond its reach can be sure of a wrong turn within it, the same one picture after picture).
+const CLEAR = { minCoverage: 0.75, maxRmsDeg: 0.15, maxDistinct: 0.5 };
 const MARKER_EVERY_MS = 20000;             // a lock that keeps agreeing adds a marker this often
 // The search all the way round, and over the scale: after three wide looks in a row see the skyline but fit
 // it nowhere, at most this often; the drawn world at each scale (its width × s), one scale a look.
@@ -79,8 +102,9 @@ const zoomKnown = (r) => Number.isFinite(r?.z) && Number.isFinite(r.sigmaZoom) &
 /** A heading difference within ±180°. */
 const wrap180 = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
 
-const yawF = new AlignFilter({ q: 0.02, agree: 0.8 });
+const yawF = new AlignFilter({ q: 0.02, agree: 0.8, initCount: 3 });
 const pitchF = new AlignFilter({ q: 0.01, agree: 0.6 });
+let anchor = null;               // { yaw, pitch, at, src, disagree, told }: where the hand (or the Align button) put the view
 let timer = 0, lastAt = 0, lastSensor = null, steadySince = 0, lastLock = 0, announced = false, busy = false;
 let misses = 0;                  // pictures in a row the near look could not match: three, and it looks wide again
 let wideMisses = 0;              // wide looks in a row that saw the skyline but fitted it nowhere: three, and it looks all the way round
@@ -132,17 +156,18 @@ function usable() {
 
 /**
  * Look at one picture: find the line between sky and land, fit the drawn
- * world to it — over ±45° when `wide` (the puzzle), else a few degrees round
+ * world to it — over ±45° when `wide` (the puzzle), else `near` degrees round
  * where it is — and say how far it is off, in the terms the view is corrected
- * in (manualYaw += yawDeg, manualPitch += pitchDeg).
+ * in (manualYaw += yawDeg, manualPitch += pitchDeg). focal: the picture's own
+ * (the whole camera picture's, or the zoomed part's).
  */
-function seeAndFit(img, basis, focal, vw, vh, ppd, wide) {
+function seeAndFit(img, basis, focal, vw, vh, ppd, wide, near = 4) {
   const W = img.width, k = W / vw;
   const heading = headingFromBasis(basis.f, basis.u), pitch = pitchFromBasis(basis.f);
   const halfFov = Math.atan((vw / 2) / focal) / DEG;
   const sets = skylines(app.horizon);
   // the rows the line can be in: the terrain's elevations within reach, with room for the tilt and for trees
-  const reach = wide ? PUZZLE.yaw : 5;
+  const reach = wide ? PUZZLE.yaw : near + 1;
   let elHi = -90, elLo = 90;
   for (let a = -halfFov - reach; a <= halfFov + reach; a += 0.5) {
     for (const st of sets) {
@@ -158,10 +183,11 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide) {
   const sky = alignHooks.skyModel ? alignHooks.skyModel(img) : null;
   const line = skyLine(img, { r0, r1, sky });
   tm.line = performance.now();
-  // what Align saw, for "Show what Align sees": the first step from the sky down, until a match picks among the candidates
+  // what Align saw, for "Show what Align sees": the first step from the sky down, until a match picks among
+  // the candidates — in view pixels at the picture's own focal length (the renderer scales it to the zoom shown)
   const show = (ln) => {
     alignHooks.seen = renderer.alignSeen = {
-      at: performance.now(),
+      at: performance.now(), focal,
       pts: Array.from(ln.y, (yy, x) => (Number.isFinite(yy) ? { x: (x + 0.5) / k, y: yy / k, tree: !!ln.tree[x] } : null)),
     };
   };
@@ -187,7 +213,7 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide) {
   // the precise fit: the drawn skyline drawn at the answer so far, fitted to the land of the line —
   // in each column the candidate that fits it (a ridge under a cloud's base, not the cloud)
   const b2 = dYaw || dPitch ? turnBasis(basis, dYaw, dPitch) : basis;
-  const fine = wide ? clamp((puzzle.width ?? 0) / 2 + 1.5, 2.5, 8) : 4;
+  const fine = wide ? clamp((puzzle.width ?? 0) / 2 + 1.5, 2.5, 8) : near;
   const ext = Math.ceil((fine + 1) * ppd) + 4;
   const rows = drawnRows(projectSkylinePoints(used.h, b2, focal, vw, vh, fine + 1), vw, W, ext);
   // the fuller fit: the zoom, and — on GPS in the camera view — where you stand, within the fix's accuracy
@@ -203,36 +229,35 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide) {
   return { ...fit, yawDeg: (fit.yawDeg ?? 0) - dYaw, pitchDeg: (fit.pitchDeg ?? 0) + dPitch, puzzle, skyline: used.id, wide, line, matched, timing };
 }
 
-/** The edge search of before (±15°), as the last try when the line could not be fitted. */
-function edgeSearch(img, basis, focal, vw, vh, ppd) {
-  const ext = Math.ceil(WIDE.yaw * ppd) + 4;
-  const pts = projectSkylinePoints(app.horizon, basis, focal, vw, vh, WIDE.yaw + 1);
-  const { y, w } = drawnRows(pts, vw, img.width, ext);
-  return { ...alignToSkyline(img, predicted(y, w, ext), ppd, { yawDeg: WIDE.yaw, pitchDeg: WIDE.pitch }), skyline: 'all', wide: true, edge: true };
+/**
+ * The picture to read, and its focal length: zoomed in, a near look reads
+ * the part on screen (at the zoom's own detail), a wide one the whole
+ * picture the camera takes (more skyline to match against).
+ */
+function grab(zoomed, W = FRAME_W) {
+  const vw = canvas.clientWidth, vh = canvas.clientHeight, zoom = app.zoom || 1, z = zoomed ? zoom : 1;
+  const img = alignHooks.frameSource ? alignHooks.frameSource({ zoom: z, width: W }) : captureFrame(camera.video, vw, vh, W, z);
+  return img && { img, vw, vh, z, focal: focalPx() / zoom * z };
 }
 
 /**
- * One picture, matched — wide (the puzzle, then the edge search of before
- * as the last try) or near where the view stands. Returns the result with
- * the manual corrections as they were when the picture was taken, or null.
+ * One picture, matched — wide (the puzzle over ±45°, on the whole camera
+ * picture) or near where the view stands (`near` degrees either way, on
+ * what is on screen). Returns the result with the manual corrections as they
+ * were when the picture was taken, or null.
  */
-function measure(wide) {
-  const vw = canvas.clientWidth, vh = canvas.clientHeight;
+function measure(wide, { near = 4 } = {}) {
   const tf = performance.now();
-  const img = alignHooks.frameSource ? alignHooks.frameSource() : captureFrame(camera.video, vw, vh, FRAME_W, app.zoom || 1);
-  if (!img) return null;
-  const focal = focalPx();
+  const g = grab(!wide);
+  if (!g) return null;
+  const { img, vw, vh, focal } = g;
   const ppd = focal * DEG * (img.width / vw);                 // px per degree at analysis scale
   const basis = app.tracker.getBasis();
   const base = { yaw0: app.tracker.manualYaw, pitch0: app.tracker.manualPitch, img, ppd, frameMs: Math.round(performance.now() - tf),
-    fov0: settings.vFovDeg, zoom: app.zoom || 1, pos0: app.pos ? { ...app.pos } : null, eye0: app.eyeNudge ?? 0,
+    fov0: settings.vFovDeg, zoom: g.z, pos0: app.pos ? { ...app.pos } : null, eye0: app.eyeNudge ?? 0,
     onGps: app.mode === 'ar' && !app.devPos && !app.noGpsHold };
   const t0 = performance.now();
-  let r = seeAndFit(img, basis, focal, vw, vh, ppd, wide);
-  if (wide && !r.yawOk) {
-    const old = edgeSearch(img, basis, focal, vw, vh, ppd);
-    if (old.yawOk || (old.ok && !r.ok)) r = { ...old, line: r.line, matched: r.matched, puzzle: r.puzzle };
-  }
+  const r = seeAndFit(img, basis, focal, vw, vh, ppd, wide, near);
   return { ...r, ...base, ms: Math.round(performance.now() - t0) };
 }
 
@@ -289,15 +314,16 @@ function setFov(fov, why) {
 
 /**
  * Four or more views that agree closely on a field of view a degree (or
- * 1.5%) or more from the one in use: take it — while Auto scale is on. Scaled
- * by hand, the hand's choice stays (the views are still kept, for when Auto
- * is turned on again).
+ * 1.5%) or more from the one in use — or eight on half a degree (0.6%), once
+ * it is close: take it — while Auto scale is on. Scaled by hand, the hand's
+ * choice stays (the views are still kept, for when Auto is turned on again).
  */
 function settleFov() {
   if (fovSeen.length < 4 || settings.autoScale === false) return;
   const fov = wmean(fovSeen, 'fov', 'w'), sd = spread(fovSeen.map(o => o.fov), fov);
-  const old = settings.vFovDeg;
-  if (sd > 2 || sd / Math.sqrt(fovSeen.length) > 0.4 || Math.abs(fov - old) < Math.max(1, 0.015 * old)) return;
+  const old = settings.vFovDeg, n = fovSeen.length;
+  const enough = n >= 8 ? Math.max(0.5, 0.006 * old) : Math.max(1, 0.015 * old);
+  if (sd > 2 || sd / Math.sqrt(n) > 0.4 || Math.abs(fov - old) < enough) return;
   setFov(fov, 'fits');
   if (!fovTold) {
     fovTold = true;
@@ -345,6 +371,78 @@ export function forgetPlace({ back = false } = {}) {
 const yawVar = (r) => Math.max(0.15, r.sigmaYawDeg, 0.7 * r.rmsDeg) ** 2;
 const pitchVar = (r) => Math.max(0.12, r.sigmaPitchDeg, 0.7 * r.rmsDeg) ** 2;
 
+// ---- put right by hand: the anchor ----
+
+/**
+ * The view was just put on the real skyline — by a drag ('hand') or the
+ * Align button ('align'): keep it there. From now Align by itself only
+ * follows the gyroscope's slow drift: clear fits within reach of this
+ * (ANCHOR), never a jump to a fit that agrees with itself somewhere else
+ * (a window bar, a cloud bank, a nearer ridge). Reset lets go.
+ */
+export function anchorView(src = 'hand') {
+  const t = app.tracker;
+  if (!(t instanceof OrientationTracker)) return;
+  anchor = { yaw: t.manualYaw, pitch: t.manualPitch, at: performance.now(), src, disagree: [], told: false };
+  anchorFilters();
+  job = null; wideMisses = 0; misses = 0;
+}
+
+function anchorFilters() {
+  yawF.reset(anchor.yaw, ANCHOR.yawVar);
+  pitchF.reset(anchor.pitch, ANCHOR.pitchVar);
+  yawF.q = ANCHOR.q; pitchF.q = ANCHOR.qPitch;
+  yawF.allowReset = false; pitchF.allowReset = false;
+}
+
+function dropAnchor() {
+  anchor = null;
+  yawF.q = 0.02; pitchF.q = 0.01;
+  yawF.allowReset = true; pitchF.allowReset = true;
+}
+
+/** How far from the anchor a fit may still move the view, now: a degree, and more as the gyroscope drifts. */
+const anchorReach = (now, base, perMin) => base + perMin * Math.max(0, now - anchor.at) / 60000;
+
+/**
+ * A fit while anchored: taken only if clear and within reach (the estimate
+ * stays within reach too). Clear fits that keep agreeing elsewhere are told
+ * about once — tap ⌖ to snap there — never taken by themselves.
+ */
+function anchoredUpdate(r, zYaw, now) {
+  if (!(r.coverage >= ANCHOR.minCoverage && r.rmsDeg <= ANCHOR.maxRmsDeg && (r.distinct ?? 0) <= 0.7)) return 'skip';
+  const reach = anchorReach(now, ANCHOR.reachDeg, ANCHOR.perMinDeg);
+  const off = wrap180(zYaw - anchor.yaw);
+  if (Math.abs(off) > reach) { noteDisagreement(off, r); return 'reject'; }
+  anchor.disagree.length = 0;
+  const verdict = yawF.update(anchor.yaw + off, yawVar(r));
+  if (yawF.x != null) yawF.x = anchor.yaw + clamp(yawF.x - anchor.yaw, -reach, reach);
+  // the tilt, likewise
+  const pReach = anchorReach(now, ANCHOR.pitchReachDeg, ANCHOR.pitchPerMinDeg);
+  const zp = r.pitch0 + r.pitchDeg;
+  if (Math.abs(zp - anchor.pitch) <= pReach) pitchF.update(zp, pitchVar(r));
+  if (pitchF.x != null) pitchF.x = anchor.pitch + clamp(pitchF.x - anchor.pitch, -pReach, pReach);
+  return verdict;
+}
+
+function noteDisagreement(off, r) {
+  if (anchor.told || !clearFit(r) || (r.wide && !(r.puzzle?.score >= 0.6 && r.puzzle?.distinct <= 0.5))) return;
+  const d = anchor.disagree;
+  d.push(off);
+  if (d.length > 3) d.shift();
+  if (d.length < 3 || Math.max(...d) - Math.min(...d) > 0.5) return;
+  anchor.told = true;
+  const deg = Math.abs(d.reduce((a, b) => a + b, 0) / d.length);
+  ui.toast(`The camera sees the skyline ${deg.toFixed(1)}° from where the lines are put — tap ⌖ to snap them there.`, { ttl: 6000 });
+}
+
+/** A fit clear enough to count towards starting again elsewhere while the view is held. */
+const clearFit = (r) => r.coverage >= CLEAR.minCoverage && r.rmsDeg <= CLEAR.maxRmsDeg && (r.distinct ?? 1) <= CLEAR.maxDistinct;
+
+/** A first lock wants a clear fit: most of the land on the skyline, and (a wide look) a puzzle answer that stands out. */
+const firstLockOk = (r) => r.coverage >= FIRST.minCoverage &&
+  (!r.wide || (r.puzzle && r.puzzle.score >= FIRST.minScore && r.puzzle.distinct <= FIRST.maxDistinct));
+
 // ---- the search all the way round, and over the scale ----
 
 /** Enough of the line between sky and land found to search with (land, not trees, in a share of the columns)? */
@@ -362,10 +460,10 @@ function lineUsable(line) {
  * best of them checked by the usual look at that turn and scale (finishJob).
  */
 function startJob({ yawRange = 180, why = 'auto' } = {}) {
-  const vw = canvas.clientWidth, vh = canvas.clientHeight;
-  const img = alignHooks.frameSource ? alignHooks.frameSource() : captureFrame(camera.video, vw, vh, FRAME_W, app.zoom || 1);
-  if (!img) return null;
-  const t = app.tracker, focal = focalPx(), basis = t.getBasis();
+  const g = grab(false);                        // the whole camera picture, whatever the zoom
+  if (!g) return null;
+  const { img, vw, vh, focal } = g;
+  const t = app.tracker, basis = t.getBasis();
   const heading = headingFromBasis(basis.f, basis.u), pitch = pitchFromBasis(basis.f);
   const halfFov = Math.atan((vw / 2) / focal) / DEG;
   // the rows the line can be in: every elevation the skyline reaches within reach (all round), with room for the scale
@@ -383,7 +481,7 @@ function startJob({ yawRange = 180, why = 'auto' } = {}) {
   const line = skyLine(img, { r0, r1, sky: alignHooks.skyModel ? alignHooks.skyModel(img) : null });
   return {
     img, line, basis, focal, vw, vh, halfFov, yawRange, why,
-    yaw0: t.manualYaw, pitch0: t.manualPitch, fov0: settings.vFovDeg, zoom: app.zoom || 1,
+    yaw0: t.manualYaw, pitch0: t.manualPitch, fov0: settings.vFovDeg, zoom: g.z,
     pos0: app.pos ? { ...app.pos } : null, eye0: app.eyeNudge ?? 0, onGps: app.mode === 'ar' && !app.devPos && !app.noGpsHold,
     touched: app.alignTouchedAt ?? null,
     scales: settings.autoScale !== false ? CIRCLE.scales : [1],
@@ -440,15 +538,19 @@ function runJobNow(opts) {
  */
 function takeFound(r) {
   const t = app.tracker;
-  const turnedDeg = wrap180(r.yawDeg);
-  t.manualYaw = wrap180(r.yaw0 + r.yawDeg);
-  t.manualPitch = clamp(r.pitch0 + r.pitchDeg, -10, 10);
-  yawF.reset(t.manualYaw, yawVar(r));
-  pitchF.reset(t.manualPitch, pitchVar(r));
-  lastLock = performance.now();
-  misses = 0; wideMisses = 0; announced = true;
-  if (r.skyline) lastSkyline = r.skyline;
-  t.addMarker('align', headingNow());
+  // the scale measured while the view is held where the hand put it: the scale only, the view stays
+  const keepTurn = !!anchor && r.search?.why === 'scale';
+  const turnedDeg = keepTurn ? 0 : wrap180(r.yawDeg);
+  if (!keepTurn) {
+    t.manualYaw = wrap180(r.yaw0 + r.yawDeg);
+    t.manualPitch = clamp(r.pitch0 + r.pitchDeg, -10, 10);
+    yawF.reset(t.manualYaw, yawVar(r));
+    pitchF.reset(t.manualPitch, pitchVar(r));
+    lastLock = performance.now();
+    misses = 0; wideMisses = 0; announced = true;
+    if (r.skyline) lastSkyline = r.skyline;
+    t.addMarker('align', headingNow());
+  }
   let scaled = null;
   const zSure = zoomKnown(r);
   const fov = 2 * Math.atan(Math.tan((r.fov0 / 2) * DEG) / (zSure ? r.z : 1)) / DEG;
@@ -465,9 +567,18 @@ function takeFound(r) {
   return { turnedDeg, scaled };
 }
 
-/** A search found the skyline: take it, and say so. */
+/**
+ * A search found the skyline: take it, and say so. Asked for (the Align
+ * button), the view is then held there as after a drag. Held where the hand
+ * put it, a scale search's fit must lie within reach of that to count.
+ */
 function foundBySearch(r) {
+  if (anchor && r.search?.why === 'scale' && Math.abs(wrap180(r.yaw0 + r.yawDeg - anchor.yaw)) > anchorReach(performance.now(), ANCHOR.reachDeg, ANCHOR.perMinDeg)) {
+    ui.toast('Auto scale is on: the lines are scaled to the skyline as soon as it shows clearly.', { ttl: 4000 });
+    return;
+  }
   const { turnedDeg, scaled } = takeFound(r);
+  if (r.search?.why === 'button') anchorView('align');
   const sc = scaled ? ` Lines scaled to ${scaled.to}° (they were ${scaled.from}°).` : '';
   if (r.search?.why === 'scale') {
     ui.toast(scaled ? `Lines scaled to the skyline: field of view ${scaled.to}° (it was ${scaled.from}°).`
@@ -536,15 +647,21 @@ function steady(now) {
 function tick() {
   const now = performance.now();
   if (settings.autoAlign === false || !usable()) { setState('off'); lastSensor = null; return; }
+  const t = app.tracker;
+  if (anchor && !t.held) dropAnchor();          // the hold let go (a gap in the readings, old markers): so does the anchor
   if (now - (app.alignTouchedAt ?? -1e9) < PAUSE_AFTER_DRAG_MS) {
     setState('paused');
-    // the drag is the new starting point
-    yawF.reset(app.tracker.manualYaw, 0.6);
-    pitchF.reset(app.tracker.manualPitch, 0.4);
-    yawF.locked = false; pitchF.locked = false;
+    // the hand is at it: start again from wherever it leaves the view
+    if (anchor) { anchor.yaw = t.manualYaw; anchor.pitch = t.manualPitch; anchorFilters(); }
+    else {
+      yawF.reset(t.manualYaw, 0.6);
+      pitchF.reset(t.manualPitch, 0.4);
+      yawF.locked = false; pitchF.locked = false;
+    }
     job = null; wideMisses = 0;
     return;
   }
+  if (anchor) job = null;                       // put right by hand: no searching elsewhere
   // a search all the way round under way: the picture first, then one scale a look, then the check
   if (job) {
     if (job.touched !== (app.alignTouchedAt ?? null)) job = null;       // a drag took over
@@ -577,29 +694,43 @@ function tick() {
   const dt = (now - lastAt) / 1000;
   lastAt = now;
   yawF.predict(dt); pitchF.predict(dt);
-  // locked and agreeing: look near; otherwise — or after three misses near — look wide (the puzzle)
-  const near = yawF.locked && yawF.out.length === 0 && misses < 3;
+  // put right by hand: near, a little either way — and now and then wide, only to tell whether the camera sees
+  // the skyline clearly elsewhere; locked and agreeing: near; otherwise — or after three misses near — wide (the puzzle)
+  const peek = !!anchor && now - (anchor.peekAt ?? anchor.at) >= ANCHOR.peekEveryMs;
+  if (peek) anchor.peekAt = now;
+  const near = !peek && (!!anchor || (yawF.locked && yawF.out.length === 0 && misses < 3));
   busy = true;
   let r = null;
-  try { r = measure(!near); } catch (e) { console.warn('[SkylineAR] align by itself:', e); }
+  try { r = measure(!near, anchor && near ? { near: ANCHOR.fine } : {}); } catch (e) { console.warn('[SkylineAR] align by itself:', e); }
   busy = false;
   alignHooks.last = r && strip(r, now);
   if (!r) return;
-  misses = r.yawOk ? 0 : near ? misses + 1 : misses;
+  misses = r.yawOk ? 0 : near && !anchor ? misses + 1 : misses;
   // wide looks that see the skyline but fit it nowhere within reach: three in a row, and it looks all the way round
-  if (!near) {
+  if (!near && !anchor) {
     wideMisses = r.yawOk ? 0 : lineUsable(r.line) && !['covered', 'no-skyline', 'featureless'].includes(r.reason) ? wideMisses + 1 : wideMisses;
     if (wideMisses >= CIRCLE.afterMisses && now - lastJobAt >= CIRCLE.everyMs) {
       wideMisses = 0; lastJobAt = now;
       job = { pending: { yawRange: 180, why: 'auto' }, touched: app.alignTouchedAt ?? null };
     }
   }
-  try { learnFrom(r); } catch (e) { console.warn('[SkylineAR] align: learning', e); }
-  if (r.ok) pitchF.update(r.pitch0 + r.pitchDeg, pitchVar(r));
   // the measured turn, on the filter's side of ±180°
   const zYaw = r.yaw0 + r.yawDeg, zNear = yawF.x != null ? yawF.x + wrap180(zYaw - yawF.x) : wrap180(zYaw);
-  const verdict = r.yawOk ? yawF.update(zNear, yawVar(r)) : 'skip';
-  if (verdict === 'init' || verdict === 'accept' || verdict === 'reset') {
+  let verdict = 'skip';
+  if (r.yawOk) {
+    if (anchor) verdict = anchoredUpdate(r, zNear, now);
+    else if (!yawF.locked) verdict = firstLockOk(r) ? yawF.update(zNear, yawVar(r)) : 'skip';
+    else if (yawF.inGate(zNear, yawVar(r)) || !t.held || clearFit(r)) verdict = yawF.update(zNear, yawVar(r));
+  }
+  const took = verdict === 'init' || verdict === 'accept' || verdict === 'reset';
+  if (!anchor) {
+    // the tilt: from the same fits as the turn (a new lock starts it there); a flat horizon levels it on its own
+    if (verdict === 'init' || verdict === 'reset') pitchF.reset(r.pitch0 + r.pitchDeg, pitchVar(r));
+    else if (verdict === 'accept' || (r.ok && r.reason === 'featureless')) pitchF.update(r.pitch0 + r.pitchDeg, pitchVar(r));
+  }
+  // what the fits say about the field of view and where you stand: only from fits the view was moved by
+  if (took) { try { learnFrom(r); } catch (e) { console.warn('[SkylineAR] align: learning', e); } }
+  if (took) {
     lastLock = now;
     if (r.skyline) lastSkyline = r.skyline;
     // a known marker: on a new lock, and now and then while it keeps agreeing
@@ -636,6 +767,7 @@ export function easeAlign(dt) {
 
 /** Forget what it has learnt (the alignment was reset, or the view left the camera). */
 export function resetAutoAlign() {
+  dropAnchor();
   yawF.reset(); pitchF.reset();
   lastAt = 0; lastSensor = null; steadySince = 0; lastLock = 0; misses = 0;
   wideMisses = 0; job = null; lastJobAt = -1e9;
@@ -655,8 +787,7 @@ export function alignNow() {
   if (r.yawOk) {
     t.manualYaw = wrap180(r.yaw0 + r.yawDeg);
     t.manualPitch = clamp(r.pitch0 + r.pitchDeg, -10, 10);
-    yawF.reset(t.manualYaw, yawVar(r));
-    pitchF.reset(t.manualPitch, pitchVar(r));
+    anchorView('align');                         // asked for: held there, as a drag would be
     lastLock = performance.now();
     if (r.skyline) lastSkyline = r.skyline;
     t.addMarker('align', headingNow());
@@ -701,28 +832,29 @@ export function alignNow() {
 }
 
 /**
- * Save what Align sees, for tuning it: the camera picture (at twice the
- * analysis size), the drawn skyline, the pose and the match, in one JSON file.
+ * Save what Align sees, for tuning it: the whole camera picture (at twice
+ * the analysis size, whatever the zoom), the drawn skyline, the pose and the
+ * match, in one JSON file.
  */
 export function saveAlignFrame() {
   if (!usable()) { ui.toast('Open the camera view first, and point it at the mountains.', { ttl: 3500 }); return; }
-  const vw = canvas.clientWidth, vh = canvas.clientHeight;
-  const big = alignHooks.frameSource ? alignHooks.frameSource() : captureFrame(camera.video, vw, vh, FRAME_W * 2, app.zoom || 1);
+  const g = grab(false, FRAME_W * 2);
   const r = measure(true);
-  if (!big || !r) { ui.toast('Camera frame not ready — try again.', { ttl: 3000 }); return; }
+  if (!g || !r) { ui.toast('Camera frame not ready — try again.', { ttl: 3000 }); return; }
+  const { img: big, vw, vh, focal } = g;
   const cv = document.createElement('canvas');
   cv.width = big.width; cv.height = big.height;
   cv.getContext('2d').putImageData(big, 0, 0);
-  const focal = focalPx();
   const basis = app.tracker.getBasis();
-  const pts = projectSkylinePoints(app.horizon, basis, focal, vw, vh, WIDE.yaw + 1);
-  const ext = Math.ceil(WIDE.yaw * r.ppd) + 4;
+  const pts = projectSkylinePoints(app.horizon, basis, focal, vw, vh, SAVE_EXT_DEG + 1);
+  const ext = Math.ceil(SAVE_EXT_DEG * r.ppd) + 4;
   const rows = drawnRows(pts, vw, FRAME_W, ext);
   const round = (a) => Array.from(a, v => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null));
   const t = app.tracker;
   const doc = {
-    kind: 'skylinear-align-frame', version: 2, at: new Date().toISOString(),
-    position: app.pos, view: { width: vw, height: vh, vFovDeg: settings.vFovDeg, zoom: app.zoom || 1, focal, autoScale: settings.autoScale !== false },
+    kind: 'skylinear-align-frame', version: 3, at: new Date().toISOString(),
+    position: app.pos, view: { width: vw, height: vh, vFovDeg: settings.vFovDeg, zoom: app.zoom || 1, focal, autoScale: settings.autoScale !== false,
+      anchor: anchor ? { src: anchor.src, yaw: anchor.yaw, pitch: anchor.pitch, ageS: Math.round((performance.now() - anchor.at) / 1000) } : null },
     device: { phone: app.phone ?? null, camera: camera.info ? { ...camera.info, ids: undefined } : null,
       screen: { width: screen.width, height: screen.height, dpr: devicePixelRatio }, userAgent: navigator.userAgent },
     pose: { heading: app.lastResult?.heading, pitch: app.lastResult?.pitch, alpha: t.alpha, beta: t.beta, gamma: t.gamma,
@@ -741,7 +873,7 @@ export function saveAlignFrame() {
       ms: r.ms, frameMs: r.frameMs, timing: r.timing ?? null,
       zoom: r.z ?? null, sigmaZoom: r.sigmaZoom ?? null, standM: r.E != null ? { east: r.E, north: r.N, up: r.U, sigma: r.sigmaPosM, sigmaUp: r.sigmaUpM } : null,
       nearCols: r.nearCols ?? null, farCols: r.farCols ?? null,
-      edgeSearch: !!r.edge, puzzle: r.puzzle ?? null, traced: r.y ? round(r.y) : null },
+      puzzle: r.puzzle ?? null, traced: r.y ? round(r.y) : null },
     image: cv.toDataURL('image/jpeg', 0.92),
   };
   const blob = new Blob([JSON.stringify(doc)], { type: 'application/json' });

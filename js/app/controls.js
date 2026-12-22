@@ -13,7 +13,7 @@ import { recomputeView, setEye, stepTo } from './viewpoint.js';
 import { openPoiDraft, openPoiForEdit, placeFromScreen, setPlacing } from './points.js';
 import { askPeek, dismissPeek, openDetail, summitFor } from './cards.js';
 import { closeDevMap, devMap, devMapOpen, openDevMap, syncMapChrome } from './bigmap.js';
-import { forgetPlace, resetAutoAlign } from './autoalign.js';
+import { anchorView, forgetPlace, resetAutoAlign } from './autoalign.js';
 import { fovTimes, scaleBarOpen, scaleByHand, setZoom } from './lens.js';
 
 // Set up once: a second session (after ✕) reuses these. Without the guard,
@@ -233,6 +233,7 @@ export function startGestures() {
       calDragged = false;
       const first = !app.tracker.held;
       app.tracker.addMarker('hand', app.lastResult?.heading ?? null);
+      anchorView('hand');          // Align by itself keeps it there: only small, clear corrections from now
       if (first && !handHoldTold) {
         handHoldTold = true;
         ui.toast('Held where you put it: turning now follows the phone’s gyroscope, not the compass. Double-tap to let the compass lead again.', { ttl: 5000 });
