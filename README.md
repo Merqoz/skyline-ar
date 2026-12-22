@@ -55,6 +55,7 @@ skyline-ar/
 │   │   ├── skymask.js      the sky model in the app: pictures to its worker, its latest answer laid onto the picture Align reads
 │   │   ├── collect.js      collecting frames for the sky model, shared as one zip
 │   │   ├── aipanel.js      the sky model's rows in Settings, and its tint in Show what Align sees
+│   │   ├── remember.js     the compass correction kept where you stand, for the next time there
 │   │   ├── lens.js         pinch zoom, the lines' scale: Auto scale, the hand-scale slider, the pill above the timeline
 │   │   ├── trafficui.js    live traffic's settings, status and side notes
 │   │   ├── onscreen.js     the tag beside the crosshair and the side notes for names: their buttons and switches
@@ -153,6 +154,7 @@ skyline-ar/
     ├── skyfinder.test.mjs    the real skyline in made-up camera pictures (clouds, snow, haze, trees, dusk, a storm, a flat sea), found and fitted the way Align does; Align by itself's filter, its first lock and its anchor; the drawn skyline per column, 32 checks
     ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord, 54 checks
     ├── device.test.mjs       the phone and its cameras: lenses, the cameras a phone lists, which iPhone a screen and its cameras point to, the lines Settings shows, 20 checks
+    ├── remember.test.mjs     the compass correction kept where you stand: found again within 50 m (more on a poor fix), not further or after 30 days, one per place, forgotten on Reset, storage that fails, 15 checks
     ├── skymodel.test.mjs     the sky model: the network in JavaScript against the training code's own numbers, pictures of any size, the line only where sky meets land (not behind a window bar or a lamp) and on the picture's own edge, an answer laid onto a later, turned or zoomed picture, the zip, 23 checks
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, the times along a whole path, 168 checks
@@ -180,7 +182,8 @@ skyline-ar/
                               where the fits put you and back again on Reset, shows what it sees, saves a frame
                               for tuning, switches the sky model on (its worker reads the camera picture, Align's
                               line comes from its answer, the view is tinted with it) and collects frames for
-                              it, shared as one zip; islands on a second coast: main ones, one named where it is
+                              it, shared as one zip; keeps the compass correction where you stand (Reset forgets
+                              it, the next session there starts from it); islands on a second coast: main ones, one named where it is
                               seen, the crosshair on its slope, every island on a switch
                               (npm run test:browser). Its camera films a made-up mountain view
                               (browser/camera-picture.mjs) rather than Chromium's green test picture.
@@ -490,6 +493,14 @@ calibration state). That's why every app like this needs a nudge:
   sensor readings, or half an hour without a new marker (a gyroscope drifts
   slowly; while Align by itself sees the skyline it corrects that as it
   goes).
+- **The correction is remembered where you stand.** Indoors by a window
+  or near steel, a phone's compass can be far out — 95° by one window on
+  Herøy — and out by much the same each time you come back. So the
+  correction your hand, the ⌖ button or Align by itself last found within
+  50 m (more when the GPS fix is unsure, up to 100 m) is kept on the phone
+  for 30 days, and the next time the camera view opens there it starts
+  from it (a note says so); Align fine-tunes it from there instead of
+  searching all the way round. Reset forgets it for that place.
 - **Put right by hand, it stays put right.** A drag that lines the view up
   — or a match from the ⌖ button — anchors it there. From then on Align by
   itself only follows the gyroscope's slow drift: with clear fits (most of
@@ -1312,9 +1323,18 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    columns, the old finder's in 13% — but it also lays a line on something
    else more often (51% of the columns against 30%; chiefly dark or sunlit
    clouds it takes for land), where the old finder more often finds nothing.
-   So it stays a switch for now; frames collected in the field — labelled by
-   the terrain itself where the view was put right by hand — are what it
-   learns from next.
+   On the author's own window photos it does what it was made for: with
+   window bars, a lamp and reflections drawn over them, on the two photos
+   it never trained on, its line is on the ridge in 76% of the columns
+   (the old finder's in 23%) and on something else in 10% (the old finder's
+   in 46%), against where the teacher's agreed sky ends. So it stays a
+   switch for now — on for a window, off where the old finder does well —
+   and frames collected in the field, labelled by the terrain itself where
+   the view was put right by hand, are what it learns from next. (Trained
+   harder on cloudy scenes — `make_scenes.py … cloudy`, `train.py --data2`
+   — it lost far ridges at dusk: a thin dark range on the horizon and a
+   dark cloud bank just above it look too much alike at this size. That
+   model was not kept.)
 
    That edge search only reaches 15°, and only near where the skyline is
    drawn. In the field, beside a car, the compass was out by more than that,
@@ -1656,9 +1676,9 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1790 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, integration
+npm test        # ~1805 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 168 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 170 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ### Making the sky model

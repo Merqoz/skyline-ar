@@ -13,7 +13,7 @@ import { recomputeView, setEye, stepTo } from './viewpoint.js';
 import { openPoiDraft, openPoiForEdit, placeFromScreen, setPlacing } from './points.js';
 import { askPeek, dismissPeek, openDetail, summitFor } from './cards.js';
 import { closeDevMap, devMap, devMapOpen, openDevMap, syncMapChrome } from './bigmap.js';
-import { anchorView, forgetPlace, resetAutoAlign } from './autoalign.js';
+import { anchorView, forgetHere, forgetPlace, resetAutoAlign } from './autoalign.js';
 import { fovTimes, scaleBarOpen, scaleByHand, setZoom } from './lens.js';
 
 // Set up once: a second session (after ✕) reuses these. Without the guard,
@@ -362,6 +362,7 @@ export function resetAlignment() {
     app.tracker.manualYaw = 0;
     app.tracker.manualPitch = 0;
     resetAutoAlign();                 // Align by itself starts afresh too
+    forgetHere();                     // and the correction kept for where you stand is forgotten
     forgetPlace({ back: true });      // and the view is drawn from the GPS fix again
     ui.setCalReadout(0);
     invalidate();

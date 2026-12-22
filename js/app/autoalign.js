@@ -74,6 +74,7 @@ import { focalPx, invalidate } from './loop.js';
 import { recomputeView } from './viewpoint.js';
 import { lensHooks, syncLens } from './lens.js';
 import { MASK_W, askMask, maskFor, maskState, startMask, stopMask, wantsPicture } from './skymask.js';
+import { forgetCorrection, recallCorrection, rememberCorrection } from './remember.js';
 
 const FRAME_W = 320;            // the analysis picture's width
 const PUZZLE = { yaw: 45, pitch: 4 };      // the wide search's reach
@@ -110,6 +111,7 @@ let timer = 0, lastAt = 0, lastSensor = null, steadySince = 0, lastLock = 0, ann
 let misses = 0;                  // pictures in a row the near look could not match: three, and it looks wide again
 let wideMisses = 0;              // wide looks in a row that saw the skyline but fitted it nowhere: three, and it looks all the way round
 let job = null, lastJobAt = -1e9;   // the search all the way round under way (one scale a look), and when the last began
+let recalled = false, keptAt = -1e9;  // the correction kept for where you stand: looked up once a session; last saved
 
 /**
  * Tests may hand frames in instead of the camera (frameSource: () =>
@@ -304,6 +306,7 @@ function learnFrom(r) {
 }
 
 alignHooks.learn = (r) => learnFrom(r);
+alignHooks.newSession = () => { recalled = false; };   // (tests: as if the app had just been opened here)
 
 /** Set the lines' scale (the field of view at 1×) as measured; says from what to what. */
 function setFov(fov, why) {
@@ -394,6 +397,44 @@ export function anchorView(src = 'hand') {
   anchor = { yaw: t.manualYaw, pitch: t.manualPitch, at: performance.now(), src, disagree: [], told: false };
   anchorFilters();
   job = null; wideMisses = 0; misses = 0;
+  keepCorrection(t.manualYaw, src, true);
+}
+
+/** Where you stand by GPS (not at a map marker), for the kept correction: { lat, lon, accuracy } or null. */
+const here = () => (app.gpsFix && !app.devPos ? { lat: app.gpsFix.lat, lon: app.gpsFix.lon, accuracy: app.gpsAccuracy ?? 0 } : null);
+
+/** Keep the correction for where you stand (remember.js): at once when the view was put right, else at most every 20 s. */
+function keepCorrection(yaw, src, now = false) {
+  const h = here(), t = performance.now();
+  if (!h || (!now && t - keptAt < 20000)) return;
+  if (rememberCorrection({ ...h, yaw, src })) keptAt = t;
+}
+
+/**
+ * Once a session, with the camera view up and nothing set yet: start from
+ * the correction kept for where you stand (the compass is often out by the
+ * same much in one place, indoors above all). Align fine-tunes it from there.
+ */
+function recallHere() {
+  const t = app.tracker, h = here();
+  if (recalled || !h || anchor || yawF.locked || Math.abs(t.manualYaw) > 0.01) return;
+  recalled = true;
+  const e = recallCorrection(h.lat, h.lon, { accuracy: h.accuracy });
+  if (!e) return;
+  t.manualYaw = e.yaw;
+  keepYawRound();
+  ui.setCalReadout(t.manualYaw);
+  invalidate();
+  const days = Math.floor((Date.now() - e.at) / 864e5);
+  const ago = days < 1 ? 'earlier today' : days < 2 ? 'yesterday' : `${days} days ago`;
+  ui.toast(`Started from your compass correction here last time (${Math.round(Math.abs(e.yaw))}°, ${ago}). Reset forgets it.`, { ttl: 4500 });
+}
+
+/** Reset: forget the correction kept here, and do not bring it back this session. */
+export function forgetHere() {
+  recalled = true;
+  const h = here();
+  if (h) forgetCorrection(h.lat, h.lon, { accuracy: h.accuracy });
 }
 
 function anchorFilters() {
@@ -663,8 +704,12 @@ function feedSkyModel(now) {
 
 function tick() {
   const now = performance.now();
-  // the sky model reads the camera whenever the camera view is up — for the Align button too, Align by itself off
-  if (usable()) { try { feedSkyModel(now); } catch (e) { console.warn('[SkylineAR] sky model', e); } }
+  // the sky model reads the camera whenever the camera view is up — for the Align button too, Align by itself off;
+  // and the view starts from the correction kept for where you stand
+  if (usable()) {
+    try { feedSkyModel(now); } catch (e) { console.warn('[SkylineAR] sky model', e); }
+    try { recallHere(); } catch (e) { console.warn('[SkylineAR] kept correction', e); }
+  }
   if (settings.autoAlign === false || !usable()) { setState('off'); lastSensor = null; return; }
   const t = app.tracker;
   if (anchor && !t.held) dropAnchor();          // the hold let go (a gap in the readings, old markers): so does the anchor
@@ -749,6 +794,7 @@ function tick() {
   }
   // what the fits say about the field of view and where you stand: only from fits the view was moved by
   if (took) { try { learnFrom(r); } catch (e) { console.warn('[SkylineAR] align: learning', e); } }
+  if (took && yawF.locked) keepCorrection(yawF.x, 'auto');
   if (took) {
     lastLock = now;
     if (r.skyline) lastSkyline = r.skyline;
