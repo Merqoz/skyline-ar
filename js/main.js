@@ -26,11 +26,15 @@ import { refreshWays, showWaysStatus } from './app/waysflow.js';
 import { resetAlignment } from './app/controls.js';
 import { alignHooks, alignNow, saveAlignFrame, startAutoAlign } from './app/autoalign.js';
 import { bindLens, deviceRows } from './app/lens.js';
+import { aiSettingChanged, bindAiPanel } from './app/aipanel.js';
+import { latestMask, maskState } from './app/skymask.js';
+import { framesZip, state as collectState, step as collectStep } from './app/collect.js';
 import { phoneModel } from './device.js';
 
 // ?debug exposes the internals to the console (and to automated tours).
 if (new URLSearchParams(window.location.search).has('debug')) {
-  window.__skylinear = { app, renderer, ui, settings, traffic, noGps, pois, align: alignHooks, focalPx, resetAlignment };
+  window.__skylinear = { app, renderer, ui, settings, traffic, noGps, pois, align: alignHooks, focalPx, resetAlignment,
+    skyMask: { maskState, latestMask }, collect: { state: collectState, step: collectStep, framesZip } };
   Object.defineProperty(window.__skylinear, 'devMap', { get: () => devMap });   // whichever map is in use
 }
 
@@ -79,6 +83,7 @@ $('btnVirtual').onclick = () => startSession('virtual');
 $('btnSettings').onclick = () => ui.toggleSettings();
 $('btnAlign').onclick = () => alignNow();
 $('btnSaveFrame').onclick = () => saveAlignFrame();
+bindAiPanel();
 $('btnExit').onclick = () => stopSession();
 $('btnResetCal').onclick = () => resetAlignment();
 $('btnRefresh').onclick = () => { if (app.pos) loadTerrain(app.pos.lat, app.pos.lon); };
@@ -94,6 +99,8 @@ ui.onViewDistChanged = () => {
   }
 };
 ui.onSettingsChanged = (what) => {
+  if (what === 'aiSky') aiSettingChanged();
+  if (what === 'showAlignSeen' && !settings.showAlignSeen) renderer.alignMask = null;
   ui.syncFov();
   syncSideNotes();
   syncOnScreen();

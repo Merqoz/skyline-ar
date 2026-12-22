@@ -510,7 +510,12 @@
       <div class="row"><span>Save a camera frame for tuning Align</span><button id="btnSaveFrame" class="chip-btn" type="button">Save</button></div>
       <p class="group-note">In the camera view: saves the picture, the drawn skyline and what Align made of it as one file — send it when Align gets a view wrong.</p>
       <label class="row sw"><span>Show what Align sees</span><input id="chkAlignSeen" type="checkbox" role="switch" /></label>
-      <p class="group-note">Draws the line between sky and land Align found in its latest picture: green where it took it for land, amber dashes where for trees (they may hide the land, and are not matched).</p>
+      <p class="group-note">Draws the line between sky and land Align found in its latest picture: green where it took it for land, amber dashes where for trees (they may hide the land, and are not matched). With the sky model on, it also tints what the model took for land green and for something near — a window bar, a lamp, a tree — red.</p>
+      <label class="row sw"><span>Sky model (AI)</span><input id="chkAiSky" type="checkbox" role="switch" /></label>
+      <p class="group-note">Finds the line with a small neural network that runs on the phone, offline: it tells sky, land and what stands in front — window bars, a lamp, trees — apart, and gives a line only where sky meets land, set on the picture’s own edge there. Off, Align looks for steps in brightness and colour, as before. <span id="aiSkyStatus"></span></p>
+      <div class="row"><span>Collect frames for the sky model <em id="collectInfo"></em></span><button id="btnCollect" class="chip-btn" type="button" aria-pressed="false">Start</button></div>
+      <div class="row"><span>Collected frames</span><span class="row-btns"><button id="btnCollectShare" class="chip-btn" type="button">Share</button><button id="btnCollectClear" class="chip-btn danger" type="button">Clear</button></span></div>
+      <p class="group-note">While on, the camera view keeps a picture every 3 seconds with where the phone pointed, up to 200. Share them as one zip file and send it in the chat: pictures from where Align goes wrong teach the next model the most. They stay on the phone until shared; closing the app drops them.</p>
       <label class="row sw"><span>Track without GPS</span><input id="chkNoGps" type="checkbox" role="switch" /></label>
       <p class="group-note">Carries your position on from a known start with the phone’s motion sensor, and corrects it by itself from the skyline the camera sees — for a boat in a fjord, say. Adds the camera contour (a green line) to the camera view. Its panel sits under the readout. Switched off, none of it is loaded.</p>
     </section>

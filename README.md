@@ -52,6 +52,9 @@ skyline-ar/
 │   │   ├── sunbar.js       the sun: where it is, its path, when it reaches you
 │   │   ├── compassui.js    the compass at the top: its canvas, its style, a tap for the next
 │   │   ├── autoalign.js    Align by itself, the Align button, known markers, the search all the way round and over the scale, saving a frame for tuning
+│   │   ├── skymask.js      the sky model in the app: pictures to its worker, its latest answer laid onto the picture Align reads
+│   │   ├── collect.js      collecting frames for the sky model, shared as one zip
+│   │   ├── aipanel.js      the sky model's rows in Settings, and its tint in Show what Align sees
 │   │   ├── lens.js         pinch zoom, the lines' scale: Auto scale, the hand-scale slider, the pill above the timeline
 │   │   ├── trafficui.js    live traffic's settings, status and side notes
 │   │   ├── onscreen.js     the tag beside the crosshair and the side notes for names: their buttons and switches
@@ -101,10 +104,20 @@ skyline-ar/
 │   ├── devmap-gl.js        the big map, detailed: MapLibre + OpenFreeMap / Kartverket
 │   ├── places.js           place search: coordinates, your things, Photon, Nominatim
 │   ├── ui.js               DOM panels, toasts, settings bindings
+│   ├── zip.js              a zip file from a list of files (stored), for the collected frames
+│   ├── ai/                 the sky model, in plain JavaScript:
+│   │   ├── skynet.js       the network (about 39 000 weights) run step by step from its weights file
+│   │   └── sky-worker.js   the worker it runs in, so the view never waits for it
 │   └── nogps/              Track without GPS (experimental, loaded only when on) —
 │                           its own README.md; filter, motion sensor, camera
 │                           contour, terrain, skyline, match, tracker, panel,
 │                           map drawing, tunables
+├── models/
+│   └── sky-v1.bin          the sky model's weights (150 KB, our own; see tools/skymodel)
+├── tools/
+│   └── skymodel/           how the sky model is made: synthetic scenes (scenes.py, make_scenes.py),
+│                           real photos labelled by a teacher (teach.py), the network (model.py),
+│                           training (train.py), the weights file (export.py), the test's reference (ref.py)
 ├── relay/
 │   └── worker.js           the optional traffic relay (one Cloudflare Worker)
 ├── summit-pack/            optional: your own summit and place packs, built by a monthly
@@ -140,6 +153,7 @@ skyline-ar/
     ├── skyfinder.test.mjs    the real skyline in made-up camera pictures (clouds, snow, haze, trees, dusk, a storm, a flat sea), found and fitted the way Align does; Align by itself's filter, its first lock and its anchor; the drawn skyline per column, 32 checks
     ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord, 54 checks
     ├── device.test.mjs       the phone and its cameras: lenses, the cameras a phone lists, which iPhone a screen and its cameras point to, the lines Settings shows, 20 checks
+    ├── skymodel.test.mjs     the sky model: the network in JavaScript against the training code's own numbers, pictures of any size, the line only where sky meets land (not behind a window bar or a lamp) and on the picture's own edge, an answer laid onto a later, turned or zoomed picture, the zip, 23 checks
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, the times along a whole path, 168 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
@@ -160,11 +174,13 @@ skyline-ar/
                               lines and Align's picture with it), keeps a scale set by hand until Auto scale is tapped,
                               finds the skyline all the way round (and the scale with it), from the Align button too,
                               keeps a drag against a clear view elsewhere (and says so), follows a small drift
-                              from there, reads the whole picture for wide looks when zoomed, keeps the zoom pill
+                              from there, reads the whole picture when zoomed (every look), keeps the zoom pill
                               above the timeline and off the crosshair,
                               draws the view from
                               where the fits put you and back again on Reset, shows what it sees, saves a frame
-                              for tuning; islands on a second coast: main ones, one named where it is
+                              for tuning, switches the sky model on (its worker reads the camera picture, Align's
+                              line comes from its answer, the view is tinted with it) and collects frames for
+                              it, shared as one zip; islands on a second coast: main ones, one named where it is
                               seen, the crosshair on its slope, every island on a switch
                               (npm run test:browser). Its camera films a made-up mountain view
                               (browser/camera-picture.mjs) rather than Chromium's green test picture.
@@ -487,12 +503,13 @@ calibration state). That's why every app like this needs a nudge:
   lock, with nothing put right yet, wants three clear fits in a row that
   agree, and while the view is held to its markers only clear fits can move
   it to a new place.
-- **Zoomed in, near looks read what is on screen** (at the zoom's own
-  detail) and wide looks — the puzzle, the ⌖ button, the search all the way
-  round — the whole picture the camera takes, so there is more skyline to
-  match than the part shown. Settings → Experimental → Show what Align sees
-  draws either at the zoom shown, broken where the line jumps (a window
-  bar, a post) rather than joined by a wall.
+- **Zoomed in, Align still reads the whole picture the camera takes** —
+  every look, near or wide. The zoom only blows the same video up: no more
+  detail, only softer, and at 4× a blur in which window bars, a lamp and
+  reflections out-step the ridge (the zigzag in 1.36); the whole picture is
+  as sharp as the camera gives and holds more skyline to match. Settings →
+  Experimental → Show what Align sees draws the line at the zoom shown,
+  broken where it jumps (a window bar, a post) rather than joined by a wall.
 - **Nothing fits near the compass: it looks all the way round.** When
   three wide looks in a row see the skyline but fit it nowhere within 45°
   (the compass far out — below the horizon an iPhone's can flip — or the
@@ -561,6 +578,24 @@ calibration state). That's why every app like this needs a nudge:
   draws the line between sky and land it found in its latest picture —
   green where it took it for land, amber dashes where for trees (they may
   hide the land, and are never matched).
+- **Sky model (AI)**: Settings → Experimental. Through a window, Align's
+  usual way — the first clear step down from the sky, column by column —
+  catches a window bar, a hanging lamp or a reflection as often as the
+  mountain, and the line zigzags between them. Switched on, a small neural
+  network that runs on the phone (offline, in the background) sorts every
+  pixel of the camera picture into **sky**, **land** — terrain the
+  elevation model knows: mountains, islands, the sea — and **near**: window
+  bars, lamps, trees, houses. The line is then only where sky meets land,
+  set onto the picture's own edge there; behind a bar or a lamp there is
+  simply no line, so nothing to zigzag to. With Show what Align sees on, the
+  view is tinted with its answer: land green, near red. It is new, so it is
+  off until you switch it on.
+- **Collect frames for the sky model**: Settings → Experimental. While on,
+  the camera view keeps a picture every 3 seconds with where the phone
+  pointed (up to 200); **Share** hands them on as one zip file (on an
+  iPhone: Save to Files, Mail, AirDrop…). Pictures from where Align goes
+  wrong — through your window, in haze, at dusk — are what the next model
+  learns most from. They stay on the phone until you share them.
 
 Once aligned, it stays aligned as you pan around — the offset is remembered
 for the session, and the lines' scale permanently.
@@ -1238,6 +1273,49 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    line it found and its candidates, the match and how long it took) to one
    file.
 
+   **The sky model** (Settings → Experimental; `ai/skynet.js`,
+   `app/skymask.js`, made by `tools/skymodel/`). Steps in brightness and
+   colour cannot tell a window bar from a ridge, so through a window the
+   first step down from the sky is often the wrong thing, and the line
+   jumps between them from one column to the next. The sky model answers the
+   question the steps cannot: for each pixel, is this sky, land the
+   elevation model knows, or something near — a bar, a lamp, a tree, a
+   house? It is a small fully-convolutional network (39 000 weights, 150
+   KB): an encoder down to a sixteenth of the picture with dilated
+   depthwise-separable convolutions and the picture's mean mixed back in,
+   and a decoder back up to half size with skips. It reads the whole camera
+   picture at about 160 × 352 every 0.7 s, in a worker
+   (`ai/sky-worker.js`), in plain JavaScript (about 0.1–0.3 s a picture on a
+   phone); each look Align takes gets the latest answer laid onto its own
+   picture — turned by the gyroscope's turn since (up to 2°, and no older
+   than 2.5 s) and scaled to the zoom it reads at. The line is then where,
+   going down a column, a stretch of sky gives way to land; sky that meets
+   something near gives no line there (the column is read on below a bar
+   across the sky, given 6 clear rows of sky under it), and land with no sky
+   above it ends the column (sky glinting in the window over the ground is
+   not sky). Each point is set onto the strongest change in the picture
+   within 3 rows. It was trained on 9 000 scenes `tools/skymodel/scenes.py`
+   draws — skies from clear to dusk with sun and clouds, ranges faded by
+   haze, snow, sea and islands, houses and trees, window bars at any
+   thickness and tilt, hanging lamps, curtains, cables, reflections of a
+   room and its lights, smudged glass, roll, digital zoom, noise and JPEG —
+   each with its labels exact, and on real photos labelled sky / not sky by
+   a far bigger model, Depth Anything V2 Small (it is too big for a phone:
+   99 MB, over a second a picture). Seen whole, it calls a far range on the
+   horizon sky; so each photo is read whole and in squares of three sizes,
+   and only what the reads agree on is kept. Trained for 3 700 steps (about
+   an hour on two CPU cores; the last 1 200 with made-up window bars and lamps
+   drawn over the real photos, and without the scenes whose ridge cannot be
+   seen at all), its sky overlaps the teacher's by 0.966 (intersection over
+   union) on three photos it never saw. On 262 held-out made-up scenes whose
+   ridge can be seen, its line is on the ridge (within 3 px) in 23% of the
+   columns, the old finder's in 13% — but it also lays a line on something
+   else more often (51% of the columns against 30%; chiefly dark or sunlit
+   clouds it takes for land), where the old finder more often finds nothing.
+   So it stays a switch for now; frames collected in the field — labelled by
+   the terrain itself where the view was put right by hand — are what it
+   learns from next.
+
    That edge search only reaches 15°, and only near where the skyline is
    drawn. In the field, beside a car, the compass was out by more than that,
    by a different amount in each direction — and haze made the far ridge,
@@ -1578,10 +1656,29 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1770 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, integration
+npm test        # ~1790 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 163 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 168 checks (once: npm install, then npx playwright install chromium)
 ```
+
+### Making the sky model
+
+`tools/skymodel/` makes `models/sky-v1.bin` from scratch on an ordinary
+computer (no GPU; about an hour on two cores):
+
+```bash
+pip install jax optax opencv-python onnxruntime
+cd tools/skymodel
+python3 make_scenes.py /tmp/sky 9000            # synthetic scenes with exact labels
+curl -LO https://github.com/fabio-sim/Depth-Anything-ONNX/releases/download/v2.0.0/depth_anything_v2_vits.onnx
+python3 teach.py depth_anything_v2_vits.onnx /tmp/sky/labels photos/*.jpg   # your own photos, labelled sky / not sky
+python3 train.py --data /tmp/sky --real photos --labels /tmp/sky/labels --out /tmp/sky/run
+cp /tmp/sky/run/sky.bin ../../models/sky-v1.bin
+python3 ref.py ../../models/sky-v1.bin ../../test/fixtures/sky-v1-ref.json   # so the JavaScript is checked against it
+```
+
+Frames collected in the app (Settings → Experimental) unzip to pictures
+that go in with the photos.
 
 ## Troubleshooting
 
@@ -1635,6 +1732,7 @@ npm run test:browser   # the app itself in a headless browser, 163 checks (once:
 | The lines' scale changed by itself ("Lines scaled to the skyline") | Auto scale is on: Align by itself measured how wide the camera really sees from the skyline over several views. Scale by hand (the ruler beside Auto scale) to keep your own — that turns Auto scale off until you tap it again. |
 | "The hills close by fit best seen from 6 m east of the GPS fix" | GPS (or the terrain under you) was off by a few metres, which turns a hill a few hundred metres away by a degree or more; the view is now drawn from where the hills say you are. Reset (Settings → Alignment, or a double-tap) goes back to the GPS fix; walking 50 m on starts afresh. |
 | The view no longer follows the compass ("3 marks" under the compass) | It is held to known markers: after Align was sure, or you dragged the view into place, turning follows the gyroscope, because the compass beside a car or a crash barrier is out by a different amount in every direction. Double-tap the view (or Reset) to let the compass lead again — after moving far, say. |
+| The green line zigzags up and down through a window | The usual line finder takes the first clear step down from the sky in each column, and through glass that is often a window bar, a lamp or a reflection. Switch on Settings → Experimental → Sky model (AI): it tells sky, land and things in front apart, and draws no line behind them. |
 | Align by itself cannot find the skyline (the dot keeps breathing) | Settings → Experimental → Show what Align sees: green is the line it found between sky and land, amber where it took it for trees. If the green line is on the ridge but the names are still off, save a camera frame and send it; if it is on clouds or trees, point at a clearer stretch of ridge. |
 | I deleted all my points by mistake | Tap **Undo** on the toast straight away. After it has gone, only an exported file brings them back. |
 | The compass at the top looks different | A tap on it tries the next of its four styles; Settings → On screen → Compass at the top picks one. |
@@ -1695,4 +1793,10 @@ npm run test:browser   # the app itself in a headless browser, 163 checks (once:
 - Fonts: **Archivo** © The Archivo Project Authors and **Martian Mono** ©
   The Martian Mono Project Authors, both under the SIL Open Font License 1.1
   (full licences in `fonts/`).
+- The sky model (`models/sky-v1.bin`): our own weights, MIT like the code —
+  trained (`tools/skymodel/`) on made-up scenes the tools draw themselves
+  and on the author's own photos, labelled sky / not sky by **Depth
+  Anything V2 Small** (© its authors, Apache-2.0; only the Small model is),
+  in the ONNX export of **fabio-sim/Depth-Anything-ONNX** (Apache-2.0). The
+  teacher is used only for labelling; it is not part of the app.
 - App code: MIT — do what you like, a link back is appreciated.

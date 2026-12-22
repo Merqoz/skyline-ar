@@ -884,7 +884,7 @@ try {
     const { OrientationTracker } = await import('./js/sensors.js');
     const S = window.__skylinear, app = S.app;
     window.__truth = { yaw: 5, pitch: 0.8 };
-    // (a near look asks for the part on screen at the zoom, a wide look for the whole picture: zoom 1)
+    // (Align reads the whole picture, zoom 1; asked for a zoom, the part on screen)
     S.align.frameSource = ({ zoom = app.zoom || 1, width = 320 } = {}) => {
       const cv = document.getElementById('view'), vw = cv.clientWidth, vh = cv.clientHeight;
       const W = width, H = Math.round(W * vh / vw);
@@ -1040,10 +1040,11 @@ try {
     return { same: same / n, other: other / n };
   });
   ok(crop.same < 0.5 * crop.other, `zoomed, Align reads the part on screen: each pixel matches the unzoomed picture half as far from the middle (${crop.same.toFixed(1)} apart, against ${crop.other.toFixed(1)} uncropped)`);
-  // zoomed in, Align by itself reads what is on screen: the compass shifts by 3°, and it follows
+  // zoomed in, Align by itself reads the whole camera picture (the zoom is only the video blown up): the compass shifts by 3°, and it follows
   await inApp(arPage, () => { window.__truth.yaw = 38.5; });
   await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 38.5) < 0.3, null, { timeout: 20000 });
-  ok(true, 'zoomed in 2×, Align by itself still matches what the camera shows (the compass 3° further out: followed)');
+  const nearZoomed = await inApp(arPage, () => window.__skylinear.align.seen.focal / window.__skylinear.focalPx());
+  ok(Math.abs(nearZoomed - 0.5) < 0.01, `zoomed in 2×, Align by itself still matches (the compass 3° further out: followed), reading the whole, sharper picture rather than the part blown up on screen (its focal length ${nearZoomed.toFixed(2)} of the view's)`);
   // zoomed in, the Align button's wide look reads the whole camera picture, not just the part on screen
   const wideZoomed = await inApp(arPage, () => {
     document.getElementById('btnAlign').click();                      // (it matches at once: read what it saw before the next look)
@@ -1128,6 +1129,50 @@ try {
     `Settings → Camera and compass: “Scale the lines by itself” on, and the phone and its camera (${dev.rows.map(r => r.join(': ')).join('; ')})`);
   await arPage.click('#chkAlignSeen');
   ok(await inApp(arPage, () => window.__skylinear.settings.showAlignSeen === true), 'Settings → Experimental: “Show what Align sees” switches the line on');
+  // the sky model: switched on, it loads in a worker, reads the whole camera picture, and Align's line comes from its answer
+  await arPage.click('#chkAiSky');
+  const ai = await arPage.waitForFunction(() => {
+    const S = window.__skylinear, st = S.skyMask.maskState(), m = S.skyMask.latestMask(), seen = S.align.seen;
+    if (!st.ready || !m || !seen?.model) return false;
+    const at = (map, fx, fy) => map[Math.floor(fy * m.h) * m.w + Math.floor(fx * m.w)];
+    return { weights: st.info.weights, ms: m.ms, w: m.w, h: m.h, skyTop: at(m.sky, 0.5, 0.04), landLow: at(m.land, 0.5, 0.97),
+      cols: seen.pts.filter(Boolean).length, of: seen.pts.length, tint: !!S.renderer.alignMask, status: document.getElementById('aiSkyStatus').textContent };
+  }, null, { timeout: 40000 }).then(h => h.jsonValue()).catch(() => null);
+  ok(ai && ai.skyTop > 0.5 && ai.landLow > 0.5 && ai.cols > 0.6 * ai.of && ai.tint && /^Ready: [\d,]+ weights/.test(ai.status),
+    `Settings → Experimental: “Sky model (AI)” loads the model in a worker (“${ai?.status}”); it calls the top of the camera picture sky (${ai?.skyTop?.toFixed(2)}) and the bottom land (${ai?.landLow?.toFixed(2)}), Align’s line comes from it in ${ai?.cols} of ${ai?.of} columns, and “Show what Align sees” tints the view with it`);
+  // frames collected for the next model: kept, handed on as one zip, cleared with two taps
+  await arPage.click('#btnCollect');
+  const got = await inApp(arPage, async () => {
+    const C = window.__skylinear.collect;
+    await C.step(true);
+    await C.step(true);
+    const z = C.framesZip();
+    return { st: C.state(), sig: String.fromCharCode(z[0], z[1]), info: document.getElementById('collectInfo').textContent };
+  });
+  ok(got.st.on && got.st.count === 2 && got.sig === 'PK' && /^2\/200/.test(got.info),
+    `“Collect frames for the sky model” keeps a camera frame every few seconds (${got.info})`);
+  const [zdl] = await Promise.all([arPage.waitForEvent('download', { timeout: 10000 }), arPage.click('#btnCollectShare')]);
+  const zbytes = await readFile(await zdl.path());
+  // the zip's directory: each entry's name, size and where its data starts
+  const endAt = zbytes.length - 22, entries = {};
+  for (let i = zbytes.readUInt32LE(endAt + 16), k = 0; k < zbytes.readUInt16LE(endAt + 10); k++) {
+    const n = zbytes.readUInt16LE(i + 28), size = zbytes.readUInt32LE(i + 20), at = zbytes.readUInt32LE(i + 42);
+    const name = zbytes.subarray(i + 46, i + 46 + n).toString('utf8');
+    const start = at + 30 + zbytes.readUInt16LE(at + 26) + zbytes.readUInt16LE(at + 28);
+    entries[name] = zbytes.subarray(start, start + size);
+    i += 46 + n;
+  }
+  const names = Object.keys(entries);
+  const frame1 = JSON.parse(entries['frames/0001.json']?.toString('utf8') ?? '{}');
+  ok(/^skylinear-frames-.*\.zip$/.test(zdl.suggestedFilename()) && names.join(',') === 'manifest.json,frames/0001.jpg,frames/0001.json,frames/0002.jpg,frames/0002.json' &&
+     frame1.analysis?.drawn.length > 320 && frame1.pose && frame1.skyModel?.setting === true && frame1.skyModel.ready === true && entries['frames/0001.jpg'][0] === 0xff,
+    `with no share sheet, “Share” saves them as one zip (${zdl.suggestedFilename()}: ${names.length} files, each frame with its pose and the drawn skyline)`);
+  await arPage.click('#btnCollectClear');
+  await arPage.click('#btnCollectClear');
+  await arPage.click('#btnCollect');
+  ok(await inApp(arPage, () => { const st = window.__skylinear.collect.state(); return st.count === 0 && !st.on; }), '“Clear”, tapped twice, drops them; “Stop” stops');
+  await arPage.click('#chkAiSky');
+  ok(await inApp(arPage, () => !window.__skylinear.skyMask.maskState().on && !window.__skylinear.settings.aiSky), 'the sky model switched off: its worker is gone');
   await arPage.click('#btnResetCal');
   const backToFix = await arPage.waitForFunction((b) => {
     const a = window.__skylinear.app;

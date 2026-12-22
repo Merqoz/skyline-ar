@@ -800,6 +800,7 @@ export class UI {
     $('chkTrafficHidden').checked = !!settings.hideTrafficOutOfSight;
     $('chkAutoAlign').checked = settings.autoAlign !== false;
     $('chkAlignSeen').checked = !!settings.showAlignSeen;
+    $('chkAiSky').checked = !!settings.aiSky;
     $('chkTag').checked = !!settings.showTag;
     $('chkNameEdges').checked = !!settings.showNameEdges;
     $('chkNoGps').checked = !!settings.noGps;
@@ -931,6 +932,11 @@ export class UI {
       settings.showAlignSeen = $('chkAlignSeen').checked;
       saveSettings();
       this.onSettingsChanged?.('showAlignSeen');
+    };
+    $('chkAiSky').onchange = () => {
+      settings.aiSky = $('chkAiSky').checked;
+      saveSettings();
+      this.onSettingsChanged?.('aiSky');
     };
     $('chkTrafficHidden').onchange = () => {
       settings.hideTrafficOutOfSight = $('chkTrafficHidden').checked;

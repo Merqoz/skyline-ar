@@ -497,9 +497,13 @@ function invert3(m) {
  * marked as trees (the line zigzags, or is dark below and somewhat rough) or
  * land (smooth: far hills and ridges).
  *
- * With `sky` — a sky-probability map from a model, one value 0–1 per pixel
- * (the hook a small sky-detection network plugs into) — the line is where
- * that map says the sky ends, and the steps are not needed.
+ * With `model` — the sky model's chances per pixel ({ sky, land, near },
+ * Float32Arrays W·H, NaN where it has no answer; js/ai/skynet.js) — the line
+ * is where the sky gives way to land: in each column the first place the
+ * chance of sky falls through ½ with land below (sky that meets something
+ * near — a window bar, a lamp, a tree — gives no line there, and the column
+ * is read on below it), set onto the picture's own edge within 3 rows. The
+ * steps are not needed. (`sky` alone, an older form: land is all the rest.)
  *
  * Below the first step, the next clear ones (an edge score of `thetaBelow`
  * or more) that also last — each below the end of the edge before it, and 4
@@ -511,7 +515,7 @@ function invert3(m) {
  * score (the edge score there, or the model's certainty), cand: { k, y,
  * score } (candidate j of column x at x·k + j; NaN where none; j = 0 is y) }.
  */
-export function skyLine(img, { r0 = 0, r1 = img.height - 1, theta = 0.08, thetaBelow = 0.35, landDev = 9, sky = null, k: K = 5 } = {}) {
+export function skyLine(img, { r0 = 0, r1 = img.height - 1, theta = 0.08, thetaBelow = 0.35, landDev = 9, sky = null, model = null, k: K = 5 } = {}) {
   const { data, width: W, height: H } = img;
   r0 = clamp(Math.round(r0), 0, H - 1); r1 = clamp(Math.round(r1), r0, H - 1);
   // brightness and blue-minus-red, summed down each column (means over any rows in O(1))
@@ -530,17 +534,55 @@ export function skyLine(img, { r0 = 0, r1 = img.height - 1, theta = 0.08, thetaB
   };
   const y = new Float32Array(W).fill(NaN), score = new Float32Array(W);
   const cy = new Float32Array(W * K).fill(NaN), cs = new Float32Array(W * K);
-  if (sky) {
-    // the model's word: the first row the sky ends at and stays ended
+  const M = model ?? (sky ? { sky, land: null, near: null } : null);
+  if (M) {
+    // the model's word: where the sky gives way to land — not to something near, below which the sky may go on
+    const S = M.sky, landAt = (i) => (M.land ? M.land[i] : 1 - S[i]), nearAt = (i) => (M.near ? M.near[i] : 0);
     for (let x = 0; x < W; x++) {
+      // down the column: a stretch of sky, then land — the line. Sky, then something near: read on, but only
+      // a clear stretch of sky below it (6 rows) can still lead to the line. Land with no sky above it: the
+      // line is higher up, or hidden — none here (sky glinting in a window over the ground below is not sky).
+      let run = 0, blocked = false;
       for (let r = Math.max(1, r0); r <= r1; r++) {
-        if (sky[r * W + x] >= 0.5) continue;
-        let s = 0, n = 0;
-        for (let q = r; q < Math.min(H, r + 12); q++) { s += sky[q * W + x]; n++; }
-        if (s / n > 0.35) continue;
-        const a = sky[(r - 1) * W + x], b = sky[r * W + x];
-        y[x] = cy[x * K] = r + (a > b ? clamp((a - 0.5) / (a - b), 0, 1) : 0);
-        score[x] = cs[x * K] = clamp(a - s / n, 0, 1);
+        const i = r * W + x, sv = S[i];
+        if (!Number.isFinite(sv)) { run = 0; continue; }      // no answer here
+        if (sv >= 0.5) { run++; continue; }
+        if (run < (blocked ? 6 : 2)) {
+          run = 0;
+          if (landAt(i) >= 0.5 && landAt(i) > nearAt(i)) break;
+          if (nearAt(i) >= 0.5) blocked = true;
+          continue;
+        }
+        run = 0;
+        let l = 0, nr = 0, n = 0;                        // what lies below: land, or something in front
+        for (let q = r; q < Math.min(H, r + 6); q++) {
+          const j = q * W + x;
+          if (Number.isFinite(S[j])) { l += landAt(j); nr += nearAt(j); n++; }
+        }
+        if (!n || nr >= l || l / n < 0.4) { blocked = true; continue; }
+        l /= n;
+        const a = S[(r - 1) * W + x], b = sv;
+        let yy = r - 0.5 + clamp((a - 0.5) / (a - b), 0, 1);       // where the chance of sky crosses ½ (row centres at q + ½)
+        // onto the picture's own edge — as far as the model is unsure: when its sky fades (from 0.9 to 0.1)
+        // within 2 rows it is sure to the row and is taken as it is; otherwise half the fade sets the reach
+        // (2–3 rows), and of two edges as strong the nearer wins. The strongest change from the 3 rows above to the 3 below
+        // (the boundary between rows q − 1 and q is at q), to a fraction of a row by a parabola through its neighbours.
+        let hiR = r - 1, loR = r;
+        while (hiR > r - 9 && hiR > 0 && !(S[hiR * W + x] >= 0.9)) hiR--;
+        while (loR < r + 8 && loR < H - 1 && !(S[loR * W + x] <= 0.1)) loR++;
+        const fade = loR - hiR, reach = fade <= 2 ? 0 : clamp(Math.ceil(fade / 2), 2, 3), sigma = Math.max(1.5, fade);
+        const step = (q) => { const up = mean(x, q - 3, q - 1), dn = mean(x, q, q + 2); return Math.hypot(up[0] - dn[0], 0.6 * (up[1] - dn[1])); };
+        let best = -1, bestW = 0;
+        for (let q = Math.max(r0 + 3, Math.round(yy) - reach); reach && q <= Math.min(r1 - 3, Math.round(yy) + reach); q++) {
+          const d = step(q), wgt = d * Math.exp(-0.5 * ((q - yy) / sigma) ** 2);
+          if (d >= 6 && wgt > bestW) { bestW = wgt; best = q; }
+        }
+        if (best >= 0) {
+          const d0 = step(best - 1), d1 = step(best), d2 = step(best + 1), den = d0 - 2 * d1 + d2;
+          yy = best + (den < 0 ? clamp((0.5 * (d0 - d2)) / den, -0.5, 0.5) : 0);
+        }
+        y[x] = cy[x * K] = yy;
+        score[x] = cs[x * K] = clamp(Math.min(a, l), 0, 1);
         break;
       }
     }
@@ -573,8 +615,9 @@ export function skyLine(img, { r0 = 0, r1 = img.height - 1, theta = 0.08, thetaB
   // Trees or land: trees zigzag, and are dark below; land runs smoothly, even a steep or
   // rugged ridge, over a few columns. How far the line strays from a straight line
   // through its 9 nearest columns tells them apart (land: under ½ row; trees: over 1).
+  // (The model's line is land by its own word: trees are near, and give none.)
   const tree = new Uint8Array(W);
-  for (let x = 0; x < W; x++) {
+  for (let x = 0; x < W && !M; x++) {
     if (!Number.isFinite(y[x])) continue;
     let sx = 0, sy = 0, sxx = 0, sxy = 0, n = 0;
     for (let d = -4; d <= 4; d++) {
