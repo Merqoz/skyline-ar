@@ -19,7 +19,7 @@
 // like a sticker.
 // ---------------------------------------------------------------------------
 
-import { RAD, bearing, cardinal, clamp, destPoint, dirFromAzEl, fmtDist, fmtElev,
+import { RAD, bearing, clamp, destPoint, dirFromAzEl, fmtDist, fmtElev,
          haversine, headingFromBasis, pitchFromBasis, wrap360 } from './geo.js';
 import { apparentAngle, sampleHorizon } from './horizon.js';
 import { kindOf } from './poi.js';
@@ -437,7 +437,7 @@ export class Renderer {
       if (this.viewLayer) {
         try { this.viewLayer(ctx, P, w, h, mode); } catch (e) { console.warn('[SkylineAR] view layer', e); }
       }
-      if (mode === 'ar' && settings.showAlignSeen && this.alignSeen) this._drawAlignSeen(ctx, this.alignSeen);
+      if (mode === 'ar' && settings.showAlignSeen && this.alignSeen) this._drawAlignSeen(ctx, this.alignSeen, focal, w, h);
     }
 
     // Trails and roads lie on the ground, under the sun's path and every name.
@@ -1278,9 +1278,12 @@ export class Renderer {
    * dashes where for trees. It fades out after a few seconds (the picture
    * was taken with the phone held still; it does not follow a turn).
    */
-  _drawAlignSeen(ctx, seen) {
+  _drawAlignSeen(ctx, seen, focal, w, h) {
     const age = performance.now() - seen.at;
     if (!(age < 3000)) return;
+    // read at another zoom (a wide look reads the whole camera picture): scaled about the middle to the zoom shown
+    const k = seen.focal && focal ? focal / seen.focal : 1;
+    const X = (x) => w / 2 + (x - w / 2) * k, Y = (y) => h / 2 + (y - h / 2) * k;
     ctx.save();
     ctx.globalAlpha = age > 2000 ? (3000 - age) / 1000 : 1;
     ctx.lineWidth = 2;
@@ -1288,11 +1291,13 @@ export class Renderer {
     ctx.lineCap = 'round';
     for (const tree of [false, true]) {
       ctx.beginPath();
-      let on = false;
+      let on = false, py = 0;
       for (const p of seen.pts) {
         if (!p || p.tree !== tree) { on = false; continue; }
-        if (on) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
-        on = true;
+        const x = X(p.x), y = Y(p.y);
+        // a jump of many rows from one column to the next (a window bar, a post) is two pieces, not a wall
+        if (on && Math.abs(y - py) <= 10 * Math.max(1, k)) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+        on = true; py = y;
       }
       ctx.strokeStyle = tree ? 'rgba(255,176,64,0.92)' : 'rgba(118,232,128,0.95)';
       ctx.setLineDash(tree ? [3, 4] : []);

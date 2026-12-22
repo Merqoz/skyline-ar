@@ -25,7 +25,6 @@ import { GEOM, readLayer, tileBytes } from './mvt.js';
 
 /** The vector map's description (TileJSON): where its tiles are, this week. */
 export const WAY_TILEJSON = 'https://tiles.openfreemap.org/planet';
-export const WAY_CREDIT = 'OpenStreetMap contributors, via OpenFreeMap (OpenMapTiles)';
 export const NEAR_M = 3000;          // every path, track and road (zoom 14)
 export const FAR_M = 8000;           // marked trails and roads (zoom 13)
 export const MOVE_M = 1200;          // moved this far from where they were fetched: fetch again

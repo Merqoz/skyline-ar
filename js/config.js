@@ -89,7 +89,6 @@ export const EFFECTIVE_EARTH_RADIUS = 6371000 / (1 - 0.13); // ≈ 7,323,000 m
 export const EYE_HEIGHT_M = 2;          // observer eyes above the DEM surface
 export const AZ_STEP_DEG = 0.3;         // horizon angular resolution (1200 rays)
 export const MAX_TILES = 700;           // hard safety cap on downloads
-export const BAND_FRACTIONS = [0.1, 0.3, 0.6, 1.0]; // distance bands of maxDist
 
 // Zoom by distance: fine mesh close by, coarser far away (keeps tile count
 // sane). Each band reaches out to `to` metres from wherever the march starts.

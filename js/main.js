@@ -30,7 +30,7 @@ import { phoneModel } from './device.js';
 
 // ?debug exposes the internals to the console (and to automated tours).
 if (new URLSearchParams(window.location.search).has('debug')) {
-  window.__skylinear = { app, renderer, ui, settings, traffic, noGps, pois, align: alignHooks, focalPx };
+  window.__skylinear = { app, renderer, ui, settings, traffic, noGps, pois, align: alignHooks, focalPx, resetAlignment };
   Object.defineProperty(window.__skylinear, 'devMap', { get: () => devMap });   // whichever map is in use
 }
 

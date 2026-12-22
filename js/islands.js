@@ -21,7 +21,7 @@
 // ---------------------------------------------------------------------------
 
 import { EFFECTIVE_EARTH_RADIUS } from './config.js';
-import { DEG, bearing, haversine, wrap360 } from './geo.js';
+import { DEG, wrap360 } from './geo.js';
 
 /** Ground above this many metres is land; the terrain model's sea is 0 or below. */
 export const SEA_M = 0.5;
@@ -301,7 +301,3 @@ function seenPart(byRay, cellCount, n, azStep) {
   };
 }
 
-/** Bearing and distance of a place from the view's spot (for names given only lat/lon). */
-export function placeFrom(h, p) {
-  return { ...p, az: p.az ?? bearing(h.lat, h.lon, p.lat, p.lon), dist: p.dist ?? haversine(h.lat, h.lon, p.lat, p.lon) };
-}

@@ -203,13 +203,8 @@ export async function matchSkyline({ cloud, meas, prior, eye = 2, cfg = NOGPS, b
 
   // How sure: the spread of the places that fit nearly as well …
   const tau = Math.max(0.03, best.cost * 0.15);
-  let sw = 0, mx = 0, my = 0;
-  for (const c of all) {
-    if (!Number.isFinite(c.cost)) continue;
-    const w = Math.exp(-(c.cost - best.cost) / tau);
-    sw += w; mx += w * c.x; my += w * c.y;
-  }
-  mx /= sw; my /= sw;
+  let sw = 0;
+  for (const c of all) if (Number.isFinite(c.cost)) sw += Math.exp(-(c.cost - best.cost) / tau);
   let vxx = 0, vxy = 0, vyy = 0;
   for (const c of all) {
     if (!Number.isFinite(c.cost)) continue;

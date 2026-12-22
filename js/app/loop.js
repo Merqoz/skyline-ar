@@ -14,6 +14,7 @@ import { drawMap } from './bigmap.js';
 import { lineBehind } from './wholepath.js';
 import { drawCompass } from './compassui.js';
 import { easeAlign } from './autoalign.js';
+import { placeLens } from './lens.js';
 
 // Render-on-change: the loop only redraws when the view moved or something
 // below called invalidate(). Cuts battery drain massively on a still phone.
@@ -77,6 +78,7 @@ export function startLoop() {
       sig = { f: basis.f, u: basis.u, focal, w, h, mode };
       ensurePhoto(mode);
       renderer.insets.bottom = bottomInset();
+      if (mode === 'ar') placeLens();              // the zoom pill rides just above the timeline
       app.trafficAt = t;
       renderer.traffic = live
         ? placeTraffic(traffic.items(), app.horizon, Date.now(), groundAt, lineBehind)

@@ -1,20 +1,13 @@
 // ---------------------------------------------------------------------------
-// Auto-align — the silhouette matching step.
+// Align's geometry and memory, as pure functions (unit-testable without a
+// browser): the camera picture exactly as shown (captureFrame), the drawn
+// skyline per column of it (drawnRows), where each column of the picture
+// looks (seenAngles, turnBasis), and the filter Align by itself keeps its
+// estimates in (AlignFilter). The finding and fitting are in skyfinder.js;
+// the loop that runs them in app/autoalign.js.
 //
-// Phone compasses are 5–15° off; instead of asking the user to drag every
-// time, we can measure the error directly: grab one camera frame, find the
-// sky/terrain boundary per pixel column, and slide the *computed* skyline
-// left/right until it best matches the *observed* one. The best shift is the
-// yaw correction; the median vertical residual at that shift is the pitch
-// correction.
-//
-// Design choices:
-//  * One-shot on demand (a button), not continuous — clouds, trees and haze
-//    make live matching fragile, so we match once and gate on confidence.
-//  * Pure functions throughout → fully unit-testable without a browser.
-//  * Small-roll assumption: a yaw change is modelled as a horizontal
-//    translation of the skyline. Holding the phone tilted degrades the fit,
-//    which the confidence gate then reports honestly.
+// detectSkyline, the first edge finder, stays for Track without GPS (its
+// "classic" detector, nogps/skyline.js).
 // ---------------------------------------------------------------------------
 
 import { DEG, RAD, wrap360 } from './geo.js';
@@ -76,27 +69,6 @@ export function detectSkyline(img, band) {
   return out;
 }
 
-/**
- * Resample the projected skyline polyline (screen px) to one y per column of
- * the analysis buffer. Returns Float32Array with NaN where nothing projects.
- */
-export function skylineColumns(pts, viewW, viewH, W) {
-  const k = W / viewW;
-  const out = new Float32Array(W).fill(NaN);
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1], b = pts[i];
-    if (!a || !b) continue;
-    let x0 = a.x * k, ya = a.y * k, x1 = b.x * k, yb = b.y * k;
-    if (x1 < x0) { [x0, x1] = [x1, x0]; [ya, yb] = [yb, ya]; }
-    const c0 = Math.max(0, Math.ceil(x0));
-    const c1 = Math.min(W - 1, Math.floor(x1));
-    for (let c = c0; c <= c1; c++) {
-      const t = x1 === x0 ? 0 : (c - x0) / (x1 - x0);
-      out[c] = ya + (yb - ya) * t;
-    }
-  }
-  return out;
-}
 
 /**
  * The drawn skyline (projectSkylinePoints, asked for `ext` columns' worth
@@ -137,17 +109,21 @@ export function drawnRows(pts, viewW, W, ext) {
  * Align by itself keeps the compass error and the tilt error as two of
  * these: an estimate that moves only on measurements that agree with it.
  *
- *   - First lock: two measurements within `agree` degrees of each other.
+ *   - First lock: `initCount` measurements in a row within `agree` degrees
+ *     of each other.
  *   - Then each measurement z (variance r) is weighed against the estimate
  *     (Kalman): one far outside its spread (gate σ) is set aside, not used.
  *   - Three set aside that agree with one another mean the error itself
- *     changed (the phone's compass recalibrated): start again from them.
+ *     changed (the phone's compass recalibrated): start again from them —
+ *     unless `allowReset` is off (the view was put right by hand: then only
+ *     what agrees with that moves it).
  *   - Between measurements the estimate grows less sure (q, deg² per s),
  *     as a compass drifts.
  */
 export class AlignFilter {
-  constructor({ q = 0.02, gate = 3, agree = 0.8 } = {}) {
-    this.q = q; this.gate = gate; this.agree = agree;
+  constructor({ q = 0.02, gate = 3, agree = 0.8, initCount = 2 } = {}) {
+    this.q = q; this.gate = gate; this.agree = agree; this.initCount = initCount;
+    this.allowReset = true;
     this.reset();
   }
 
@@ -173,9 +149,9 @@ export class AlignFilter {
     const mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
     if (!this.locked) {
       this.pending.push(z);
-      if (this.pending.length > 3) this.pending.shift();
-      const last2 = this.pending.slice(-2);
-      if (agreeing(last2)) { this.reset(mean(last2), r); return 'init'; }
+      if (this.pending.length > Math.max(3, this.initCount)) this.pending.shift();
+      const last = this.pending.slice(-this.initCount);
+      if (last.length === this.initCount && agreeing(last)) { this.reset(mean(last), r); return 'init'; }
       return 'wait';
     }
     const nu = z - this.x, S = this.P + r;
@@ -188,75 +164,20 @@ export class AlignFilter {
     }
     this.out.push(z);
     if (this.out.length > 3) this.out.shift();
-    if (this.out.length === 3 && agreeing(this.out)) { this.reset(mean(this.out), r); return 'reset'; }
+    if (this.allowReset && this.out.length === 3 && agreeing(this.out)) { this.reset(mean(this.out), r); return 'reset'; }
     return 'reject';
+  }
+
+  /** Would z (variance r) be taken, rather than set aside? */
+  inGate(z, r) {
+    if (!this.locked || !Number.isFinite(z)) return false;
+    const nu = z - this.x;
+    return nu * nu <= this.gate * this.gate * (this.P + Math.max(1e-4, r));
   }
 
   get sigma() { return Math.sqrt(this.P); }
 }
 
-/**
- * Slide the computed skyline across the measured one and find the shift that
- * minimizes a trimmed mean of |Δy| (robust to cloud/tree outliers).
- *
- *   measured(x) ≈ computed(x − s)  ⇒  the drawn contour must move s px right
- *   ⇒ manualYaw += s / pxPerDeg  (matches the drag gesture's semantics)
- *   pitch correction = median vertical residual at the best shift.
- *
- * Costs are reported in degrees so confidence thresholds are FOV-independent.
- */
-export function solveAlignment(yMeas, yComp, pxPerDeg, { maxYawDeg = 15, stepDeg = 0.2 } = {}) {
-  const W = yMeas.length;
-  const maxS = maxYawDeg * pxPerDeg;
-  const stepS = Math.max(1, stepDeg * pxPerDeg);
-  const trimPx = 4 * pxPerDeg;              // ignore residuals worse than 4°
-
-  let best = null;
-  const costs = [];
-
-  for (let s = -maxS; s <= maxS; s += stepS) {
-    const diffs = [];
-    for (let x = 0; x < W; x++) {
-      const ym = yMeas[x];
-      if (ym < 0) continue;
-      const xs = Math.round(x - s);
-      if (xs < 0 || xs >= W) continue;
-      const yc = yComp[xs];
-      if (!Number.isFinite(yc)) continue;
-      diffs.push(ym - yc);
-    }
-    if (diffs.length < W * 0.25) continue;
-
-    diffs.sort((a, b) => a - b);
-    const med = diffs[diffs.length >> 1];
-    let acc = 0, n = 0;
-    for (const d of diffs) {
-      const a = Math.abs(d - med);
-      if (a < trimPx) { acc += a; n++; }
-    }
-    if (n < W * 0.2) continue;
-
-    const cost = acc / n / pxPerDeg;        // mean inlier residual, degrees
-    costs.push(cost);
-    if (!best || cost < best.cost) best = { cost, s, med, inliers: n };
-  }
-
-  if (!best) return { ok: false, reason: 'no-overlap' };
-
-  costs.sort((a, b) => a - b);
-  const medianCost = costs[costs.length >> 1];
-  const distinct = best.cost < medianCost * 0.6;  // a real valley, not a flat line
-  const ok = best.cost < 0.9 && distinct;
-
-  return {
-    ok,
-    reason: ok ? null : (distinct ? 'noisy' : 'featureless'),
-    yawDeg: best.s / pxPerDeg,
-    pitchDeg: best.med / pxPerDeg,
-    costDeg: best.cost,
-    inlierFrac: best.inliers / W,
-  };
-}
 
 // ---------------------------------------------------------------------------
 // The wide search's geometry (skyfinder.js skyLine and puzzleMatch).

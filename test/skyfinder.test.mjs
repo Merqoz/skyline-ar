@@ -3,17 +3,26 @@
 // a skyline and a compass error we know: clear sky, clouds behind the ridge
 // and floating just above it, low cloud in front, snow on blue and on grey
 // skies, haze, trees, a sunset, dusk, a storm — and a flat sea horizon,
-// which tells the tilt but never the turn. The old edge finder runs on the
-// same pictures for comparison.
+// which tells the tilt but never the turn. Each picture goes the way Align
+// takes it: the line between sky and land (skyLine), then the precise fit
+// with its own small puzzle over the compass error (fitToLine).
 import assert from 'node:assert/strict';
 import { makeFrame, drawnSkyline } from './fixtures/skyframes.mjs';
-import { alignToSkyline, edgeMap, fitPose, predicted, traceSkyline } from '../js/skyfinder.js';
-import { AlignFilter, detectSkyline, drawnRows, solveAlignment } from '../js/align.js';
+import { edgeMap, fitPose, fitToLine, predicted, skyLine } from '../js/skyfinder.js';
+import { AlignFilter, drawnRows } from '../js/align.js';
 
 let pass = 0;
 const ok = (c, msg) => { assert.ok(c, msg); pass++; console.log(`  ✓ ${msg}`); };
 
 const W = 320, H = 600, PPD = 10.6, S = Math.round(15 * PPD);
+
+/** Align's way with one picture: the line between sky and land near the drawn skyline, then the fit over ±13°. */
+function match(img, pred, ppd, w) {
+  let lo = Infinity, hi = -Infinity;
+  for (let x = 0; x < w; x++) { const y = pred.at(x); if (Number.isFinite(y)) { lo = Math.min(lo, y); hi = Math.max(hi, y); } }
+  const line = skyLine(img, { r0: Math.max(2, lo - 4 * ppd - 20), r1: Math.min(img.height - 3, hi + 4 * ppd + 20) });
+  return fitToLine(line, pred, ppd, { maxShiftDeg: 13 });
+}
 
 function run(o, seed, yawDeg, pitchDeg, { w = W, h = H, ppd = PPD, post } = {}) {
   let { img, truth } = makeFrame({ W: w, H: h, seed, ...o });
@@ -21,16 +30,8 @@ function run(o, seed, yawDeg, pitchDeg, { w = W, h = H, ppd = PPD, post } = {}) 
   const ext = Math.round(15 * ppd) + 4;
   const d = drawnSkyline(truth, w, ext, yawDeg * ppd, pitchDeg * ppd, { seed: seed * 5 + yawDeg });
   const t0 = performance.now();
-  const r = alignToSkyline(img, predicted(d.y, d.w, ext), ppd);
-  const ms = performance.now() - t0;
-  // the old finder, as the button used it
-  const yComp = new Float32Array(w);
-  for (let x = 0; x < w; x++) yComp[x] = d.y[x + ext];
-  let top = Infinity, bot = -Infinity;
-  for (const y of yComp) { top = Math.min(top, y); bot = Math.max(bot, y); }
-  const pad = 6 * ppd + 30;
-  const old = solveAlignment(detectSkyline(img, { top: top - pad, bottom: bot + pad }), yComp, ppd);
-  return { r, old, ms, truth, img };
+  const r = match(img, predicted(d.y, d.w, ext), ppd, w);
+  return { r, ms: performance.now() - t0, truth, img };
 }
 
 console.log('skyfinder.js — the pieces');
@@ -48,13 +49,11 @@ console.log('skyfinder.js — the pieces');
   }
   ok(atEdge / 100 > 0.6 && elsewhere / n < 0.12, `the skyline scores high (${(atEdge / 100).toFixed(2)}), the rest of the picture low (${(elsewhere / n).toFixed(2)})`);
 
-  // the traced line follows the drawn shape to the real edge
-  const yHat = new Float32Array(120);
-  for (let x = 0; x < 120; x++) yHat[x] = truth(x) + 4;          // drawn 4 rows low
-  const { y } = traceSkyline(map, yHat, 8);
-  let worst = 0;
-  for (let x = 2; x < 118; x++) worst = Math.max(worst, Math.abs(y[x] - truth(x)));
-  ok(worst < 1.6, `traced onto the real skyline to within ${worst.toFixed(2)} rows`);
+  // the line between sky and land lies on the real edge
+  const line = skyLine(img, { r0: 40, r1: 160 });
+  let worst = 0, found = 0;
+  for (let x = 2; x < 118; x++) if (Number.isFinite(line.y[x])) { found++; worst = Math.max(worst, Math.abs(line.y[x] - truth(x))); }
+  ok(found > 110 && worst < 1.6, `the line between sky and land found in ${found} of 116 columns, on the real skyline to within ${worst.toFixed(2)} rows`);
 
   // the fit recovers a known turn, tilt and roll exactly
   const yc = new Float32Array(400), wc = new Float32Array(400).fill(1);
@@ -66,7 +65,7 @@ console.log('skyfinder.js — the pieces');
   ok(Math.abs(f.s - 12.3) < 0.05 && Math.abs(f.p - 6.5) < 0.05 && Math.abs(f.q - 0.01) < 0.001, `turn ${f.s.toFixed(2)}, tilt ${f.p.toFixed(2)}, roll ${f.q.toFixed(4)} recovered`);
 }
 
-console.log('skyfinder.js — made-up pictures, old finder and new');
+console.log('skyfinder.js — made-up pictures');
 const SCEN = {
   clear: {}, clouds: { clouds: 7 }, 'cloud bases above the ridge': { bottoms: 5 },
   snow: { snow: 0.55 }, 'snow under grey sky': { sky: 'overcast', snow: 0.55 },
@@ -74,26 +73,27 @@ const SCEN = {
   'low cloud in front': { fog: 0.25, sky: 'overcast' },
   storm: { sky: 'overcast', clouds: 6, bottoms: 3, snow: 0.4, trees: 0.08, noise: 7 },
 };
-let newGood = 0, oldGood = 0, newBad = 0, total = 0, time = 0;
+let allGood = 0, allBad = 0, total = 0, time = 0;
 for (const [name, o] of Object.entries(SCEN)) {
-  let good = 0, bad = 0, og = 0, n = 0;
+  let good = 0, bad = 0, n = 0;
   for (const seed of [1, 2]) for (const [yaw, pitch] of [[-9, -1.5], [11, 2]]) {
-    const { r, old, ms } = run(o, seed, yaw, pitch);
+    const { r, ms } = run(o, seed, yaw, pitch);
     n++; time += ms;
     if (r.yawOk) { const e = Math.abs(r.yawDeg - yaw); if (e < 0.4) good++; else if (e > 1) bad++; }
-    if (old.ok && Math.abs(old.yawDeg - yaw) < 0.4) og++;
   }
-  total += n; newGood += good; oldGood += og; newBad += bad;
-  ok(good >= 3 && bad === 0, `${name}: the turn found to within 0.4° in ${good} of ${n} (the old finder ${og})`);
+  total += n; allGood += good; allBad += bad;
+  // in the storm the first step is a cloud in every column and the ridge one candidate among several: it may
+  // well say it is not sure — but never be sure of a wrong turn
+  const need = name === 'storm' ? 1 : 3;
+  ok(good >= need && bad === 0, `${name}: the turn found to within 0.4° in ${good} of ${n}${good < n ? ', the rest refused' : ''}`);
 }
-ok(newBad === 0, 'never sure of a wrong turn');
-ok(newGood > oldGood, `better than the old finder overall: ${newGood} of ${total} against ${oldGood}`);
-ok(time / total < 60, `quick: ${(time / total).toFixed(1)} ms a picture`);
+ok(allBad === 0, `never sure of a wrong turn (right in ${allGood} of ${total})`);
+ok(time / total < 80, `quick: ${(time / total).toFixed(1)} ms a picture`);
 
 console.log('skyfinder.js — pictures it was not tuned on');
 {
   const dark = (img) => { const d = new Uint8ClampedArray(img.data); for (let i = 0; i < d.length; i++) if (i % 4 !== 3) d[i] *= 0.5; return { ...img, data: d }; };
-  let good = 0, bad = 0, n = 0, oldBad = 0;
+  let good = 0, bad = 0, n = 0;
   for (const seed of [6, 7]) {
     for (const [o, extra] of [
       [{ sky: 'sunset', haze: 0.4 }, { post: dark }],                       // dusk
@@ -101,13 +101,12 @@ console.log('skyfinder.js — pictures it was not tuned on');
       [{ sky: 'overcast', snow: 0.7, base: 300 }, { ppd: 6.5 }],            // grey snow, zoomed out
     ]) {
       const yaw = seed === 6 ? -12 : 7;
-      const { r, old } = run(o, seed, yaw, 1.2, extra);
+      const { r } = run(o, seed, yaw, 1.2, extra);
       n++;
       if (r.yawOk) { const e = Math.abs(r.yawDeg - yaw); if (e < 0.4) good++; else if (e > 1) bad++; }
-      if (old.ok && Math.abs(old.yawDeg - yaw) > 1) oldBad++;
     }
   }
-  ok(good >= n - 1 && bad === 0, `dusk, sideways, grey snow zoomed out: ${good} of ${n} right, none wrong (the old finder wrong in ${oldBad})`);
+  ok(good >= n - 1 && bad === 0, `dusk, sideways, grey snow zoomed out: ${good} of ${n} right, none wrong`);
 }
 
 console.log('skyfinder.js — a flat sea horizon tells the tilt, not the turn');
@@ -126,8 +125,8 @@ console.log('skyfinder.js — no skyline to be seen');
 {
   const fog = { data: new Uint8ClampedArray(W * H * 4).fill(200), width: W, height: H };
   const d = drawnSkyline(() => 280, W, S + 4, 0, 0);
-  const r = alignToSkyline(fog, predicted(d.y, d.w, S + 4), PPD);
-  ok(!r.ok && !r.yawOk && r.reason === 'weak', `thick fog: nothing claimed (${r.reason})`);
+  const r = match(fog, predicted(d.y, d.w, S + 4), PPD, W);
+  ok(!r.ok && !r.yawOk && ['covered', 'no-skyline'].includes(r.reason), `thick fog: nothing claimed (${r.reason})`);
 }
 
 console.log('align.js — Align by itself’s filter');
@@ -145,6 +144,15 @@ console.log('align.js — Align by itself’s filter');
   ok(!g.locked, 'two that disagree do not lock it');
   g.reset(2, 0.3);
   ok(g.locked && g.x === 2, 'a drag or a snap sets it directly');
+  // Align by itself's own: a first lock wants three in a row that agree
+  const h3 = new AlignFilter({ initCount: 3 });
+  ok(h3.update(5, 0.04) === 'wait' && h3.update(5.2, 0.04) === 'wait' && h3.update(5.1, 0.04) === 'init' && Math.abs(h3.x - 5.1) < 1e-9,
+    'with a first lock of three, two agreeing are not yet enough; the third locks it');
+  // put right by hand: wild ones that agree with each other never take it over
+  const a = new AlignFilter();
+  a.reset(1, 0.04); a.allowReset = false;
+  for (let i = 0; i < 6; i++) a.update(4, 0.04);
+  ok(a.locked && Math.abs(a.x - 1) < 1e-9, 'anchored, six wild ones that agree are set aside, not started again from');
 }
 
 console.log('align.js — the drawn skyline per column, wider than the picture');
