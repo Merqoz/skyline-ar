@@ -73,6 +73,7 @@ import { $, app, camera, canvas, renderer, ui } from './state.js';
 import { focalPx, invalidate } from './loop.js';
 import { recomputeView } from './viewpoint.js';
 import { lensHooks, syncLens } from './lens.js';
+import { MASK_W, askMask, maskFor, maskState, startMask, stopMask, wantsPicture } from './skymask.js';
 
 const FRAME_W = 320;            // the analysis picture's width
 const PUZZLE = { yaw: 45, pitch: 4 };      // the wide search's reach
@@ -112,9 +113,11 @@ let job = null, lastJobAt = -1e9;   // the search all the way round under way (o
 
 /**
  * Tests may hand frames in instead of the camera (frameSource: () =>
- * ImageData). A sky-detection model may plug in (skyModel: ImageData → a
- * Float32Array of sky chances 0–1, one per pixel, or null): the line between
- * sky and land is then read from it. `last` is the latest match; `seen` the
+ * ImageData). The sky model (Settings → Experimental; skymask.js) gives the
+ * line between sky and land when it is on; a test may put its own in its
+ * place (skyModel: (ImageData, { basis, focal, vw, vh }) → { sky, land, near }
+ * — Float32Arrays of chances, one value a pixel — or a Float32Array of sky
+ * chances alone, or null for the old way). `last` is the latest match; `seen` the
  * line found in it, in view pixels (what Settings → Experimental → Show what
  * Align sees draws); `learned` what the fits have set (field of view,
  * viewpoint); `learn(result)` adds a sure fit's zoom and place, as each
@@ -180,14 +183,17 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide, near = 4) {
   const r0 = clamp(rowOf(elHi + 8), img.height * 0.03, img.height * 0.85);
   const r1 = clamp(rowOf(elLo - 6), r0 + 12, img.height * 0.97);
   const tm = { start: performance.now() };
-  const sky = alignHooks.skyModel ? alignHooks.skyModel(img) : null;
-  const line = skyLine(img, { r0, r1, sky });
+  const ctx = { basis, focal, vw, vh, r0, r1 };
+  let model = alignHooks.skyModel ? alignHooks.skyModel(img, ctx) : settings.aiSky ? maskFor(img, ctx) : null;
+  if (model instanceof Float32Array) model = { sky: model, land: null, near: null };
+  const line = skyLine(img, { r0, r1, model });
+  line.model = !!model;
   tm.line = performance.now();
   // what Align saw, for "Show what Align sees": the first step from the sky down, until a match picks among
   // the candidates — in view pixels at the picture's own focal length (the renderer scales it to the zoom shown)
   const show = (ln) => {
     alignHooks.seen = renderer.alignSeen = {
-      at: performance.now(), focal,
+      at: performance.now(), focal, model: !!model,
       pts: Array.from(ln.y, (yy, x) => (Number.isFinite(yy) ? { x: (x + 0.5) / k, y: yy / k, tree: !!ln.tree[x] } : null)),
     };
   };
@@ -230,9 +236,8 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide, near = 4) {
 }
 
 /**
- * The picture to read, and its focal length: zoomed in, a near look reads
- * the part on screen (at the zoom's own detail), a wide one the whole
- * picture the camera takes (more skyline to match against).
+ * The picture to read, and its focal length: the whole picture the camera
+ * takes (`zoomed`: only the part on screen, blown up by the zoom).
  */
 function grab(zoomed, W = FRAME_W) {
   const vw = canvas.clientWidth, vh = canvas.clientHeight, zoom = app.zoom || 1, z = zoomed ? zoom : 1;
@@ -241,14 +246,17 @@ function grab(zoomed, W = FRAME_W) {
 }
 
 /**
- * One picture, matched — wide (the puzzle over ±45°, on the whole camera
- * picture) or near where the view stands (`near` degrees either way, on
- * what is on screen). Returns the result with the manual corrections as they
- * were when the picture was taken, or null.
+ * One picture, matched — wide (the puzzle over ±45°) or near where the view
+ * stands (`near` degrees either way). Always the whole camera picture, at any
+ * zoom: the zoom is the same video blown up — no more detail, only softer
+ * (at 4× a blur in which window bars, a lamp and reflections out-step the
+ * ridge, and the line zigzags) — and the whole picture holds more skyline.
+ * Returns the result with the manual corrections as they were when the
+ * picture was taken, or null.
  */
 function measure(wide, { near = 4 } = {}) {
   const tf = performance.now();
-  const g = grab(!wide);
+  const g = grab(false);
   if (!g) return null;
   const { img, vw, vh, focal } = g;
   const ppd = focal * DEG * (img.width / vw);                 // px per degree at analysis scale
@@ -644,8 +652,19 @@ function steady(now) {
   return now - steadySince > 300;
 }
 
+/** The sky model on or off as Settings say; when on, the whole camera picture for it now and then. */
+function feedSkyModel(now) {
+  if (!settings.aiSky) { if (maskState().on) stopMask(); return; }
+  if (!maskState().on) startMask();
+  if (!wantsPicture(now)) return;
+  const g = grab(false, MASK_W);
+  if (g) askMask(g.img, { basis: app.tracker.getBasis(), focal: g.focal, vw: g.vw, vh: g.vh });
+}
+
 function tick() {
   const now = performance.now();
+  // the sky model reads the camera whenever the camera view is up — for the Align button too, Align by itself off
+  if (usable()) { try { feedSkyModel(now); } catch (e) { console.warn('[SkylineAR] sky model', e); } }
   if (settings.autoAlign === false || !usable()) { setState('off'); lastSensor = null; return; }
   const t = app.tracker;
   if (anchor && !t.held) dropAnchor();          // the hold let go (a gap in the readings, old markers): so does the anchor
@@ -838,21 +857,47 @@ export function alignNow() {
  */
 export function saveAlignFrame() {
   if (!usable()) { ui.toast('Open the camera view first, and point it at the mountains.', { ttl: 3500 }); return; }
+  const rec = frameRecord({ look: true });
+  if (!rec) { ui.toast('Camera frame not ready — try again.', { ttl: 3000 }); return; }
+  const { doc, canvas: cv, look: r } = rec;
+  doc.image = cv.toDataURL('image/jpeg', 0.92);
+  const blob = new Blob([JSON.stringify(doc)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `skylinear-frame-${doc.at.replace(/[:.]/g, '-').slice(0, 19)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  ui.toast(r.yawOk ? 'Frame saved — Align would match it.' : `Frame saved — Align would not trust it (${r.reason}).`, { ttl: 3500 });
+}
+
+/**
+ * The camera picture now (whole, 640 wide, on a canvas) and what goes with
+ * it: where the phone pointed and stood, the view, the drawn skyline (in rows
+ * at the analysis size), the hold and its markers, the sky model's state —
+ * and, with `look`, what a wide look makes of it (line, candidates, match).
+ * For Save frame and for collecting frames for the sky model. Null when
+ * there is no picture yet.
+ */
+export function frameRecord({ look = false } = {}) {
+  if (!usable()) return null;
   const g = grab(false, FRAME_W * 2);
-  const r = measure(true);
-  if (!g || !r) { ui.toast('Camera frame not ready — try again.', { ttl: 3000 }); return; }
+  const r = look ? measure(true) : null;
+  if (!g || (look && !r)) return null;
   const { img: big, vw, vh, focal } = g;
   const cv = document.createElement('canvas');
   cv.width = big.width; cv.height = big.height;
   cv.getContext('2d').putImageData(big, 0, 0);
   const basis = app.tracker.getBasis();
   const pts = projectSkylinePoints(app.horizon, basis, focal, vw, vh, SAVE_EXT_DEG + 1);
-  const ext = Math.ceil(SAVE_EXT_DEG * r.ppd) + 4;
+  const ppd = focal * DEG * (FRAME_W / vw);
+  const ext = Math.ceil(SAVE_EXT_DEG * ppd) + 4;
   const rows = drawnRows(pts, vw, FRAME_W, ext);
   const round = (a) => Array.from(a, v => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null));
   const t = app.tracker;
   const doc = {
-    kind: 'skylinear-align-frame', version: 3, at: new Date().toISOString(),
+    kind: 'skylinear-align-frame', version: 4, at: new Date().toISOString(),
     position: app.pos, view: { width: vw, height: vh, vFovDeg: settings.vFovDeg, zoom: app.zoom || 1, focal, autoScale: settings.autoScale !== false,
       anchor: anchor ? { src: anchor.src, yaw: anchor.yaw, pitch: anchor.pitch, ageS: Math.round((performance.now() - anchor.at) / 1000) } : null },
     device: { phone: app.phone ?? null, camera: camera.info ? { ...camera.info, ids: undefined } : null,
@@ -863,28 +908,23 @@ export function saveAlignFrame() {
       compassDisagreeDeg: t.compassDisagreement(),
       gpsFix: app.gpsFix ?? null, gpsAccuracy: app.gpsAccuracy ?? null, eyeNudgeM: app.eyeNudge ?? 0,
       learned: { ...alignHooks.learned, fovSeen: fovSeen.length, placeSeen: placeSeen.length } },
-    analysis: { width: FRAME_W, height: Math.round(FRAME_W * vh / vw), ppd: r.ppd, ext, drawn: round(rows.y), weight: round(rows.w) },
+    analysis: { width: FRAME_W, height: Math.round(FRAME_W * vh / vw), ppd, ext, drawn: round(rows.y), weight: round(rows.w) },
+    skyModel: { setting: !!settings.aiSky, ...maskState(), info: undefined },     // switched on; its worker running, ready, how fast
+    last: alignHooks.last ? { ok: alignHooks.last.ok, yawOk: alignHooks.last.yawOk, reason: alignHooks.last.reason ?? null } : null,
+  };
+  if (r) {
     // the line between sky and land Align found (rows at analysis size; 1 where taken for trees), the
     // candidates below its first steps (column x's j-th at x·k + j), and the line as the match took it
-    seen: r.line ? { y: round(r.line.y), tree: Array.from(r.line.tree),
-      cand: r.line.cand ? { k: r.line.cand.k, y: round(r.line.cand.y) } : null, matched: r.matched ? round(r.matched.y) : null } : null,
-    match: { ok: r.ok, yawOk: r.yawOk, reason: r.reason, yawDeg: r.yawDeg, pitchDeg: r.pitchDeg, rollDeg: r.rollDeg,
+    doc.seen = r.line ? { y: round(r.line.y), tree: Array.from(r.line.tree), model: !!r.line.model,
+      cand: r.line.cand ? { k: r.line.cand.k, y: round(r.line.cand.y) } : null, matched: r.matched ? round(r.matched.y) : null } : null;
+    doc.match = { ok: r.ok, yawOk: r.yawOk, reason: r.reason, yawDeg: r.yawDeg, pitchDeg: r.pitchDeg, rollDeg: r.rollDeg,
       rmsDeg: r.rmsDeg, coverage: r.coverage, support: r.support, distinct: r.distinct, skyline: r.skyline, wide: r.wide,
       ms: r.ms, frameMs: r.frameMs, timing: r.timing ?? null,
       zoom: r.z ?? null, sigmaZoom: r.sigmaZoom ?? null, standM: r.E != null ? { east: r.E, north: r.N, up: r.U, sigma: r.sigmaPosM, sigmaUp: r.sigmaUpM } : null,
       nearCols: r.nearCols ?? null, farCols: r.farCols ?? null,
-      puzzle: r.puzzle ?? null, traced: r.y ? round(r.y) : null },
-    image: cv.toDataURL('image/jpeg', 0.92),
-  };
-  const blob = new Blob([JSON.stringify(doc)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `skylinear-frame-${doc.at.replace(/[:.]/g, '-').slice(0, 19)}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-  ui.toast(r.yawOk ? 'Frame saved — Align would match it.' : `Frame saved — Align would not trust it (${r.reason}).`, { ttl: 3500 });
+      puzzle: r.puzzle ?? null, traced: r.y ? round(r.y) : null };
+  }
+  return { doc, canvas: cv, look: r };
 }
 
 /** Start the loop (main.js, once). */

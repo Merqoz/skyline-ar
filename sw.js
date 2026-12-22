@@ -19,7 +19,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v34';  // bumped for the hand's alignment kept, the zoom pill above the timeline, the old edge search gone (1.36.0)
+const SHELL_CACHE = 'skylinear-shell-v35';  // bumped for the sky model (AI) and collecting frames for it (1.37.0)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 

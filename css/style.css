@@ -1093,6 +1093,8 @@ input[type="checkbox"][role="switch"]:checked::after { transform: translateX(18p
 .chip-btn.danger { color: var(--warn); border-color: rgba(255,124,110,.35); }
 .chip-btn.danger.armed { background: rgba(255,124,110,.18); border-color: var(--warn); }
 .poi-io { display: flex; gap: 7px; }
+.row-btns { display: flex; gap: 7px; }
+#btnCollect[aria-pressed="true"] { border-color: var(--alpenglow); color: var(--alpenglow); }
 
 /* ---------- point editor ---------- */
 .poi-where {

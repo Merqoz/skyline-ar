@@ -437,7 +437,7 @@ export class Renderer {
       if (this.viewLayer) {
         try { this.viewLayer(ctx, P, w, h, mode); } catch (e) { console.warn('[SkylineAR] view layer', e); }
       }
-      if (mode === 'ar' && settings.showAlignSeen && this.alignSeen) this._drawAlignSeen(ctx, this.alignSeen, focal, w, h);
+      if (mode === 'ar' && settings.showAlignSeen && (this.alignSeen || this.alignMask)) this._drawAlignSeen(ctx, this.alignSeen, focal, w, h);
     }
 
     // Trails and roads lie on the ground, under the sun's path and every name.
@@ -1279,6 +1279,17 @@ export class Renderer {
    * was taken with the phone held still; it does not follow a turn).
    */
   _drawAlignSeen(ctx, seen, focal, w, h) {
+    // the sky model's answer, when it is on: a tint over the whole camera picture (scaled to the zoom shown)
+    const mk = this.alignMask, mAge = mk ? performance.now() - mk.at : Infinity;
+    if (mAge < 3000) {
+      const km = mk.focal && focal ? focal / mk.focal : 1;
+      ctx.save();
+      ctx.globalAlpha = mAge > 2000 ? (3000 - mAge) / 1000 : 1;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(mk.image, w / 2 - (w * km) / 2, h / 2 - (h * km) / 2, w * km, h * km);
+      ctx.restore();
+    }
+    if (!seen) return;
     const age = performance.now() - seen.at;
     if (!(age < 3000)) return;
     // read at another zoom (a wide look reads the whole camera picture): scaled about the middle to the zoom shown
