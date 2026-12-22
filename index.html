@@ -40,6 +40,7 @@
   <symbol id="i-sidenotes-off" viewBox="0 0 24 24"><path d="M2.4 8.2 5.6 5.8v4.8Z" fill="currentColor" stroke="none" opacity=".45"/><rect x="7.2" y="5.4" width="11" height="5.6" rx="2.8" opacity=".45"/><rect x="5.8" y="13" width="11" height="5.6" rx="2.8" opacity=".45"/><path d="M21.6 15.8 18.4 13.4v4.8Z" fill="currentColor" stroke="none" opacity=".45"/><path d="M4 21 20.5 3"/></symbol>
   <symbol id="i-onmap" viewBox="0 0 24 24"><path d="M3.5 6.2 9 4l6 2.2 5.5-2.2v13.6L15 19.8l-6-2.2-5.5 2.2Z"/><path d="M9 4v13.6M15 6.2v13.6" opacity=".5"/><circle cx="12" cy="11.4" r="2.6" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-path" viewBox="0 0 24 24"><circle cx="5.2" cy="18.6" r="2"/><path d="M7 17.4c3.6-2.3-.4-6.4 3.6-8.6 3.2-1.8 6.8.6 7.4-3.2" stroke-dasharray="2.4 2.2"/><circle cx="18.4" cy="5" r="2.3" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-scale" viewBox="0 0 24 24"><path d="M2.8 18.5h18.4"/><path d="M4.5 18.5v-2.6M8.2 18.5v-1.6M12 18.5v-2.6M15.8 18.5v-1.6M19.5 18.5v-2.6"/><path d="M5 12.2l3.6-5 2.7 2.7 2.4-3.1 4.6 5.4"/></symbol>
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 13 11M10 19.5H4.5V14M4.5 19.5 11 13"/></symbol>
   <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5.5 12h13"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 4.8 4.8"/></symbol>
@@ -216,7 +217,21 @@
     <button id="btnDown" class="rb" title="Descend" aria-label="Descend"><svg class="ic"><use href="#i-descend"/></svg></button>
   </div>
 
-  <div id="hint" class="hint hidden">Tap ⌖ to snap the contour to the real ridge, or drag it by hand · pinch to match zoom</div>
+  <div id="hint" class="hint hidden">Tap ⌖ to snap the contour to the real ridge, or drag it by hand · pinch to zoom</div>
+  <!-- The camera's zoom and the drawn lines' scale (app/lens.js): pinch zooms, as in the camera app; Auto scale
+       lets the skyline set the lines' scale; the ruler opens a slider to scale them by hand (which turns Auto off). -->
+  <div id="lensBar" class="lens hidden" role="toolbar" aria-label="Zoom and the lines’ scale">
+    <button id="btnZoom" class="lens-zoom" type="button" aria-label="Zoom 1×: tap for 2×, or pinch"><span id="zoomVal">1×</span></button>
+    <button id="btnAutoScale" class="lens-auto" type="button" aria-pressed="true"><span class="lens-dot" aria-hidden="true"></span>Auto scale</button>
+    <button id="btnScaleHand" class="lens-hand" type="button" aria-expanded="false" aria-controls="scaleBar" title="Scale the lines by hand" aria-label="Scale the lines by hand"><svg class="ic"><use href="#i-scale"/></svg></button>
+  </div>
+  <div id="scaleBar" class="scale-bar hidden" role="group" aria-label="The lines’ scale, by hand">
+    <button id="btnScaleLess" class="sb-step" type="button" aria-label="Lines a little smaller"><svg class="ic"><use href="#i-minus"/></svg></button>
+    <input id="rngScale" type="range" min="0" max="1000" step="1" aria-label="The lines’ size: smaller to the left, bigger to the right" />
+    <button id="btnScaleMore" class="sb-step" type="button" aria-label="Lines a little bigger"><svg class="ic"><use href="#i-plus"/></svg></button>
+    <em id="scaleVal" class="sb-val">67.0°</em>
+    <span class="sb-note">While this is open, a pinch scales the lines instead of zooming.</span>
+  </div>
   <!-- The peek: what the crosshair is on, in a tag beside it, shown by itself while the tag is switched on (js/app/onscreen.js). Tap it for the full card. -->
   <div id="peekWrap" class="peek-wrap" aria-live="polite">
     <button id="peek" class="peek hidden" type="button" aria-haspopup="dialog" aria-controls="detailSheet">
@@ -430,11 +445,14 @@
 
     <section class="group">
       <h3>Camera and compass</h3>
-      <label class="row stack"><span class="row-top"><span>Field of view</span><em id="fovVal"></em></span><input id="rngFov" type="range" min="30" max="95" step="1" /></label>
+      <label class="row stack"><span class="row-top"><span>Lines’ scale: field of view at 1×</span><em id="fovVal"></em></span><input id="rngFov" type="range" min="30" max="95" step="0.5" /></label>
+      <label class="row sw"><span>Scale the lines by itself</span><input id="chkAutoScale" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>True north <em id="declVal"></em></span><input id="chkTrueNorth" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Align by itself</span><input id="chkAutoAlign" type="checkbox" role="switch" checked /></label>
       <div class="row"><span>Alignment <em id="calVal">0°</em></span><button id="btnResetCal" class="chip-btn" title="Reset alignment">Reset</button></div>
-      <p class="group-note">In the camera view, Align by itself finds the line between sky and land while you hold the phone still, fits the drawn skyline to it like a puzzle piece — even with the compass 45° out — and keeps the names on their summits. It only moves the view when it is sure. Each sure match, and each drag by hand, is a marker the view is then held to: turning follows the phone’s gyroscope, not the compass, which beside a car or a crash barrier is out by a different amount in every direction. Reset (or a double-tap on the view) lets the compass lead again.</p>
+      <dl id="deviceInfo" class="dev-info" aria-label="This phone and its camera"></dl>
+      <p class="group-note">Pinch to zoom the camera view; the lines follow. While “Scale the lines by itself” is on, the skyline sets the lines’ scale; scaling them by hand (the ruler beside Auto scale, or the slider above) turns it off, and the Auto scale button turns it on again.</p>
+      <p class="group-note">In the camera view, Align by itself finds the line between sky and land while you hold the phone still, fits the drawn skyline to it like a puzzle piece — even with the compass 45° out, and when nothing fits there, all the way round and at other scales — and keeps the names on their summits. It only moves the view when it is sure. Each sure match, and each drag by hand, is a marker the view is then held to: turning follows the phone’s gyroscope, not the compass, which beside a car or a crash barrier is out by a different amount in every direction. Reset (or a double-tap on the view) lets the compass lead again.</p>
     </section>
 
     <section class="group">

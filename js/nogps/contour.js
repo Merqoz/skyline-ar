@@ -104,7 +104,7 @@ export class CameraContour {
     if (!cam || !horizon) { if (this.latest) { this.latest = null; this.api.invalidate?.(); } return null; }
     this.busy = true;
     try {
-      const img = cam.image ?? captureFrame(cam.video, cam.viewW, cam.viewH, 360);
+      const img = cam.image ?? captureFrame(cam.video, cam.viewW, cam.viewH, 360, cam.zoom ?? 1);
       if (!img) return null;
       const spec = { basis: cam.basis, focal: cam.focal, viewW: cam.viewW, viewH: cam.viewH };
       const band = bandFromHorizon(horizon, spec, img.width, img.height, { bandDeg: this.cfg.bandDeg, slackDeg: this.cfg.headingSpanDeg });

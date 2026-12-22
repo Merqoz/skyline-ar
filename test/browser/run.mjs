@@ -891,8 +891,8 @@ try {
       const t = app.tracker, real = new OrientationTracker();
       Object.assign(real, { alpha: window.__pose.alpha, beta: t.beta, gamma: t.gamma, alphaOffset: 0, declination: t.declination,
         manualYaw: window.__truth.yaw, manualPitch: window.__truth.pitch });
-      // the camera's own field of view (__fovTrue, once set; until then the app's is right)
-      const focal = (vh / 2) / Math.tan((window.__fovTrue ?? S.settings.vFovDeg) / 2 * Math.PI / 180);
+      // the camera's own field of view (__fovTrue, once set; until then the app's is right), enlarged by the pinch zoom
+      const focal = (vh / 2) / Math.tan((window.__fovTrue ?? S.settings.vFovDeg) / 2 * Math.PI / 180) * (app.zoom || 1);
       const { y } = drawnRows(projectSkylinePoints(app.horizon, real.getBasis(), focal, vw, vh, 1), vw, W, 0);
       const img = new ImageData(W, H);
       for (let r = 0; r < H; r++) for (let x = 0; x < W; x++) {
@@ -931,17 +931,25 @@ try {
   await arPage.waitForTimeout(200);
   ok(Math.abs(await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw) - 7.5) < 0.3, 'the Align button matches at once and puts it right');
   // Known markers: the drag and the matches hold the view; a magnet pulling the compass no longer moves it
+  // (first the view settles after the snap: the sensors' smoothing carries a turn over a few tenths of a second)
+  await arPage.waitForFunction(() => {
+    const hd = window.__skylinear.app.lastResult.heading, prev = window.__hdPrev;
+    window.__hdPrev = hd;
+    return prev != null && Math.abs(((hd - prev + 540) % 360) - 180) < 0.01;
+  }, null, { polling: 300, timeout: 6000 }).catch(() => {});
   const heldNow = await inApp(arPage, () => {
     const t = window.__skylinear.app.tracker;
-    return { held: t.held, marks: t.markers.length, srcs: t.markers.map(m => m.src), sub: document.getElementById('roSub').textContent, heading: window.__skylinear.app.lastResult.heading };
+    return { held: t.held, marks: t.markers.length, srcs: t.markers.map(m => m.src), sub: document.getElementById('roSub').textContent, heading: window.__skylinear.app.lastResult.heading, yaw: t.manualYaw };
   });
   ok(heldNow.held && heldNow.srcs.includes('hand') && heldNow.srcs.includes('align') && /\d+ marks?/.test(heldNow.sub),
     `the drag and the matches are known markers, and the view is held to them (${heldNow.marks}: ${[...new Set(heldNow.srcs)].join(', ')}; “${heldNow.sub.split('·').pop().trim()}”)`);
   await inApp(arPage, () => { window.__pull = 12; });
   await arPage.waitForTimeout(1500);
-  const pulled = await inApp(arPage, () => ({ heading: window.__skylinear.app.lastResult.heading, off: window.__skylinear.app.tracker.compassDisagreement() }));
-  ok(Math.abs(((pulled.heading - heldNow.heading + 540) % 360) - 180) < 0.3 && Math.abs(Math.abs(pulled.off) - 12) < 1,
-    `held, a magnet pulling the compass 12° does not move the view (the gyroscope turns it; the compass now disagrees by ${Math.abs(pulled.off).toFixed(1)}°)`);
+  const pulled = await inApp(arPage, () => ({ heading: window.__skylinear.app.lastResult.heading, off: window.__skylinear.app.tracker.compassDisagreement(), yaw: window.__skylinear.app.tracker.manualYaw }));
+  // (Align by itself may still refine its last match by a tenth or two meanwhile: that turn is its own, not the magnet's)
+  const turned = ((pulled.heading - heldNow.heading + 540) % 360) - 180, byAlign = -(pulled.yaw - heldNow.yaw);
+  ok(Math.abs(turned - byAlign) < 0.3 && Math.abs(byAlign) < 1 && Math.abs(Math.abs(pulled.off) - 12) < 1,
+    `held, a magnet pulling the compass 12° does not move the view (it turned ${turned.toFixed(2)}°, Align by itself ${byAlign.toFixed(2)}° of that; the gyroscope turns it; the compass now disagrees by ${Math.abs(pulled.off).toFixed(1)}°)`);
   // a compass 28° out, far beyond the edge search's ±15°: the puzzle finds it
   await inApp(arPage, () => {
     window.__sawPuzzle = null;
@@ -979,6 +987,84 @@ try {
   const kept = await inApp(arPage, () => ({ yaw: window.__skylinear.app.tracker.manualYaw, truth: window.__truth.yaw, place: window.__skylinear.align.learned.place ?? null, eye: window.__skylinear.app.eyeNudge ?? 0 }));
   ok(Math.abs(kept.yaw - kept.truth) < 0.5 && !kept.place && kept.eye === 0,
     `and the compass correction stays (${kept.yaw.toFixed(2)}°); standing where GPS says, the viewpoint is left where it is`);
+  // Zoom: a pinch enlarges the camera picture about its middle, and the drawn world with it
+  const unzoomed = await inApp(arPage, () => ({ focal: window.__skylinear.focalPx(), zoom: window.__skylinear.app.zoom }));
+  await inApp(arPage, () => {
+    const cv = document.getElementById('view'), r = cv.getBoundingClientRect();
+    const ev = (type, id, x) => cv.dispatchEvent(new PointerEvent(type, { pointerId: id, clientX: r.left + x, clientY: r.top + 420, bubbles: true, isPrimary: id === 1 }));
+    ev('pointerdown', 1, 150); ev('pointerdown', 2, 240);
+    for (let k = 1; k <= 6; k++) ev('pointermove', 2, 240 + 15 * k);    // 90 px apart → 180
+    ev('pointerup', 2, 330); ev('pointerup', 1, 150);
+  });
+  const zoomed = await inApp(arPage, () => ({ zoom: window.__skylinear.app.zoom, focal: window.__skylinear.focalPx(), tf: document.getElementById('cam').style.transform,
+    pill: document.getElementById('zoomVal').textContent, fov: window.__skylinear.settings.vFovDeg, auto: window.__skylinear.settings.autoScale }));
+  ok(Math.abs(zoomed.zoom - 2) < 0.01 && /scale\(2/.test(zoomed.tf) && Math.abs(zoomed.focal / unzoomed.focal - 2) < 0.01 && zoomed.pill === '2×' && zoomed.auto !== false,
+    `a pinch zooms the camera view 2× (the picture “${zoomed.tf}”, the drawn world with it, the pill says ${zoomed.pill}) and leaves the lines’ scale alone (${zoomed.fov}°, Auto scale on)`);
+  // Align's picture is the part on screen: zoomed 2×, a pixel shows what the unzoomed picture shows half as far from the middle
+  const crop = await inApp(arPage, async () => {
+    const { captureFrame } = await import('./js/align.js');
+    const v = document.getElementById('cam'), cv = document.getElementById('view');
+    const a = captureFrame(v, cv.clientWidth, cv.clientHeight, 160, 1), A = new Uint8ClampedArray(a.data), w = a.width, hh = a.height;
+    const b = captureFrame(v, cv.clientWidth, cv.clientHeight, 160, 2);
+    let same = 0, other = 0, n = 0;
+    for (let y = 8; y < hh - 8; y += 2) for (let x = 8; x < w - 8; x += 2) {
+      const i = (y * w + x) * 4, j = (Math.round(hh / 2 + (y - hh / 2) / 2) * w + Math.round(w / 2 + (x - w / 2) / 2)) * 4;
+      for (let c = 0; c < 3; c++) { same += Math.abs(b.data[i + c] - A[j + c]); other += Math.abs(b.data[i + c] - A[i + c]); }
+      n += 3;
+    }
+    return { same: same / n, other: other / n };
+  });
+  ok(crop.same < 0.5 * crop.other, `zoomed, Align reads the part on screen: each pixel matches the unzoomed picture half as far from the middle (${crop.same.toFixed(1)} apart, against ${crop.other.toFixed(1)} uncropped)`);
+  // zoomed in, Align by itself reads what is on screen: the compass shifts by 3°, and it follows
+  await inApp(arPage, () => { window.__truth.yaw = 38.5; });
+  await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 38.5) < 0.3, null, { timeout: 20000 });
+  ok(true, 'zoomed in 2×, Align by itself still matches what the camera shows (the compass 3° further out: followed)');
+  await arPage.click('#btnZoom');
+  ok(await inApp(arPage, () => window.__skylinear.app.zoom === 1 && document.getElementById('cam').style.transform === ''), 'a tap on the pill: back to 1×');
+  // Scaled by hand: the ruler opens a slider; using it turns Auto scale off, and the skyline then leaves the scale alone
+  const fovSky = await inApp(arPage, () => window.__skylinear.settings.vFovDeg);
+  await arPage.click('#btnScaleHand');
+  await inApp(arPage, () => { const r = document.getElementById('rngScale'); r.value = String(Number(r.value) - 60); r.dispatchEvent(new Event('input', { bubbles: true })); });
+  const hand = await inApp(arPage, () => ({ fov: window.__skylinear.settings.vFovDeg, auto: window.__skylinear.settings.autoScale, pressed: document.getElementById('btnAutoScale').getAttribute('aria-pressed'), toast: document.getElementById('toast')?.textContent ?? '' }));
+  ok(hand.auto === false && hand.pressed === 'false' && hand.fov > fovSky + 2,
+    `the slider makes the lines smaller (${fovSky}° → ${hand.fov}°) and turns Auto scale off (the button’s dot goes out)`);
+  await arPage.waitForTimeout(4500);
+  ok(Math.abs(await inApp(arPage, () => window.__skylinear.settings.vFovDeg) - hand.fov) < 0.01, 'scaled by hand, it stays as the hand put it while the skyline keeps matching');
+  await arPage.click('#btnScaleHand');
+  await arPage.click('#btnAutoScale');
+  const autoBack = await arPage.waitForFunction((t) => {
+    const S = window.__skylinear;
+    return S.settings.autoScale === true && Math.abs(S.settings.vFovDeg - window.__fovTrue) < 0.8 ? { fov: S.settings.vFovDeg, truth: window.__fovTrue } : false;
+  }, null, { timeout: 20000 }).then(h => h.jsonValue()).catch(() => null);
+  ok(autoBack, `the Auto scale button turns it on again and scales the lines to the skyline at once (${hand.fov}° → ${autoBack?.fov}°, truly ${autoBack?.truth.toFixed(1)}°)`);
+  // The compass far out — beyond the puzzle's ±45° and the old ±90° limit: the skyline is searched all the way round
+  await inApp(arPage, () => {
+    window.__sawCircle = null;
+    window.__pollCircle = setInterval(() => { const l = window.__skylinear.align.last; if (!window.__sawCircle && l?.search?.why === 'auto' && l.yawOk) window.__sawCircle = { ms: l.ms, pick: l.search.pick, s: l.s }; }, 50);
+    window.__truth.yaw = 150;
+  });
+  const round = await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 150) < 0.3 && window.__sawCircle, null, { timeout: 45000 })
+    .then(() => inApp(arPage, () => { clearInterval(window.__pollCircle); return { yaw: window.__skylinear.app.tracker.manualYaw, saw: window.__sawCircle }; })).catch(() => null);
+  ok(round, `the real skyline 111° further round: three wide looks miss, the search all the way round finds it and turns the view there (${round?.yaw.toFixed(2)}°; score ${round?.saw.pick.score.toFixed(2)}, rival ${round?.saw.pick.distinct.toFixed(2)}, ${round?.saw.ms} ms over five looks)`);
+  // … and the lines' scale with it: the camera 10% wider than drawn, the compass the other way round
+  await inApp(arPage, () => {
+    const S = window.__skylinear;
+    window.__fovTrue = 2 * Math.atan(Math.tan(S.settings.vFovDeg / 2 * Math.PI / 180) * 1.1) * 180 / Math.PI;
+    window.__truth.yaw = -100;
+  });
+  const round2 = await arPage.waitForFunction(() => {
+    const S = window.__skylinear;
+    return Math.abs(S.app.tracker.manualYaw + 100) < 0.3 && Math.abs(S.settings.vFovDeg - window.__fovTrue) < 1 ? { yaw: S.app.tracker.manualYaw, fov: S.settings.vFovDeg, truth: window.__fovTrue } : false;
+  }, null, { timeout: 60000 }).then(h => h.jsonValue()).catch(() => null);
+  const r2end = round2 ?? await inApp(arPage, () => ({ yaw: window.__skylinear.app.tracker.manualYaw, fov: window.__skylinear.settings.vFovDeg, truth: window.__fovTrue, last: window.__skylinear.align.last?.search }));
+  ok(round2, `the compass 110° out the other way and the camera 10% wider: found all the way round, and the lines scaled to it (${r2end.yaw.toFixed(2)}°, ${r2end.fov}°, truly ${r2end.truth.toFixed(1)}°)`);
+  // the Align button does the same at once
+  await inApp(arPage, () => { window.__truth.yaw = 60; });
+  await arPage.click('#btnAlign');
+  const btnRound = await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 60) < 0.3, null, { timeout: 8000 }).then(() => true).catch(() => false);
+  ok(btnRound, `the Align button with the compass 160° out: no fit near, so it looks all the way round at once and turns the view there (${(await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw)).toFixed(2)}°)`);
+  await inApp(arPage, () => { window.__truth.yaw = 35.5; });           // back within the puzzle's reach, for what follows
+  await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 35.5) < 0.3, null, { timeout: 20000 });
   // Where you stand: this terrain has no hills close by to show parallax, so six sure fits are handed in as if
   // near hills had put you 8 m east of the fix and your eyes 3 m higher — the view is worked out again from there.
   const fix0 = await inApp(arPage, () => {
@@ -1002,6 +1088,10 @@ try {
   await arPage.click('#btnSettings');
   await arPage.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
   ok(await inApp(arPage, () => document.getElementById('chkAutoAlign').checked), 'Settings → Camera and compass: “Align by itself”, on');
+  const dev = await inApp(arPage, () => ({ rows: [...document.querySelectorAll('#deviceInfo dt')].map(d => [d.textContent, d.nextElementSibling.textContent]),
+    auto: document.getElementById('chkAutoScale').checked }));
+  ok(dev.auto && dev.rows.some(([k]) => k === 'In use') && dev.rows.some(([k, v]) => k === 'Zoom' && /1×–4×/.test(v)) && dev.rows.some(([k, v]) => k === 'Lines’ scale' && /measured from the skyline/.test(v)),
+    `Settings → Camera and compass: “Scale the lines by itself” on, and the phone and its camera (${dev.rows.map(r => r.join(': ')).join('; ')})`);
   await arPage.click('#chkAlignSeen');
   ok(await inApp(arPage, () => window.__skylinear.settings.showAlignSeen === true), 'Settings → Experimental: “Show what Align sees” switches the line on');
   await arPage.click('#btnResetCal');

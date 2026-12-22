@@ -13,7 +13,6 @@
 // ---------------------------------------------------------------------------
 
 import { EYE_HEIGHT_M, TILE_CACHE_NAME, settings } from './config.js';
-import { clamp } from './geo.js';
 import { OrientationTracker, VirtualOrientation } from './sensors.js';
 import { $, app, camera, canvas, location, logFailure, noGps, pois, renderer, store, traffic, ui } from './app/state.js';
 import { focalPx, invalidate, startLoop } from './app/loop.js';
@@ -26,10 +25,12 @@ import { backToGps, devMap, syncMapChrome, syncMapWays } from './app/bigmap.js';
 import { refreshWays, showWaysStatus } from './app/waysflow.js';
 import { resetAlignment } from './app/controls.js';
 import { alignHooks, alignNow, saveAlignFrame, startAutoAlign } from './app/autoalign.js';
+import { bindLens, deviceRows } from './app/lens.js';
+import { phoneModel } from './device.js';
 
 // ?debug exposes the internals to the console (and to automated tours).
 if (new URLSearchParams(window.location.search).has('debug')) {
-  window.__skylinear = { app, renderer, ui, settings, traffic, noGps, pois, align: alignHooks };
+  window.__skylinear = { app, renderer, ui, settings, traffic, noGps, pois, align: alignHooks, focalPx };
   Object.defineProperty(window.__skylinear, 'devMap', { get: () => devMap });   // whichever map is in use
 }
 
@@ -142,7 +143,7 @@ function noGpsApi() {
       // dragged by hand on a device without them.
       if (!app.running || app.mode !== 'ar' || !camera.stream || !app.tracker) return null;
       return { video: camera.video, basis: app.tracker.getBasis(), focal: focalPx(),
-        viewW: canvas.clientWidth, viewH: canvas.clientHeight };
+        viewW: canvas.clientWidth, viewH: canvas.clientHeight, zoom: app.zoom || 1 };
     },
     moveView: (lat, lon) => { if (app.running) recomputeView({ lat, lon, why: 'track' }); },
     holdGps: (on) => { app.noGpsHold = !!on; },
@@ -152,7 +153,7 @@ function noGpsApi() {
       // way the snap button does (manualYaw runs opposite to the heading).
       if (!Number.isFinite(deg) || app.mode !== 'ar') return;
       if (app.tracker instanceof OrientationTracker) {
-        app.tracker.manualYaw = clamp(app.tracker.manualYaw - deg, -45, 45);
+        app.tracker.manualYaw = ((((app.tracker.manualYaw - deg + 180) % 360) + 360) % 360) - 180;
         ui.setCalReadout(app.tracker.manualYaw);
       } else if (app.tracker instanceof VirtualOrientation) {
         app.tracker.heading = (app.tracker.heading + deg + 360) % 360;
@@ -197,6 +198,8 @@ if (settings.noGps) setNoGps(true);
 configureTraffic();
 syncOnScreen();
 startAutoAlign();            // Align by itself (app/autoalign.js): it waits for the camera view
+bindLens();                  // the zoom and the lines' scale (app/lens.js)
+phoneModel().then((p) => { app.phone ??= p; }).catch(() => {});   // the phone, as far as a page can tell (its cameras once allowed)
 
 // ===========================================================================
 // Offline terrain cache (backed by the service worker — see sw.js)
@@ -207,6 +210,7 @@ const savedAreas = (n) => `${n} ${n === 1 ? 'area' : 'areas'} of names`;
 ui.onSettingsOpened = async () => {
   showPeakStatus();
   showWaysStatus();
+  ui.setDeviceInfo(deviceRows());
   try {
     const c = await caches.open(TILE_CACHE_NAME);
     const tiles = (await c.keys()).length;

@@ -506,6 +506,78 @@ button { cursor: pointer; }
   to   { opacity: 1; transform: translate(-50%, 0); }
 }
 
+/* ---------- the zoom and the lines' scale (app/lens.js) ----------
+   A pill above the dock, where the camera app keeps its zoom: the zoom
+   (sun-yellow when zoomed in), Auto scale with the Align button's lichen dot
+   while it is on, and the ruler that opens the hand-scale slider above it. */
+.lens {
+  position: fixed; z-index: 20;
+  left: 50%; transform: translateX(-50%);
+  bottom: calc(var(--dock-h) + 14px);
+  display: flex; align-items: stretch;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--plate); border: 1px solid var(--hairline);
+  backdrop-filter: blur(12px) saturate(1.2); -webkit-backdrop-filter: blur(12px) saturate(1.2);
+}
+.lens button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  height: 36px; padding: 0 12px; border: 0; border-radius: 999px;
+  background: transparent; color: var(--snow);
+  font: 600 13px/1 var(--f-ui); white-space: nowrap;
+  transition: background .15s ease, color .15s ease;
+}
+.lens button:active { background: rgba(255,255,255,.1); }
+.lens button + button { position: relative; }
+.lens button + button::before {
+  content: ''; position: absolute; left: -.5px; top: 9px; bottom: 9px;
+  width: 1px; background: var(--hairline);
+}
+.lens-zoom { min-width: 52px; font-family: var(--f-mono) !important; font-stretch: 87.5%; font-variant-numeric: tabular-nums; }
+.lens-zoom.on { color: var(--sun); }
+.lens-dot {
+  width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box;
+  border: 1.5px solid rgba(244,241,234,.6);
+  transition: background .3s ease, border-color .3s ease, box-shadow .3s ease;
+}
+.lens-auto[aria-pressed="true"] .lens-dot { background: var(--lichen); border-color: var(--lichen); box-shadow: 0 0 6px rgba(205,220,106,.8); }
+.lens-auto[aria-pressed="false"] { color: var(--stone); }
+.lens-hand { padding: 0 10px !important; }
+.lens-hand .ic { width: 21px; height: 21px; }
+.lens-hand[aria-expanded="true"] { background: rgba(255,255,255,.12); }
+
+.scale-bar {
+  position: fixed; z-index: 20;
+  left: 50%; transform: translateX(-50%);
+  bottom: calc(var(--dock-h) + 64px);
+  width: min(92vw, 360px);
+  display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 4px 10px;
+  padding: 10px 12px 8px; border-radius: 16px;
+  background: var(--plate-solid); border: 1px solid var(--hairline);
+  box-shadow: 0 10px 30px -12px rgba(0,0,0,.6);
+  animation: hint-in .2s var(--ease);
+}
+.scale-bar input[type="range"] { --tint: var(--lichen); }
+.sb-step {
+  display: grid; place-items: center;
+  width: 32px; height: 32px; border-radius: 50%;
+  border: 1px solid var(--hairline-2); background: transparent; color: var(--snow);
+}
+.sb-step .ic { width: 16px; height: 16px; }
+.sb-step:active { background: rgba(255,255,255,.1); }
+.sb-val {
+  min-width: 50px; text-align: right;
+  font: 600 13px/1 var(--f-mono); font-stretch: 87.5%; font-style: normal; color: var(--snow);
+}
+.sb-note { grid-column: 1 / -1; font-size: 11.5px; color: var(--stone); text-align: center; }
+@media (prefers-reduced-motion: reduce) { .scale-bar { animation: none; } }
+
+/* this phone and its camera, in Settings */
+.dev-info { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 6px 0 8px; font-size: 13.5px; }
+.dev-info:empty { display: none; }
+.dev-info dt { color: var(--stone); }
+.dev-info dd { margin: 0; color: var(--snow); overflow-wrap: anywhere; }
+
 /* ---------- the peek: what the crosshair is on ----------
    A tag beside the crosshair: what it is, how high, how far. Tap it for the
    card. A short leader ties it to the ring, and both take the subject's

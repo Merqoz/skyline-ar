@@ -33,8 +33,21 @@
 // against the one drawn with, from the far ridges) and where you stand (a
 // few metres east, north and up of where GPS put you, from the parallax of
 // the hills close by). Each sure match adds what it says; once enough agree,
-// the field of view is set (as a pinch would) and the view is worked out
+// the field of view — the lines' scale — is set (while Auto scale is on:
+// app/lens.js; scaled by hand, it is left alone) and the view is worked out
 // again from the corrected viewpoint — near hills then line up too.
+//
+// When the wide looks see the skyline but it fits nowhere within ±45° (the
+// compass far out, or the scale), the drawn skyline is turned all the way
+// round, at five scales from 15% narrower to 17% wider, one scale a look
+// (CIRCLE); the best answer must beat every other turn at every scale
+// clearly (skyfinder.js pickScaled), and is then checked by the usual look
+// at that turn and scale before the view is turned there — and the lines
+// scaled to it. The Align button does the same at once when nothing fits
+// near, and turning Auto scale on measures the scale at once.
+//
+// Zoomed in (app/lens.js), the picture read is the part on screen
+// (captureFrame's crop): the analysis is the same at any zoom.
 // ---------------------------------------------------------------------------
 
 import { saveSettings, settings } from '../config.js';
@@ -42,12 +55,13 @@ import { DEG, clamp, destPoint, haversine, headingFromBasis, pitchFromBasis } fr
 import { compassWords } from '../details.js';
 import { OrientationTracker } from '../sensors.js';
 import { AlignFilter, captureFrame, drawnRows, seenAngles, turnBasis } from '../align.js';
-import { alignToSkyline, fitToLine, predicted, puzzleMatch, skyLine } from '../skyfinder.js';
+import { alignToSkyline, fitToLine, pickScaled, predicted, puzzleMatch, skyLine } from '../skyfinder.js';
 import { sampleHorizon, skylineWithin } from '../horizon.js';
 import { projectSkylinePoints } from '../renderer.js';
 import { $, app, camera, canvas, renderer, ui } from './state.js';
 import { focalPx, invalidate } from './loop.js';
 import { recomputeView } from './viewpoint.js';
+import { lensHooks, syncLens } from './lens.js';
 
 const FRAME_W = 320;            // the analysis picture's width
 const WIDE = { yaw: 15, pitch: 5 };        // the edge search's reach (the last try)
@@ -55,11 +69,22 @@ const PUZZLE = { yaw: 45, pitch: 4 };      // the wide search's reach
 const HAZE_KM = [3, 6, 12];                // nearer skylines tried, for when haze hides the far ridges
 const PAUSE_AFTER_DRAG_MS = 8000;
 const MARKER_EVERY_MS = 20000;             // a lock that keeps agreeing adds a marker this often
+// The search all the way round, and over the scale: after three wide looks in a row see the skyline but fit
+// it nowhere, at most this often; the drawn world at each scale (its width × s), one scale a look.
+const CIRCLE = { scales: [1, 0.92, 1.08, 0.85, 1.17], afterMisses: 3, everyMs: 15000, minLand: 0.35, columns: 120 };
+// A fit's zoom counts only where the picture pins it down: far ridge enough across it, and the zoom not
+// to be mistaken for a turn and a tilt (a smooth skyline at one height: skyfinder.js fitPoseFull zoomVif).
+const zoomKnown = (r) => Number.isFinite(r?.z) && Number.isFinite(r.sigmaZoom) && r.sigmaZoom < 0.02 && r.farCols >= 60 && (r.zoomVif ?? Infinity) <= 100;
+
+/** A heading difference within ±180°. */
+const wrap180 = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
 
 const yawF = new AlignFilter({ q: 0.02, agree: 0.8 });
 const pitchF = new AlignFilter({ q: 0.01, agree: 0.6 });
 let timer = 0, lastAt = 0, lastSensor = null, steadySince = 0, lastLock = 0, announced = false, busy = false;
 let misses = 0;                  // pictures in a row the near look could not match: three, and it looks wide again
+let wideMisses = 0;              // wide looks in a row that saw the skyline but fitted it nowhere: three, and it looks all the way round
+let job = null, lastJobAt = -1e9;   // the search all the way round under way (one scale a look), and when the last began
 
 /**
  * Tests may hand frames in instead of the camera (frameSource: () =>
@@ -194,13 +219,13 @@ function edgeSearch(img, basis, focal, vw, vh, ppd) {
 function measure(wide) {
   const vw = canvas.clientWidth, vh = canvas.clientHeight;
   const tf = performance.now();
-  const img = alignHooks.frameSource ? alignHooks.frameSource() : captureFrame(camera.video, vw, vh, FRAME_W);
+  const img = alignHooks.frameSource ? alignHooks.frameSource() : captureFrame(camera.video, vw, vh, FRAME_W, app.zoom || 1);
   if (!img) return null;
   const focal = focalPx();
   const ppd = focal * DEG * (img.width / vw);                 // px per degree at analysis scale
   const basis = app.tracker.getBasis();
   const base = { yaw0: app.tracker.manualYaw, pitch0: app.tracker.manualPitch, img, ppd, frameMs: Math.round(performance.now() - tf),
-    fov0: settings.vFovDeg, pos0: app.pos ? { ...app.pos } : null, eye0: app.eyeNudge ?? 0,
+    fov0: settings.vFovDeg, zoom: app.zoom || 1, pos0: app.pos ? { ...app.pos } : null, eye0: app.eyeNudge ?? 0,
     onGps: app.mode === 'ar' && !app.devPos && !app.noGpsHold };
   const t0 = performance.now();
   let r = seeAndFit(img, basis, focal, vw, vh, ppd, wide);
@@ -227,8 +252,8 @@ const spread = (vals, m) => Math.sqrt(vals.reduce((a, v) => a + (v - m) ** 2, 0)
 /** A sure fit's zoom and place, added to what is known; applied once enough agree. */
 function learnFrom(r) {
   if (!r.yawOk || r.z == null || !(r.coverage >= 0.5)) return;
-  // the field of view: from views with far ridge enough across them to tell a zoom
-  if (Number.isFinite(r.sigmaZoom) && r.sigmaZoom < 0.02 && r.farCols >= 60) {
+  // the field of view: from views with far ridge enough across them to tell a zoom (and that tell it from a turn and a tilt)
+  if (zoomKnown(r)) {
     const fov = 2 * Math.atan(Math.tan((r.fov0 / 2) * DEG) / r.z) / DEG;
     fovSeen.push({ fov, w: 1 / Math.max(r.sigmaZoom, 0.003) ** 2 });
     if (fovSeen.length > 16) fovSeen.shift();
@@ -247,22 +272,36 @@ function learnFrom(r) {
 
 alignHooks.learn = (r) => learnFrom(r);
 
-/** Eight or more views that agree on a field of view a degree or more from the one in use: take it. */
+/** Set the lines' scale (the field of view at 1×) as measured; says from what to what. */
+function setFov(fov, why) {
+  const old = settings.vFovDeg;
+  settings.vFovDeg = Math.round(clamp(fov, 30, 95) * 10) / 10;
+  settings.fovCalibrated = true;                     // the lens's own estimate no longer overrides it
+  settings.fovFrom = 'skyline';
+  saveSettings();
+  ui.syncFov?.();
+  syncLens();
+  invalidate();
+  fovSeen.length = 0;
+  alignHooks.learned.fov = { from: old, to: settings.vFovDeg, why, at: new Date().toISOString() };
+  return { from: old, to: settings.vFovDeg };
+}
+
+/**
+ * Four or more views that agree closely on a field of view a degree (or
+ * 1.5%) or more from the one in use: take it — while Auto scale is on. Scaled
+ * by hand, the hand's choice stays (the views are still kept, for when Auto
+ * is turned on again).
+ */
 function settleFov() {
-  if (fovSeen.length < 8) return;
+  if (fovSeen.length < 4 || settings.autoScale === false) return;
   const fov = wmean(fovSeen, 'fov', 'w'), sd = spread(fovSeen.map(o => o.fov), fov);
   const old = settings.vFovDeg;
   if (sd > 2 || sd / Math.sqrt(fovSeen.length) > 0.4 || Math.abs(fov - old) < Math.max(1, 0.015 * old)) return;
-  settings.vFovDeg = Math.round(clamp(fov, 30, 95) * 10) / 10;
-  settings.fovCalibrated = true;                     // as a pinch would: the camera's own estimate no longer overrides it
-  saveSettings();
-  ui.syncFov?.();
-  invalidate();
-  fovSeen.length = 0;
-  alignHooks.learned.fov = { from: old, to: settings.vFovDeg, at: new Date().toISOString() };
+  setFov(fov, 'fits');
   if (!fovTold) {
     fovTold = true;
-    ui.toast(`Field of view measured from the skyline: ${settings.vFovDeg}° (it was ${old}°).`, { ttl: 4500 });
+    ui.toast(`Lines scaled to the skyline: field of view ${settings.vFovDeg}° (it was ${old}°).`, { ttl: 4500 });
   }
 }
 
@@ -306,6 +345,175 @@ export function forgetPlace({ back = false } = {}) {
 const yawVar = (r) => Math.max(0.15, r.sigmaYawDeg, 0.7 * r.rmsDeg) ** 2;
 const pitchVar = (r) => Math.max(0.12, r.sigmaPitchDeg, 0.7 * r.rmsDeg) ** 2;
 
+// ---- the search all the way round, and over the scale ----
+
+/** Enough of the line between sky and land found to search with (land, not trees, in a share of the columns)? */
+function lineUsable(line) {
+  if (!line?.y) return false;
+  let land = 0;
+  for (let x = 0; x < line.y.length; x++) if (Number.isFinite(line.y[x]) && !line.tree[x]) land++;
+  return land >= CIRCLE.minLand * line.y.length;
+}
+
+/**
+ * Begin a search over ±yawRange degrees (180: all the way round) and, while
+ * the lines scale by themselves, over the scale too: one picture, its line
+ * found once; then the puzzle at each scale (stepJob, one a look); then the
+ * best of them checked by the usual look at that turn and scale (finishJob).
+ */
+function startJob({ yawRange = 180, why = 'auto' } = {}) {
+  const vw = canvas.clientWidth, vh = canvas.clientHeight;
+  const img = alignHooks.frameSource ? alignHooks.frameSource() : captureFrame(camera.video, vw, vh, FRAME_W, app.zoom || 1);
+  if (!img) return null;
+  const t = app.tracker, focal = focalPx(), basis = t.getBasis();
+  const heading = headingFromBasis(basis.f, basis.u), pitch = pitchFromBasis(basis.f);
+  const halfFov = Math.atan((vw / 2) / focal) / DEG;
+  // the rows the line can be in: every elevation the skyline reaches within reach (all round), with room for the scale
+  let elHi = -90, elLo = 90;
+  const span = Math.min(180, yawRange + 1.3 * halfFov);
+  for (let a = -span; a <= span; a += 0.5) {
+    const e = sampleHorizon(app.horizon, heading + a).angle;
+    if (e > elHi) elHi = e;
+    if (e < elLo) elLo = e;
+  }
+  const k = img.width / vw;
+  const rowOf = (el) => (vh / 2 - focal * Math.tan(clamp(el - pitch, -80, 80) * DEG)) * k;
+  const r0 = clamp(rowOf(pitch + 1.2 * (elHi - pitch) + 9), img.height * 0.03, img.height * 0.85);
+  const r1 = clamp(rowOf(pitch + 1.2 * (elLo - pitch) - 7), r0 + 12, img.height * 0.97);
+  const line = skyLine(img, { r0, r1, sky: alignHooks.skyModel ? alignHooks.skyModel(img) : null });
+  return {
+    img, line, basis, focal, vw, vh, halfFov, yawRange, why,
+    yaw0: t.manualYaw, pitch0: t.manualPitch, fov0: settings.vFovDeg, zoom: app.zoom || 1,
+    pos0: app.pos ? { ...app.pos } : null, eye0: app.eyeNudge ?? 0, onGps: app.mode === 'ar' && !app.devPos && !app.noGpsHold,
+    touched: app.alignTouchedAt ?? null,
+    scales: settings.autoScale !== false ? CIRCLE.scales : [1],
+    i: 0, res: [], usable: lineUsable(line), at: performance.now(),
+  };
+}
+
+/** The puzzle at the search's next scale: the drawn world j.scales[i] times as wide. */
+function stepJob(j) {
+  const s = j.scales[j.i++];
+  const obs = seenAngles(j.line, j.img.width, j.basis, j.focal / s, j.vw, j.vh);
+  const prof = { id: 'all', at: (az) => sampleHorizon(app.horizon, az).angle, dist: (az) => sampleHorizon(app.horizon, az).dist };
+  j.res.push({ s, m: puzzleMatch(obs, [prof], { yawRange: j.yawRange, pitchRange: PUZZLE.pitch, columns: CIRCLE.columns }) });
+}
+
+/**
+ * The search's answer: the best turn and scale, if it beats every other
+ * clearly, checked by the usual look there (the puzzle round it with the
+ * hazy skylines, then the precise fit with the zoom) — in the terms of a
+ * look (yawDeg from yaw0, fov0 the field of view at 1× it was drawn with).
+ */
+function finishJob(j) {
+  const pick = pickScaled(j.res, { minScore: j.yawRange >= 180 ? 0.65 : 0.5, spanDeg: j.halfFov });
+  const base = { yaw0: j.yaw0, pitch0: j.pitch0, img: j.img, zoom: j.zoom, pos0: j.pos0, eye0: j.eye0, onGps: j.onGps,
+    ms: Math.round(performance.now() - j.at),
+    search: { yawRange: j.yawRange, why: j.why, pick, scales: j.res.map(r => ({ s: r.s, score: r.m?.score ?? null, yawDeg: r.m?.yawDeg ?? null })) } };
+  if (!pick.ok) return { ok: false, yawOk: false, reason: pick.reason, line: j.line, fov0: j.fov0, ...base };
+  const b = turnBasis(j.basis, pick.yawDeg, 0), wpx = j.img.width / j.vw;
+  let s = pick.s;
+  let r = seeAndFit(j.img, b, j.focal / s, j.vw, j.vh, (j.focal / s) * DEG * wpx, true);
+  // found at another scale, but the picture cannot tell that scale from a turn and a tilt: the lines as they
+  // are, if they fit there too (a skyline that fits only at the other scale keeps it)
+  if (Math.abs(Math.log(s)) >= 0.02 && !zoomKnown(r)) {
+    const r1 = seeAndFit(j.img, b, j.focal, j.vw, j.vh, j.focal * DEG * wpx, true);
+    if (r1.yawOk) { r = r1; s = 1; }
+  }
+  const fov0 = 2 * Math.atan(Math.tan((j.fov0 / 2) * DEG) * s) / DEG;
+  return { ...r, ...base, yawDeg: (r.yawDeg ?? 0) - pick.yawDeg, fov0, ppd: (j.focal / s) * DEG * wpx, s, circle: j.yawRange >= 180 };
+}
+
+/** A whole search at once (the Align button; Auto scale switched on). */
+function runJobNow(opts) {
+  const j = startJob(opts);
+  if (!j) return null;
+  if (!j.usable) return { ok: false, yawOk: false, reason: 'covered', line: j.line };
+  while (j.i < j.scales.length) stepJob(j);
+  return finishJob(j);
+}
+
+/**
+ * What a search found, taken: the view turned there at once (and held), and
+ * — while Auto scale is on — the lines scaled to it when it is out by more
+ * than a percent or so. Returns { turnedDeg, scaled } for the toast.
+ */
+function takeFound(r) {
+  const t = app.tracker;
+  const turnedDeg = wrap180(r.yawDeg);
+  t.manualYaw = wrap180(r.yaw0 + r.yawDeg);
+  t.manualPitch = clamp(r.pitch0 + r.pitchDeg, -10, 10);
+  yawF.reset(t.manualYaw, yawVar(r));
+  pitchF.reset(t.manualPitch, pitchVar(r));
+  lastLock = performance.now();
+  misses = 0; wideMisses = 0; announced = true;
+  if (r.skyline) lastSkyline = r.skyline;
+  t.addMarker('align', headingNow());
+  let scaled = null;
+  const zSure = zoomKnown(r);
+  const fov = 2 * Math.atan(Math.tan((r.fov0 / 2) * DEG) / (zSure ? r.z : 1)) / DEG;
+  const now = settings.vFovDeg;
+  if (settings.autoScale !== false && (Math.abs(Math.log(r.s ?? 1)) >= 0.02 || zSure) && Math.abs(fov - now) >= Math.max(0.5, 0.01 * now)) {
+    scaled = setFov(fov, r.circle ? 'search' : 'scale');
+  } else {
+    learnFrom(r);
+  }
+  setState(settings.autoAlign === false ? 'off' : 'locked');
+  ui.setCalReadout(t.manualYaw);
+  ui.hint(false);
+  invalidate();
+  return { turnedDeg, scaled };
+}
+
+/** A search found the skyline: take it, and say so. */
+function foundBySearch(r) {
+  const { turnedDeg, scaled } = takeFound(r);
+  const sc = scaled ? ` Lines scaled to ${scaled.to}° (they were ${scaled.from}°).` : '';
+  if (r.search?.why === 'scale') {
+    ui.toast(scaled ? `Lines scaled to the skyline: field of view ${scaled.to}° (it was ${scaled.from}°).`
+      : 'Auto scale is on — the lines already match the skyline’s scale.', { ttl: 4000 });
+  } else {
+    const far = Math.abs(turnedDeg);
+    ui.toast(far >= 8 ? `Found the skyline ${Math.round(far)}° round from where the compass pointed — aligned there.${sc}`
+      : `Aligned to the ridge.${sc}`, { ttl: 5000 });
+  }
+}
+
+const searchFailed = {
+  weak: 'Looked all the way round: no part of the skyline fits clearly (cloud, fog or dark?) — drag to align by hand.',
+  ambiguous: 'Looked all the way round: two directions fit about as well (a fjord looks alike both ways) — drag close by hand, then tap again.',
+  covered: 'Trees, cloud or fog hide too much of the skyline — drag to align by hand.',
+};
+
+/** Auto scale switched on (app/lens.js): measure the scale now, near where the view is turned. */
+function scaleNow() {
+  fovSeen.length = 0;
+  if (!usable()) return;
+  setTimeout(() => {
+    if (!usable()) return;
+    let r = null;
+    try { r = runJobNow({ yawRange: PUZZLE.yaw, why: 'scale' }); } catch (e) { console.warn('[SkylineAR] align: scale', e); }
+    alignHooks.last = r && strip(r, performance.now());
+    if (r?.yawOk) foundBySearch(r);
+    else ui.toast('Auto scale is on: the lines are scaled to the skyline as soon as it shows clearly.', { ttl: 4000 });
+  }, 40);
+}
+lensHooks.autoOn = scaleNow;
+
+/** A look's result without its pictures and arrays (for alignHooks.last). */
+const strip = (r, at) => ({ ...r, y: undefined, conf: undefined, img: undefined, line: undefined, matched: undefined, at });
+
+/** The turn the view is corrected by, kept within ±180° (the filter's memory with it). */
+function keepYawRound() {
+  const t = app.tracker;
+  if (Math.abs(t.manualYaw) <= 180) return;
+  const sh = 360 * Math.sign(t.manualYaw);
+  t.manualYaw -= sh;
+  if (yawF.x != null) yawF.x -= sh;
+  yawF.pending = yawF.pending.map(v => v - sh);
+  yawF.out = yawF.out.map(v => v - sh);
+}
+
 /**
  * The phone held still enough to trust a picture taken now? Measured on the
  * camera's own forward and up directions — the raw angles swing wildly with
@@ -334,7 +542,31 @@ function tick() {
     yawF.reset(app.tracker.manualYaw, 0.6);
     pitchF.reset(app.tracker.manualPitch, 0.4);
     yawF.locked = false; pitchF.locked = false;
+    job = null; wideMisses = 0;
     return;
+  }
+  // a search all the way round under way: the picture first, then one scale a look, then the check
+  if (job) {
+    if (job.touched !== (app.alignTouchedAt ?? null)) job = null;       // a drag took over
+    else {
+      busy = true;
+      try {
+        if (job.pending) {
+          job = startJob(job.pending);
+          if (job && !job.usable) job = null;
+        } else if (job.i < job.scales.length) stepJob(job);
+        else {
+          const r = finishJob(job);
+          job = null;
+          alignHooks.last = strip(r, now);
+          if (r.yawOk) foundBySearch(r);
+        }
+      } catch (e) { console.warn('[SkylineAR] align: the search all round', e); job = null; }
+      busy = false;
+      lastAt = now;
+      if (!yawF.locked) setState('searching');
+      return;
+    }
   }
   const isSteady = steady(now);
   const every = yawF.locked && yawF.out.length === 0 ? 1000 : 500;
@@ -351,12 +583,22 @@ function tick() {
   let r = null;
   try { r = measure(!near); } catch (e) { console.warn('[SkylineAR] align by itself:', e); }
   busy = false;
-  alignHooks.last = r && { ...r, y: undefined, conf: undefined, img: undefined, line: undefined, matched: undefined, at: now };
+  alignHooks.last = r && strip(r, now);
   if (!r) return;
   misses = r.yawOk ? 0 : near ? misses + 1 : misses;
+  // wide looks that see the skyline but fit it nowhere within reach: three in a row, and it looks all the way round
+  if (!near) {
+    wideMisses = r.yawOk ? 0 : lineUsable(r.line) && !['covered', 'no-skyline', 'featureless'].includes(r.reason) ? wideMisses + 1 : wideMisses;
+    if (wideMisses >= CIRCLE.afterMisses && now - lastJobAt >= CIRCLE.everyMs) {
+      wideMisses = 0; lastJobAt = now;
+      job = { pending: { yawRange: 180, why: 'auto' }, touched: app.alignTouchedAt ?? null };
+    }
+  }
   try { learnFrom(r); } catch (e) { console.warn('[SkylineAR] align: learning', e); }
   if (r.ok) pitchF.update(r.pitch0 + r.pitchDeg, pitchVar(r));
-  const verdict = r.yawOk ? yawF.update(r.yaw0 + r.yawDeg, yawVar(r)) : 'skip';
+  // the measured turn, on the filter's side of ±180°
+  const zYaw = r.yaw0 + r.yawDeg, zNear = yawF.x != null ? yawF.x + wrap180(zYaw - yawF.x) : wrap180(zYaw);
+  const verdict = r.yawOk ? yawF.update(zNear, yawVar(r)) : 'skip';
   if (verdict === 'init' || verdict === 'accept' || verdict === 'reset') {
     lastLock = now;
     if (r.skyline) lastSkyline = r.skyline;
@@ -383,7 +625,7 @@ export function easeAlign(dt) {
   let moved = false;
   if (yawF.locked) {
     const d = yawF.x - t.manualYaw;
-    if (Math.abs(d) > 0.005) { t.manualYaw = clamp(t.manualYaw + d * k, -90, 90); moved = true; }
+    if (Math.abs(d) > 0.005) { t.manualYaw += d * k; keepYawRound(); moved = true; }
   }
   if (pitchF.locked) {
     const d = pitchF.x - t.manualPitch;
@@ -396,11 +638,12 @@ export function easeAlign(dt) {
 export function resetAutoAlign() {
   yawF.reset(); pitchF.reset();
   lastAt = 0; lastSensor = null; steadySince = 0; lastLock = 0; misses = 0;
+  wideMisses = 0; job = null; lastJobAt = -1e9;
   fovSeen.length = 0; placeSeen.length = 0;
   setState(settings.autoAlign === false ? 'off' : 'searching');
 }
 
-/** The Align button: match now, look wide, apply at once if sure. */
+/** The Align button: match now, look wide — all the way round if nothing fits near — and apply at once if sure. */
 export function alignNow() {
   if (!usable()) {
     ui.toast('Align needs the live camera view.', { ttl: 3500 });
@@ -410,7 +653,7 @@ export function alignNow() {
   if (!r) { ui.toast('Camera frame not ready — try again.', { ttl: 3000 }); return; }
   const t = app.tracker;
   if (r.yawOk) {
-    t.manualYaw = clamp(r.yaw0 + r.yawDeg, -90, 90);
+    t.manualYaw = wrap180(r.yaw0 + r.yawDeg);
     t.manualPitch = clamp(r.pitch0 + r.pitchDeg, -10, 10);
     yawF.reset(t.manualYaw, yawVar(r));
     pitchF.reset(t.manualPitch, pitchVar(r));
@@ -433,6 +676,20 @@ export function alignNow() {
     ui.toast('Levelled to the horizon. It is too flat to set the compass by: drag sideways to line it up.', { ttl: 5000 });
     return;
   }
+  // the skyline is there, but fits nowhere within ±45°: look all the way round (and at other scales)
+  if (lineUsable(r.line) && r.reason !== 'covered' && r.reason !== 'no-skyline') {
+    ui.toast('No fit near the compass — looking all the way round…', { ttl: 2500 });
+    job = null;
+    setTimeout(() => {
+      if (!usable()) return;
+      let rr = null;
+      try { rr = runJobNow({ yawRange: 180, why: 'button' }); } catch (e) { console.warn('[SkylineAR] align: the search all round', e); }
+      alignHooks.last = rr && strip(rr, performance.now());
+      if (rr?.yawOk) { foundBySearch(rr); return; }
+      ui.toast(searchFailed[rr?.reason] ?? 'Looked all the way round: no confident match — drag to align by hand.', { error: true, ttl: 5500 });
+    }, 40);
+    return;
+  }
   const why = {
     'no-skyline': 'No drawn skyline in view — point at the mountains first.',
     weak: 'Could not see the skyline clearly (cloud, fog or dark?) — drag to align by hand.',
@@ -450,7 +707,7 @@ export function alignNow() {
 export function saveAlignFrame() {
   if (!usable()) { ui.toast('Open the camera view first, and point it at the mountains.', { ttl: 3500 }); return; }
   const vw = canvas.clientWidth, vh = canvas.clientHeight;
-  const big = alignHooks.frameSource ? alignHooks.frameSource() : captureFrame(camera.video, vw, vh, FRAME_W * 2);
+  const big = alignHooks.frameSource ? alignHooks.frameSource() : captureFrame(camera.video, vw, vh, FRAME_W * 2, app.zoom || 1);
   const r = measure(true);
   if (!big || !r) { ui.toast('Camera frame not ready — try again.', { ttl: 3000 }); return; }
   const cv = document.createElement('canvas');
@@ -465,7 +722,9 @@ export function saveAlignFrame() {
   const t = app.tracker;
   const doc = {
     kind: 'skylinear-align-frame', version: 2, at: new Date().toISOString(),
-    position: app.pos, view: { width: vw, height: vh, vFovDeg: settings.vFovDeg, focal },
+    position: app.pos, view: { width: vw, height: vh, vFovDeg: settings.vFovDeg, zoom: app.zoom || 1, focal, autoScale: settings.autoScale !== false },
+    device: { phone: app.phone ?? null, camera: camera.info ? { ...camera.info, ids: undefined } : null,
+      screen: { width: screen.width, height: screen.height, dpr: devicePixelRatio }, userAgent: navigator.userAgent },
     pose: { heading: app.lastResult?.heading, pitch: app.lastResult?.pitch, alpha: t.alpha, beta: t.beta, gamma: t.gamma,
       alphaOffset: t.alphaOffset, manualYaw: t.manualYaw, manualPitch: t.manualPitch, declination: t.declination,
       held: t.held, markers: t.markers.map(m => ({ src: m.src, heading: m.heading, ageS: Math.round((performance.now() - m.at) / 1000) })),

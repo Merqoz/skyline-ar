@@ -4,16 +4,19 @@
 // like a puzzle piece (puzzleMatch) — with trees, clouds above the ridge,
 // haze, a flat sea and a skyline that repeats — the precise fit after it
 // (fitToLine), the angles each column of the picture looks at (align.js
-// seenAngles, turnBasis), and the skyline as it shows when haze hides the
-// far ridges (horizon.js skylineWithin).
+// seenAngles, turnBasis), the skyline as it shows when haze hides the
+// far ridges (horizon.js skylineWithin), and — when nothing fits near —
+// the search all the way round and over the scale (pickScaled), on a
+// made-up fjord (fixtures/fjord.mjs).
 // Run from the project root:  node test/puzzle.test.mjs
 import assert from 'node:assert/strict';
 import { makeFrame, drawnSkyline, rng } from './fixtures/skyframes.mjs';
-import { distWeight, fitPose, fitPoseFull, fitToLine, pickLine, predicted, puzzleMatch, skyLine } from '../js/skyfinder.js';
-import { seenAngles, turnBasis } from '../js/align.js';
+import { distWeight, fitPose, fitPoseFull, fitToLine, pickLine, pickScaled, predicted, puzzleMatch, skyLine } from '../js/skyfinder.js';
+import { drawnRows, seenAngles, turnBasis } from '../js/align.js';
+import { VIEW, basisFor as fjordBasis, focalOf, horizonAt, picture } from './fixtures/fjord.mjs';
 import { apparentAngle, computeHorizon, sampleHorizon, skylineWithin } from '../js/horizon.js';
 import { DEG, destPoint, dirFromAzEl, haversine, headingFromBasis, pitchFromBasis, angDiff } from '../js/geo.js';
-import { projectDir } from '../js/renderer.js';
+import { projectDir, projectSkylinePoints } from '../js/renderer.js';
 
 let pass = 0;
 const ok = (c, msg) => { assert.ok(c, msg); pass++; console.log(`  ✓ ${msg}`); };
@@ -394,6 +397,82 @@ console.log('horizon.js — the skyline haze leaves');
   let same = 0;
   for (let i = 0; i < h.n; i++) same = Math.max(same, Math.abs(all.skyline[i] - h.skyline[i]));
   ok(same < 1e-6 && near.maxDist === 10000, `with everything within reach it is the full skyline (to ${same.toExponential(1)}°); its reach says 10 km`);
+}
+
+console.log('skyfinder.js — when nothing fits near: all the way round, and over the scale');
+{
+  // pickScaled on its own: answers at five scales, as the puzzle gives them
+  const ans = (yawDeg, score, rival = 0.3, rivalYawDeg = 90) => ({ yawDeg, pitchDeg: 0.4, score, rival, rivalYawDeg });
+  const five = (f) => [1, 0.92, 1.08, 0.85, 1.17].map(s => ({ s, m: f(s) }));
+  // the true turn 120°, scored best at the right scale (0.92 here); off scale the best turn moves a little
+  const clean = pickScaled(five((s) => ans(120 + 12 * Math.log(s / 0.95), 0.95 - 30 * Math.log(s / 0.95) ** 2)), { spanDeg: 17 });
+  ok(clean.ok && Math.abs(clean.yawDeg - (120 + 12 * Math.log(0.92 / 0.95))) < 1e-9,
+    `the best of five scales wins, and the same place at the other scales (its turn moved by the scale) is no rival (distinct ${clean.distinct.toFixed(2)})`);
+  ok(clean.s > 0.92 && clean.s < 1 && Math.abs(clean.s - 0.95) < 0.01, `the scale is found between the steps tried (${clean.s.toFixed(3)}, truly 0.95)`);
+  const two = pickScaled(five((s) => (s === 1.08 ? ans(-60, 0.9) : ans(120, s === 1 ? 0.93 : 0.8))), { spanDeg: 17 });
+  ok(!two.ok && two.reason === 'ambiguous' && Math.round(two.rivalYawDeg) === -60,
+    `another place nearly as good at another scale is a rival: refused (${two.reason}; the rival at ${two.rivalYawDeg}°)`);
+  const weak = pickScaled(five(() => ans(10, 0.4, 0.1)));
+  ok(!weak.ok && weak.reason === 'weak', 'all round, a best that fits less than two thirds of the land is not enough');
+  ok(pickScaled(five(() => null)).reason === 'covered', 'no land to go on at any scale: nothing to say');
+  const tie = pickScaled([{ s: 1, m: ans(30, 0.9) }, { s: 1.08, m: ans(30.5, 0.902) }]);
+  ok(tie.ok && tie.at === 1, 'a tie goes to the lines as they are (scale 1)');
+
+  // A skyline that repeats every 90°: round the circle, four places fit as well — refused.
+  const ridge = (az) => 2 + 1.2 * Math.sin((az * 4) * DEG) + 0.6 * Math.sin((az * 12) * DEG + 1);
+  const obs = { az: new Float32Array(200), el: new Float32Array(200), tree: new Uint8Array(200) };
+  for (let i = 0; i < 200; i++) { obs.az[i] = 40 + i * 0.15; obs.el[i] = ridge(40 + i * 0.15 - 70); }
+  const periodic = pickScaled([{ s: 1, m: puzzleMatch(obs, [{ id: 'all', at: ridge }], { yawRange: 180, pitchRange: 4, columns: 120 }) }]);
+  ok(!periodic.ok && periodic.reason === 'ambiguous', `a skyline that repeats every 90°: four turns fit as well, so it is refused (distinct ${periodic.distinct.toFixed(2)})`);
+
+  // The fjord: a phone held upright, its compass 137° out and its camera 10% narrower than the lines are drawn.
+  const h = await horizonAt(-15000, -3000);
+  const prof = { id: 'all', at: (az) => sampleHorizon(h, az).angle, dist: (az) => sampleHorizon(h, az).dist };
+  const fA = focalOf(67), k = VIEW.W / VIEW.vw, halfFov = Math.atan((VIEW.vw / 2) / fA) / DEG;
+  let elHi = -90, elLo = 90;
+  for (let a = 0; a < 360; a += 0.5) { const e = sampleHorizon(h, a).angle; elHi = Math.max(elHi, e); elLo = Math.min(elLo, e); }
+  /** Align's search: the line once, the puzzle at each scale round ±yawRange, the best picked; then the fine fit there. */
+  const search = (img, seen, pitch, yawRange = 180) => {
+    const rowOf = (el) => (VIEW.vh / 2 - fA * Math.tan((el - pitch) * DEG)) * k;
+    const line = skyLine(img, { r0: Math.max(VIEW.H * 0.03, rowOf(pitch + 1.2 * (elHi - pitch) + 9)), r1: Math.min(VIEW.H * 0.97, rowOf(pitch + 1.2 * (elLo - pitch) - 7)) });
+    const res = [1, 0.92, 1.08, 0.85, 1.17].map(sc => ({ s: sc, m: puzzleMatch(seenAngles(line, VIEW.W, seen, fA / sc, VIEW.vw, VIEW.vh), [prof], { yawRange, pitchRange: 4, columns: 120 }) }));
+    const pick = pickScaled(res, { spanDeg: halfFov, minScore: yawRange >= 180 ? 0.65 : 0.5 });
+    if (!pick.ok) return { pick };
+    const focal = fA / pick.s, ppd = focal * DEG * k, ext = Math.ceil(5 * ppd) + 4;
+    const rows = drawnRows(projectSkylinePoints(h, turnBasis(seen, pick.yawDeg, 0), focal, VIEW.vw, VIEW.vh, 5), VIEW.vw, VIEW.W, ext);
+    const fit = fitToLine(line, predicted(rows.y, rows.w, ext, rows.geo), ppd, { maxShiftDeg: 4, full: { cy: VIEW.H / 2, sigmaZoom: 0.06, sigmaPosM: 0.01, sigmaUpM: 0.01 } });
+    const fov0 = 2 * Math.atan(Math.tan(33.5 * DEG) * pick.s) / DEG;
+    return { pick, fit, turn: angDiff(pick.yawDeg - fit.yawDeg, 0), fov: 2 * Math.atan(Math.tan((fov0 / 2) * DEG) / fit.z) / DEG };
+  };
+  const fovTrue = 67 * 0.9, sTrue = Math.tan((fovTrue / 2) * DEG) / Math.tan(33.5 * DEG);
+  for (const [wname, weather] of [['clear', {}], ['under clouds', { clouds: 6, bottoms: 3 }]]) {
+    const img = picture(h, fjordBasis(310, 2), fovTrue, weather, 3);
+    const t0 = performance.now();
+    const r = search(img, turnBasis(fjordBasis(310, 2.3), 137, 0), 2);
+    const ms = performance.now() - t0;
+    ok(r.pick.ok && Math.abs(angDiff(r.pick.yawDeg, -137)) < 1 && Math.abs(r.pick.s / sTrue - 1) < 0.05,
+      `${wname}: turned all the way round at five scales, it finds the skyline 137° from where the compass says (${(-r.pick.yawDeg).toFixed(2)}°) and the scale near enough (${r.pick.s.toFixed(3)}, truly ${sTrue.toFixed(3)}; score ${r.pick.score.toFixed(2)}, rival ${r.pick.distinct.toFixed(2)}; ${ms.toFixed(0)} ms in all)`);
+    ok(r.fit.yawOk && Math.abs(angDiff(r.turn, -137)) < 0.15 && Math.abs(r.fov / fovTrue - 1) < 0.01 && r.fit.zoomVif < 100,
+      `the usual fine fit there pins the turn (${(-r.turn).toFixed(3)}°) and, the zoom told apart from a turn and a tilt (inflation ${r.fit.zoomVif.toFixed(1)}), the field of view (${r.fov.toFixed(2)}°, truly ${fovTrue.toFixed(2)}°)`);
+  }
+  // Auto scale switched on: the compass right, the camera 15% narrower — the search over ±45° and the scale finds it
+  {
+    const fv = 67 * 0.85, img = picture(h, fjordBasis(310, 2), fv, {}, 5);
+    const r = search(img, fjordBasis(310, 2), 2, 45);
+    ok(r.pick.ok && Math.abs(r.pick.yawDeg) < 0.5 && Math.abs(r.fov / fv - 1) < 0.01,
+      `the lines 15% too wide, the compass right: the search over the scale finds it (${r.fov.toFixed(2)}°, truly ${fv.toFixed(2)}°)`);
+  }
+  // Along a smooth wall the zoom cannot be told from a turn and a tilt: a clean picture gives a small sigmaZoom
+  // all the same, and the inflation says not to trust it (Align then leaves the scale alone).
+  {
+    const img = picture(h, fjordBasis(250, 2), fovTrue, {}, 3);
+    const line = skyLine(img, { r0: 20, r1: VIEW.H * 0.97 });
+    const focal = fA / 0.92, ppd = focal * DEG * k, ext = Math.ceil(5 * ppd) + 4;
+    const rows = drawnRows(projectSkylinePoints(h, fjordBasis(250, 2), focal, VIEW.vw, VIEW.vh, 5), VIEW.vw, VIEW.W, ext);
+    const fit = fitToLine(line, predicted(rows.y, rows.w, ext, rows.geo), ppd, { maxShiftDeg: 4, full: { cy: VIEW.H / 2, sigmaZoom: 0.06, sigmaPosM: 0.01, sigmaUpM: 0.01 } });
+    ok(fit.zoomVif > 1000 && Math.abs(fit.z - 0.92 / sTrue) > 0.02,
+      `a smooth wall 3 km off: the zoom found (${fit.z.toFixed(3)}, truly ${(0.92 / sTrue).toFixed(3)}) is not to be trusted, and the fit says so (inflation ${Math.round(fit.zoomVif)}, though σ ${fit.sigmaZoom.toFixed(4)})`);
+  }
 }
 
 console.log(`\nPUZZLE: ${pass} checks passed`);

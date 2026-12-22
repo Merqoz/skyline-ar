@@ -68,6 +68,8 @@ export class UI {
     this.onDayStyleNext = null;      // the button on the timeline: the next look
     this._buildPoiKinds();
     this.onSettingsOpened = null;
+    this.onScaleByHand = null;     // app/lens.js: the lines scaled by hand (Auto scale goes off)
+    this.onAutoScale = null;       // app/lens.js: Auto scale switched on or off
     this.onPeekOpen = null;        // the peek was tapped
     this.onDetailAction = null;    // (id) — 'mark' | 'edit' | 'go' | 'share' | 'copy'
     this.onDetailClosed = null;
@@ -805,11 +807,18 @@ export class UI {
     e.selDist.value = String(settings.maxDist);
     e.selDist2.value = String(settings.maxDist);
 
+    // the lines' scale by hand: Auto scale goes off (app/lens.js scaleByHand)
     e.rngFov.oninput = () => {
+      if (this.onScaleByHand) { this.onScaleByHand(Number(e.rngFov.value)); return; }
       settings.vFovDeg = Number(e.rngFov.value);
       e.fovVal.textContent = `${settings.vFovDeg}°`;
       saveSettings();
       this.onSettingsChanged?.();
+    };
+    $('chkAutoScale').checked = settings.autoScale !== false;
+    $('chkAutoScale').onchange = () => {
+      if (this.onAutoScale) this.onAutoScale($('chkAutoScale').checked);
+      else { settings.autoScale = $('chkAutoScale').checked; saveSettings(); }
     };
     e.chkLabels.onchange = () => {
       settings.showLabels = e.chkLabels.checked;
@@ -1124,7 +1133,18 @@ export class UI {
   syncFov() {
     this.el.rngFov.value = settings.vFovDeg;
     this._fillRange?.(this.el.rngFov);
-    this.el.fovVal.textContent = `${Math.round(settings.vFovDeg)}°`;
+    this.el.fovVal.textContent = `${Math.round(settings.vFovDeg * 10) / 10}°`;
+    $('chkAutoScale').checked = settings.autoScale !== false;
+  }
+
+  /** This phone and its camera, in Settings: [[label, text], …]. */
+  setDeviceInfo(rows) {
+    const dl = $('deviceInfo');
+    dl.replaceChildren(...rows.flatMap(([k, v]) => {
+      const dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = k; dd.textContent = v;
+      return [dt, dd];
+    }));
   }
 
   setCalReadout(yawDeg) {
