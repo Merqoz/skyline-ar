@@ -19,7 +19,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v31';  // bumped for Align's puzzle and known markers (1.33.0)
+const SHELL_CACHE = 'skylinear-shell-v32';  // bumped for far-over-near, finer terrain close by, the measured field of view and viewpoint (1.34.0)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 

@@ -94,7 +94,11 @@ export const BAND_FRACTIONS = [0.1, 0.3, 0.6, 1.0]; // distance bands of maxDist
 // Zoom by distance: fine mesh close by, coarser far away (keeps tile count
 // sane). Each band reaches out to `to` metres from wherever the march starts.
 export const ZOOM_BANDS = [
-  { to: 8000, z: 12 },       // ~30 m/px at mid latitudes
+  // Close by, a hill a few hundred metres off is drawn from its detail: at
+  // zoom 13 (~8–10 m/px in Norway) the tiles carry Kartverket's 10 m terrain
+  // model in full, where zoom 12 halves it — and a 10 m error is 2° at 300 m.
+  { to: 2000, z: 13 },
+  { to: 8000, z: 12 },       // ~30 m/px at mid latitudes (15–19 m in Norway)
   { to: 30000, z: 11 },
   { to: Infinity, z: 10 },   // ~70 m/px — plenty for a 40 km silhouette
 ];

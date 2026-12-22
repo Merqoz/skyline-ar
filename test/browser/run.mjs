@@ -891,7 +891,8 @@ try {
       const t = app.tracker, real = new OrientationTracker();
       Object.assign(real, { alpha: window.__pose.alpha, beta: t.beta, gamma: t.gamma, alphaOffset: 0, declination: t.declination,
         manualYaw: window.__truth.yaw, manualPitch: window.__truth.pitch });
-      const focal = (vh / 2) / Math.tan(S.settings.vFovDeg / 2 * Math.PI / 180);
+      // the camera's own field of view (__fovTrue, once set; until then the app's is right)
+      const focal = (vh / 2) / Math.tan((window.__fovTrue ?? S.settings.vFovDeg) / 2 * Math.PI / 180);
       const { y } = drawnRows(projectSkylinePoints(app.horizon, real.getBasis(), focal, vw, vh, 1), vw, W, 0);
       const img = new ImageData(W, H);
       for (let r = 0; r < H; r++) for (let x = 0; x < W; x++) {
@@ -962,19 +963,60 @@ try {
     return { pts: s?.pts.filter(Boolean).length ?? 0, land: s?.pts.filter(p => p && !p.tree).length ?? 0, w: document.getElementById('view').clientWidth };
   });
   ok(seen.pts > 200 && seen.land > 150, `it keeps the line it found between sky and land (${seen.land} of ${seen.pts} points taken for land), to draw on request`);
+  // the camera's own field of view is 5% narrower than the one drawn with: measured from the skyline, and taken
+  const fovApp = await inApp(arPage, () => {
+    const f = window.__skylinear.settings.vFovDeg;
+    window.__fovTrue = 2 * Math.atan(Math.tan(f / 2 * Math.PI / 180) / 1.05) * 180 / Math.PI;
+    return f;
+  });
+  const fovGot = await arPage.waitForFunction(() => {
+    const S = window.__skylinear;
+    return Math.abs(S.settings.vFovDeg - window.__fovTrue) < 0.8 && S.settings.vFovDeg !== undefined ? { now: S.settings.vFovDeg, truth: window.__fovTrue, hand: S.settings.fovCalibrated } : false;
+  }, null, { timeout: 45000 }).then(h => h.jsonValue()).catch(() => null);
+  const fovEnd = fovGot ?? await inApp(arPage, () => ({ now: window.__skylinear.settings.vFovDeg, truth: window.__fovTrue, last: window.__skylinear.align.last }));
+  ok(fovGot && fovGot.hand === true,
+    `the camera sees 5% narrower than drawn: the field of view is measured from the skyline and taken (${fovApp.toFixed(1)}° → ${fovEnd.now}°, truly ${fovEnd.truth.toFixed(1)}°)`);
+  const kept = await inApp(arPage, () => ({ yaw: window.__skylinear.app.tracker.manualYaw, truth: window.__truth.yaw, place: window.__skylinear.align.learned.place ?? null, eye: window.__skylinear.app.eyeNudge ?? 0 }));
+  ok(Math.abs(kept.yaw - kept.truth) < 0.5 && !kept.place && kept.eye === 0,
+    `and the compass correction stays (${kept.yaw.toFixed(2)}°); standing where GPS says, the viewpoint is left where it is`);
+  // Where you stand: this terrain has no hills close by to show parallax, so six sure fits are handed in as if
+  // near hills had put you 8 m east of the fix and your eyes 3 m higher — the view is worked out again from there.
+  const fix0 = await inApp(arPage, () => {
+    const S = window.__skylinear, app = S.app;
+    app.gpsAccuracy = 8;
+    const at = { ...app.pos };
+    for (let k = 0; k < 6; k++) {
+      S.align.learn({ yawOk: true, coverage: 0.9, z: 1, sigmaZoom: Infinity, farCols: 0, onGps: true, nearCols: 120,
+        sigmaPosM: 1.5, sigmaUpM: 0.8, E: 8 + (k % 2 ? 0.4 : -0.4), N: 0.2, U: 3, pos0: at, eye0: 0, fov0: S.settings.vFovDeg });
+    }
+    return { pos: at, fix: app.gpsFix };
+  });
+  const nudged = await arPage.waitForFunction((b) => {
+    const a = window.__skylinear.app;
+    if (!(a.eyeNudge > 2) || a.pos.lon === b.pos.lon) return false;
+    return { east: (a.pos.lon - b.pos.lon) * 111320 * Math.cos(b.pos.lat * Math.PI / 180), north: (a.pos.lat - b.pos.lat) * 111320, eye: a.eyeNudge };
+  }, fix0, { timeout: 20000 }).then(h => h.jsonValue()).catch(() => null);
+  ok(nudged && Math.abs(nudged.east - 8) < 0.5 && Math.abs(nudged.north - 0.2) < 0.5 && Math.abs(nudged.eye - 3) < 0.2,
+    `six fits that agree you stand 8 m east and 3 m higher: the view is drawn from there (${nudged ? `${nudged.east.toFixed(1)} m east, eyes ${nudged.eye.toFixed(1)} m higher` : 'not moved'})`);
   // switched off, it leaves the view alone
   await arPage.click('#btnSettings');
   await arPage.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
   ok(await inApp(arPage, () => document.getElementById('chkAutoAlign').checked), 'Settings → Camera and compass: “Align by itself”, on');
   await arPage.click('#chkAlignSeen');
   ok(await inApp(arPage, () => window.__skylinear.settings.showAlignSeen === true), 'Settings → Experimental: “Show what Align sees” switches the line on');
+  await arPage.click('#btnResetCal');
+  const backToFix = await arPage.waitForFunction((b) => {
+    const a = window.__skylinear.app;
+    return a.eyeNudge === 0 && Math.abs(a.pos.lat - b.fix.lat) < 1e-7 && Math.abs(a.pos.lon - b.fix.lon) < 1e-7;
+  }, fix0, { timeout: 15000 }).then(() => true).catch(() => false);
+  ok(backToFix, 'Reset (Settings → Alignment) draws the view from the GPS fix again, at the usual eye height');
   await arPage.click('#chkAutoAlign');
   // and a camera frame saved for tuning, from the same Settings
   const [dl] = await Promise.all([arPage.waitForEvent('download', { timeout: 10000 }), arPage.click('#btnSaveFrame')]);
   const saved = JSON.parse(await readFile(await dl.path(), 'utf8'));
   ok(/^skylinear-frame-.*\.json$/.test(dl.suggestedFilename()) && saved.kind === 'skylinear-align-frame' && /^data:image\/jpeg/.test(saved.image) &&
-     saved.analysis.drawn.length > 320 && typeof saved.match.yawOk === 'boolean' && saved.position?.lat,
-    `“Save a camera frame for tuning Align” saves the picture, the drawn skyline, the pose and the match (${dl.suggestedFilename()})`);
+     saved.analysis.drawn.length > 320 && typeof saved.match.yawOk === 'boolean' && saved.position?.lat && 'zoom' in saved.match && saved.pose.learned,
+    `“Save a camera frame for tuning Align” saves the picture, the drawn skyline, the pose and the match (${dl.suggestedFilename()}; the fit saw ${saved.match.nearCols} columns of hills within 1.5 km, ${saved.match.farCols} of far ridge, zoom ${saved.match.zoom?.toFixed(4)})`);
   await arPage.click('#btnCloseSettings');
   const yawOff = await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw);
   await inApp(arPage, () => { window.__truth.yaw = 2; });

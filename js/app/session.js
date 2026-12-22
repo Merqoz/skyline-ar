@@ -103,6 +103,8 @@ export async function startSession(mode) {
       }
     }
     app.pos = pos;
+    app.gpsFix = { ...pos };       // where GPS (or the coordinates given) put you: Align's viewpoint corrections are measured from it
+    app.eyeNudge = 0;
     settings.lastLat = pos.lat.toFixed(5);
     settings.lastLon = pos.lon.toFixed(5);
     saveSettings();

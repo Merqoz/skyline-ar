@@ -110,11 +110,14 @@ export async function recomputeView({ lat, lon, eye, why } = {}) {
 
     app.horizon = horizon;
     app.pos = target;
+    // the eyes' height above the usual, as the precise fit found it (Align); any other move starts again from 0
+    app.eyeNudge = why === 'nudge' ? (eye ?? 0) : 0;
     traffic.setArea(target.lat, target.lon, settings.maxDist / 1000);
     // Every card was measured from the old viewpoint — except while the view
-    // follows you (GPS, or tracking without it) every few dozen metres,
-    // where an open card should not snap shut each time.
-    if (why !== 'track' && why !== 'follow') {
+    // follows you (GPS, or tracking without it) every few dozen metres, or
+    // Align moves it the few metres the hills close by asked for, where an
+    // open card should not snap shut each time.
+    if (why !== 'track' && why !== 'follow' && why !== 'nudge') {
       ui.closeDetail();
       clearPeek();
     }

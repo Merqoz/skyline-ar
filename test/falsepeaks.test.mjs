@@ -78,7 +78,8 @@ console.log('a summit hidden behind its own false peak');
 
   const card = D.peakSubject(s);
   const said = D.situation(card);
-  ok(/^On your skyline, 3\.6 km to the north\. The summit itself is out of sight, 6[0-4]0 m behind the top you see\.$/.test(said),
+  // the top in front is found within ±40 m of 600 (the march's steps), and the card rounds to 10 m
+  ok(/^On your skyline, 3\.6 km to the north\. The summit itself is out of sight, (5[6-9]|6[0-4])0 m behind the top you see\.$/.test(said),
     `its card says the summit is just behind (“${said}”)`);
   eq(D.peekLine(card), '3.6 km away, the summit just out of sight', 'and so does the tag by the crosshair');
   ok(card.sightClear === false && Math.abs(card.sightAz - geo.bearing(O.lat, O.lon, s.lat, s.lon)) < 0.01,

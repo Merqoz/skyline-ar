@@ -9,7 +9,7 @@
 // Run from the project root:  node test/puzzle.test.mjs
 import assert from 'node:assert/strict';
 import { makeFrame, drawnSkyline, rng } from './fixtures/skyframes.mjs';
-import { fitToLine, pickLine, predicted, puzzleMatch, skyLine } from '../js/skyfinder.js';
+import { distWeight, fitPose, fitPoseFull, fitToLine, pickLine, predicted, puzzleMatch, skyLine } from '../js/skyfinder.js';
 import { seenAngles, turnBasis } from '../js/align.js';
 import { apparentAngle, computeHorizon, sampleHorizon, skylineWithin } from '../js/horizon.js';
 import { DEG, destPoint, dirFromAzEl, haversine, headingFromBasis, pitchFromBasis, angDiff } from '../js/geo.js';
@@ -227,6 +227,30 @@ const sure = (m) => m && m.score >= 0.35 && m.distinct <= 0.7;
   ok(sure(clear) && clear.profile === 'all' && Math.abs(clear.yawDeg - 21) < 0.15, 'on a clear day the full one');
 }
 {
+  // A near hill drawn 1.5° round and 0.8° low — what 5–8 m of GPS error does to a hill 300 m away —
+  // across 60% of the view, the far ridge right beside it: weighed by distance, the far ridge decides.
+  ok(distWeight(300) < 0.1 && Math.abs(distWeight(1000) - 0.5) < 1e-9 && distWeight(15000) > 0.99,
+    `how much a skyline counts by its distance: ${distWeight(300).toFixed(2)} at 300 m, 0.5 at 1 km, ${distWeight(15000).toFixed(3)} at 15 km`);
+  const far = ridgeFn(9, 2.0);
+  let worstW = 0, worstP = Infinity, sureW = 0, sureWrongP = 0;
+  for (const d of [-23, 6, 31]) {
+    const lo = 150 - 18.6 + d, hi = lo + 0.6 * 37.2;
+    const hill = (az) => 3.2 + 1.1 * Math.sin(((az - lo) / (hi - lo)) * Math.PI) + 0.4 * Math.sin((az - lo) * 0.9);
+    const isNear = (az) => az > lo && az < hi;
+    const drawn = (az) => (isNear(az) ? hill(az) : far(az));
+    const seen = (az) => (isNear(az - 1.5) ? hill(az - 1.5) - 0.8 : isNear(az) ? hill(lo + 1e-6) - 0.8 : far(az));
+    const obs = observe(seen, { d, e: 0.6, seed: d + 3 });
+    const plain = puzzleMatch(obs, [{ id: 'all', at: drawn }]);
+    const weighed = puzzleMatch(obs, [{ id: 'all', at: drawn, dist: (az) => (isNear(az) ? 300 : 15000) }]);
+    worstW = Math.max(worstW, Math.abs(weighed.yawDeg - d));
+    worstP = Math.min(worstP, Math.abs(plain.yawDeg - d));
+    if (sure(weighed)) sureW++;
+    if (sure(plain) && Math.abs(plain.yawDeg - d) > 1) sureWrongP++;
+  }
+  ok(worstW < 0.1 && sureW >= 2, `a near hill drawn 1.5° out over most of the view: the far ridge sets the turn, to ${worstW.toFixed(2)}° (sure in ${sureW} of 3)`);
+  ok(worstP > 1 && sureWrongP >= 1, `counted like the far ridge, the near hill pulls it ${worstP.toFixed(1)}° off or more — once even sure of it`);
+}
+{
   // a flat sea horizon tells the tilt but not the turn; a skyline that repeats cannot be placed
   const flat = () => -0.05;
   const m = puzzleMatch(observe(flat, { d: 14, e: 1.2 }), [{ id: 'all', at: flat }]);
@@ -287,6 +311,67 @@ console.log('skyfinder.js — the precise fit after it');
   let on = 0, land = 0;
   for (let x = 0; x < W; x++) if (Number.isFinite(pk.y[x])) { land++; if (Math.abs(pk.y[x] - truth(x)) <= 1.5) on++; }
   ok(on / land > 0.85, `pickLine takes the candidate nearest the drawn skyline: on the ridge in ${(100 * on / land).toFixed(0)}% of columns (most of the rest have no ridge among their candidates)`);
+}
+
+console.log('skyfinder.js — the fuller fit: the zoom, and where you stand');
+{
+  // A made-up world: near hills 150–750 m off on the left, a far ridge 3–15 km off on the right. One
+  // camera draws it from where the app thinks you are; the true one stands 6 m east, 4 m south and
+  // 3 m higher, sees 5% narrower, and is turned 1.2° and tilted 0.5°.
+  const R2D = 180 / Math.PI, D2R = Math.PI / 180;
+  const Wf = 320, Hf = 600, ppd = 10, f = ppd * R2D, cxf = (Wf - 1) / 2, cyf = Hf / 2, ext = 80, hd = 40;
+  const world = (a) => {
+    const t = a - hd, isNear = t < 2 && t > -26;
+    const d = isNear ? 450 + 300 * Math.sin((t + 26) * 0.21) : 9000 + 6000 * Math.sin(t * 0.13);
+    const el = isNear ? 2.6 + 0.9 * Math.sin(t * 0.7) + 0.5 * Math.sin(t * 1.9) : 1.8 + 0.8 * Math.sin(t * 0.45) + 0.35 * Math.sin(t * 1.3 + 1);
+    return { d, z: d * Math.tan(el * D2R) };
+  };
+  const look = ({ E = 0, N = 0, U = 0, yaw = 0, pitch = 0, zf = 1, ext: e = 0 }) => {
+    const n = Wf + 2 * e, y = new Float32Array(n).fill(NaN);
+    const geo = { d: new Float32Array(n).fill(NaN), az: new Float32Array(n).fill(NaN), el: new Float32Array(n).fill(NaN) };
+    const pts = [];
+    for (let a = hd - 40; a <= hd + 40; a += 0.02) {
+      const w = world(a), X = w.d * Math.sin(a * D2R) - E, Y = w.d * Math.cos(a * D2R) - N, Z = w.z - U;
+      const a2 = Math.atan2(X, Y) * R2D, dd = Math.hypot(X, Y), e2 = Math.atan2(Z, dd) * R2D, da = (a2 - (hd + yaw)) * D2R;
+      if (Math.abs(da) > 1.2) continue;
+      pts.push({ x: cxf + zf * f * Math.tan(da), y: cyf - zf * f * (Math.tan(e2 * D2R) / Math.cos(da)) + zf * f * Math.tan(pitch * D2R), d: dd, az: a2, el: e2 });
+    }
+    pts.sort((p, q) => p.x - q.x);
+    for (let i = 1; i < pts.length; i++) {
+      const p = pts[i - 1], q = pts[i];
+      for (let c = Math.ceil(p.x + e); c <= Math.floor(q.x + e); c++) {
+        if (c < 0 || c >= n) continue;
+        const v = p.y + (q.y - p.y) * ((c - e - p.x) / (q.x - p.x || 1));
+        if (!(v >= y[c])) { y[c] = v; geo.d[c] = p.d; geo.az[c] = p.az; geo.el[c] = p.el; }
+      }
+    }
+    return { y, geo };
+  };
+  const drawn = look({ ext });
+  const pred = predicted(drawn.y, Float32Array.from(drawn.geo.d, d => (Number.isFinite(d) ? distWeight(d) : 0)), ext, drawn.geo);
+  const conf = new Float32Array(Wf).fill(1), opts = { cy: cyf, sigmaPosM: 10, sigmaUpM: 6, sigmaZoom: 0.08 };
+  const all = fitPoseFull(look({ E: 6, N: -4, U: 3, yaw: 1.2, pitch: 0.5, zf: 1.05 }).y, conf, pred, ppd, 0, 0, opts);
+  const plain = fitPose(look({ E: 6, N: -4, U: 3, yaw: 1.2, pitch: 0.5, zf: 1.05 }).y, conf, pred, ppd, 0, 0, { iters: 10 });
+  ok(Math.abs(-all.s / ppd - 1.2) < 0.06 && Math.abs(all.p / ppd - 0.5) < 0.03 && Math.abs(all.z - 1.05) < 0.006,
+    `all at once: the turn to ${Math.abs(-all.s / ppd - 1.2).toFixed(3)}°, the tilt to ${Math.abs(all.p / ppd - 0.5).toFixed(3)}°, the zoom ${all.z.toFixed(4)} (truly 1.05)`);
+  ok(Math.hypot(all.E - 6, all.N + 4) < 2 && Math.abs(all.U - 3) < 0.5 && all.nearCols > 60,
+    `and where you stand: ${all.E.toFixed(1)} m east, ${(-all.N).toFixed(1)} m south, ${all.U.toFixed(1)} m up (truly 6, 4, 3), told by ${all.nearCols} columns of near hills`);
+  ok(all.rmsDeg < 0.6 * plain.rmsDeg && Math.abs(-plain.s / ppd - 1.2) > 0.2,
+    `the fit left over ${all.rmsDeg.toFixed(3)}°, against ${plain.rmsDeg.toFixed(3)}° turning, tilting and rolling alone — which also got the turn ${Math.abs(-plain.s / ppd - 1.2).toFixed(2)}° wrong`);
+  let worst = 0;
+  for (const t of [{ zf: 1.05 }, { U: 3 }, { E: 6 }, { N: -4 }]) {
+    const r = fitPoseFull(look(t).y, conf, pred, ppd, 0, 0, opts);
+    worst = Math.max(worst, Math.abs(r.z - (t.zf ?? 1)) * 100, Math.abs(r.U - (t.U ?? 0)), Math.hypot(r.E - (t.E ?? 0), r.N - (t.N ?? 0)) / 2);
+  }
+  ok(worst < 1, 'each alone is found, and does not leak into the others (zoom to 1%, height to 1 m, place to 2 m)');
+  // nothing beyond 1.5 km: no zoom to be had, but still a fit; nothing near: where you stand stays as GPS says
+  const nearOnly = predicted(drawn.y, pred.w, ext, { ...drawn.geo, d: drawn.geo.d.map(d => Math.min(d, 1200)) });
+  const rn = fitPoseFull(look({ yaw: 0.3 }).y, conf, nearOnly, ppd, 0, 0, opts);
+  ok(rn && Math.abs(-rn.s / ppd - 0.3) < 0.05 && rn.z === 1 && rn.sigmaZoom === Infinity, 'only hills close by: no zoom is measured, the turn still is');
+  const farOnly = predicted(drawn.y, pred.w.map(() => 1), ext, { ...drawn.geo, d: drawn.geo.d.map(d => Math.max(d, 8000)) });
+  const rf = fitPoseFull(look({ yaw: 0.3, zf: 1.03 }).y, conf, farOnly, ppd, 0, 0, opts);
+  ok(Math.abs(rf.z - 1.03) < 0.004 && rf.nearCols === 0 && Math.hypot(rf.E, rf.N) < 3,
+    `only far ridges: the zoom (${rf.z.toFixed(4)}), and no near hill to tell where you stand — it stays near what GPS says (${Math.hypot(rf.E, rf.N).toFixed(1)} m)`);
 }
 
 console.log('horizon.js — the skyline haze leaves');
