@@ -7,11 +7,12 @@
 // seenAngles, turnBasis), the skyline as it shows when haze hides the
 // far ridges (horizon.js skylineWithin), and — when nothing fits near —
 // the search all the way round and over the scale (pickScaled), on a
-// made-up fjord (fixtures/fjord.mjs).
+// made-up fjord (fixtures/fjord.mjs) — and, when two places fit about as
+// well at a glance, each looked at closely (choosePuzzle).
 // Run from the project root:  node test/puzzle.test.mjs
 import assert from 'node:assert/strict';
 import { makeFrame, drawnSkyline, rng } from './fixtures/skyframes.mjs';
-import { distWeight, fitPose, fitPoseFull, fitToLine, pickLine, pickScaled, predicted, puzzleMatch, skyLine } from '../js/skyfinder.js';
+import { choosePuzzle, distWeight, fitPose, fitPoseFull, fitToLine, pickLine, pickScaled, predicted, puzzleMatch, skyLine } from '../js/skyfinder.js';
 import { drawnRows, seenAngles, turnBasis } from '../js/align.js';
 import { VIEW, basisFor as fjordBasis, focalOf, horizonAt, picture } from './fixtures/fjord.mjs';
 import { apparentAngle, computeHorizon, sampleHorizon, skylineWithin } from '../js/horizon.js';
@@ -314,6 +315,63 @@ console.log('skyfinder.js — the precise fit after it');
   let on = 0, land = 0;
   for (let x = 0; x < W; x++) if (Number.isFinite(pk.y[x])) { land++; if (Math.abs(pk.y[x] - truth(x)) <= 1.5) on++; }
   ok(on / land > 0.85, `pickLine takes the candidate nearest the drawn skyline: on the ridge in ${(100 * on / land).toFixed(0)}% of columns (most of the rest have no ridge among their candidates)`);
+}
+
+console.log('skyfinder.js — two places alike at a glance, each looked at closely');
+{
+  // choosePuzzle on its own: what each candidate's precise fit came to, made up
+  const fits = new Map();
+  const fitAt = (c) => fits.get(c.yawDeg);
+  const pz = (peaks) => ({ yawDeg: 10, pitchDeg: 0.5, score: 0.6, profile: 'all', peaks });
+  const fit = (o) => ({ ok: true, yawDeg: 0, rollDeg: 0.3, sharp: 0.5, ...o });
+  fits.set(10, fit({ sharp: 0.40 })); fits.set(-33, fit({ sharp: 0.70, yawDeg: 0.2 }));
+  let ch = choosePuzzle(pz([{ yawDeg: -33, pitchDeg: 0.4, score: 0.55, profile: 'all' }]), fitAt);
+  ok(ch.cand.yawDeg === -33 && Math.abs(ch.distinct - (0.6 * 0.4) / (0.55 * 0.7)) < 1e-9 && ch.tried.length === 2 && ch.tried[1].yawDeg === -33.2,
+    `the rival that fits to a pixel wins over the best at a glance (value ${ch.value.toFixed(3)}; the other ${ch.distinct.toFixed(2)} of it), and says where its fit put it (${ch.tried[1].yawDeg}°)`);
+  fits.set(-33, fit({ sharp: 0.9, ok: false })); fits.set(25, fit({ sharp: 0.9, rollDeg: 4 }));
+  ch = choosePuzzle(pz([{ yawDeg: -33, score: 0.55 }, { yawDeg: 25, score: 0.5 }]), fitAt);
+  ok(ch.cand.yawDeg === 10 && ch.distinct === 0, 'fits that do not hold — not ok, or tipped 4° — are no rivals');
+  fits.set(12.5, fit({ sharp: 0.38, yawDeg: 2.3 }));
+  ch = choosePuzzle(pz([{ yawDeg: 12.5, score: 0.5 }]), fitAt);
+  ok(ch.cand.yawDeg === 10 && ch.distinct === 0, 'a peak the precise fit brings to the same turn is the same answer, not a rival');
+  fits.set(10, fit({ ok: false }));
+  ch = choosePuzzle(pz([{ yawDeg: 12.5, score: 0.5 }]), (c) => (c.yawDeg === 10 ? fits.get(10) : fit({ ok: false })));
+  ok(ch.cand.yawDeg === 10 && ch.distinct === 1 && ch.value === 0, 'nothing holds: the best at a glance, and no answer to trust (distinct 1)');
+  let asked = 0;
+  choosePuzzle(pz([{ yawDeg: 1, score: 0.5 }, { yawDeg: 2, score: 0.4 }, { yawDeg: 3, score: 0.35 }, { yawDeg: 4, score: 0.29 }]), (c) => { asked++; return fit({ yawDeg: c.yawDeg }); });
+  ok(asked === 4, `the best and its peaks over half its score, three at most: ${asked} fits`);
+}
+{
+  // Two ranges 43° apart, alike at a glance — the same broad hump — told apart only by their tops. The line
+  // sees the right one, with a third of its columns strays (window bars' tops, a lamp's reflection).
+  const Wl = 320, cyl = 300, ppd = 8.6, camAz = 80;
+  const hump = (az, c, w, h) => { const t = (az - c) / w; return Math.abs(t) < 1 ? h * Math.cos(t * Math.PI / 2) ** 2 : 0; };
+  const prof = (az) => -0.05 + hump(az, 100, 13, 2.2) + 0.45 * Math.sin((az - 100) * 1.9) * hump(az, 100, 13, 1)
+    + hump(az, 57, 13, 2.2) + 0.45 * Math.sin((az - 57) * 1.3 + 2) * hump(az, 57, 13, 1);
+  const r = rng(7), d = 20, e = 0.6;
+  const az = new Float32Array(Wl), el = new Float32Array(Wl), tree = new Uint8Array(Wl), y = new Float32Array(Wl);
+  for (let x = 0; x < Wl; x++) {
+    az[x] = camAz + (x + 0.5 - Wl / 2) / ppd;
+    el[x] = prof(az[x] + d) - e + (r() - 0.5) * 0.12 + (r() < 0.35 ? 0.6 + r() * 2.5 : 0);
+    y[x] = cyl - el[x] * ppd;
+  }
+  const m = puzzleMatch({ az, el, tree }, [{ id: 'all', at: prof }]);
+  const look = m.peaks.find(p => Math.abs(p.yawDeg + 23) < 1);
+  ok(m.distinct > 0.7 && look && Math.abs(look.pitchDeg - e) < 0.3 && look.profile === 'all',
+    `at a glance the look-alike 43° round fits about as well (${look?.score.toFixed(2)} against ${m.score.toFixed(2)}: “two places fit about as well”); the puzzle names it among its peaks, with its own tilt`);
+  const line = { y, tree, score: new Float32Array(Wl).fill(1) };
+  const fitAt = (c) => {
+    const fine = 3, ext = Math.ceil((fine + 1) * ppd) + 4;
+    const dy = new Float32Array(Wl + 2 * ext), dw = new Float32Array(Wl + 2 * ext).fill(1);
+    for (let i = 0; i < dy.length; i++) dy[i] = cyl - (prof(camAz + (i - ext + 0.5 - Wl / 2) / ppd + c.yawDeg) - c.pitchDeg) * ppd;
+    return fitToLine(line, predicted(dy, dw, ext), ppd, { maxShiftDeg: fine });
+  };
+  const right = fitAt({ yawDeg: d, pitchDeg: e }), alike = fitAt(look);
+  ok(right.sharp > alike.sharp + 0.1 && right.coverage > 0.4 && alike.ok,
+    `close up the right one fits to a pixel or so (sharp ${right.sharp.toFixed(2)}), the look-alike only loosely (${alike.sharp.toFixed(2)}), though both “fit”`);
+  const ch = choosePuzzle(m, fitAt);
+  ok(Math.abs(ch.cand.yawDeg - d) < 0.3 && ch.distinct <= 0.65,
+    `each looked at closely, the right one stands out (${ch.cand.yawDeg.toFixed(2)}°, the look-alike ${ch.distinct.toFixed(2)} of it)`);
 }
 
 console.log('skyfinder.js — the fuller fit: the zoom, and where you stand');

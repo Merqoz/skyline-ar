@@ -66,7 +66,7 @@ import { DEG, clamp, destPoint, haversine, headingFromBasis, pitchFromBasis } fr
 import { compassWords } from '../details.js';
 import { OrientationTracker } from '../sensors.js';
 import { AlignFilter, captureFrame, drawnRows, seenAngles, turnBasis } from '../align.js';
-import { fitToLine, pickScaled, predicted, puzzleMatch, skyLine } from '../skyfinder.js';
+import { choosePuzzle, fitToLine, pickScaled, predicted, puzzleMatch, skyLine } from '../skyfinder.js';
 import { sampleHorizon, skylineWithin } from '../horizon.js';
 import { projectSkylinePoints } from '../renderer.js';
 import { $, app, camera, canvas, renderer, ui } from './state.js';
@@ -78,6 +78,10 @@ import { forgetCorrection, recallCorrection, rememberCorrection } from './rememb
 
 const FRAME_W = 320;            // the analysis picture's width
 const PUZZLE = { yaw: 45, pitch: 4 };      // the wide search's reach
+// When the puzzle's best does not stand out (its rival scores over `from` of it), the best and the other
+// peaks are each fitted precisely and the one that fits to a pixel is taken (skyfinder.js choosePuzzle);
+// still ambiguous if the next answer comes within maxDistinct of it.
+const VERIFY = { from: 0.5, maxDistinct: 0.7, minRel: 0.5, max: 3 };
 const HAZE_KM = [3, 6, 12];                // nearer skylines tried, for when haze hides the far ridges
 const PAUSE_AFTER_DRAG_MS = 3000;
 const SAVE_EXT_DEG = 15;                   // a saved frame's drawn skyline reaches this far beyond the picture
@@ -89,7 +93,9 @@ const ANCHOR = { yawVar: 0.2 ** 2, pitchVar: 0.15 ** 2, q: 0.002, qPitch: 0.001,
   peekEveryMs: 4000 };       // now and then a wide look — only to tell whether the camera sees the skyline clearly elsewhere
 // A first lock (nothing put right yet) wants three fits in a row that agree, each clear: a wide look's
 // puzzle answer that stands out, most of the land on the skyline.
-const FIRST = { minCoverage: 0.5, minScore: 0.45, maxDistinct: 0.65 };
+// (Coverage counts the whole drawn skyline: through a window its frame hides a quarter or more of it, and a
+// clear fit there covers 0.45–0.6 — so 0.4, with the closer check of look-alike answers doing the rest.)
+const FIRST = { minCoverage: 0.4, minScore: 0.45, maxDistinct: 0.65 };
 // Held to its markers, the view only starts again elsewhere on fits this clear (a near look whose true answer
 // lies beyond its reach can be sure of a wrong turn within it, the same one picture after picture).
 const CLEAR = { minCoverage: 0.75, maxRmsDeg: 0.15, maxDistinct: 0.5 };
@@ -185,9 +191,7 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide, near = 4) {
   const r0 = clamp(rowOf(elHi + 8), img.height * 0.03, img.height * 0.85);
   const r1 = clamp(rowOf(elLo - 6), r0 + 12, img.height * 0.97);
   const tm = { start: performance.now() };
-  const ctx = { basis, focal, vw, vh, r0, r1 };
-  let model = alignHooks.skyModel ? alignHooks.skyModel(img, ctx) : settings.aiSky ? maskFor(img, ctx) : null;
-  if (model instanceof Float32Array) model = { sky: model, land: null, near: null };
+  const model = modelFor(img, { basis, focal, vw, vh, r0, r1 });
   const line = skyLine(img, { r0, r1, model });
   line.model = !!model;
   tm.line = performance.now();
@@ -200,9 +204,23 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide, near = 4) {
     };
   };
   show(line);
+  // the precise fit: the drawn skyline drawn turned by (dy, dp) on skyline set `st`, fitted to the land of the
+  // line — in each column the candidate that fits it (a ridge under a cloud's base, not the cloud) — and with
+  // it the zoom and, on GPS in the camera view, where you stand, within the fix's accuracy
+  const onGps = app.mode === 'ar' && !app.devPos && !app.noGpsHold;
+  const full = { cy: img.height / 2, sigmaZoom: 0.06,
+    sigmaPosM: onGps ? clamp(app.gpsAccuracy ?? 10, 4, 30) : 0.01, sigmaUpM: onGps ? 5 : 0.01 };
+  let puzzle = null;
+  const preciseAt = (dy, dp, st, fine) => {
+    const b2 = dy || dp ? turnBasis(basis, dy, dp) : basis;
+    const ext = Math.ceil((fine + 1) * ppd) + 4;
+    const rows = drawnRows(projectSkylinePoints(st.h, b2, focal, vw, vh, fine + 1), vw, W, ext);
+    return fitToLine(line, predicted(rows.y, rows.w, ext, rows.geo), ppd, { maxShiftDeg: fine, featureless: wide && puzzle?.shape < 0.2, full });
+  };
   // the puzzle: the terrain's skyline slid over the line for every turn within reach
-  let dYaw = 0, dPitch = 0, puzzle = null;
+  let dYaw = 0, dPitch = 0, verified = null, fit = null;
   let used = sets.find(st => st.id === lastSkyline) ?? sets[0];
+  const fine = wide ? null : near;
   if (wide) {
     const obs = seenAngles(line, W, basis, focal, vw, vh);
     const profile = (st) => ({ id: st.id, bias: st.bias, at: (az) => sampleHorizon(st.h, az).angle, dist: (az) => sampleHorizon(st.h, az).dist });
@@ -213,28 +231,42 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide, near = 4) {
     tm.puzzle = performance.now();
     if (!puzzle) return { ok: false, yawOk: false, reason: 'covered', line };
     if (puzzle.score < 0.35) return { ok: false, yawOk: false, reason: 'weak', puzzle, line };
-    if (puzzle.distinct > 0.7) return { ok: false, yawOk: false, reason: 'ambiguous', puzzle, line };
-    dYaw = puzzle.yawDeg;
-    dPitch = puzzle.pitchDeg;
-    used = sets.find(st => st.id === puzzle.profile) ?? sets[0];
+    const setOf = (id) => sets.find(st => st.id === id) ?? sets[0];
+    const wFine = clamp((puzzle.width ?? 0) / 2 + 1.5, 2.5, 8);
+    if (puzzle.distinct > VERIFY.from && puzzle.peaks?.length) {
+      // the best does not stand out: it and the other peaks, each fitted precisely — the one that fits to a pixel
+      const ch = choosePuzzle(puzzle, (c) => preciseAt(c.yawDeg, c.pitchDeg, setOf(c.profile), wFine), VERIFY);
+      verified = { distinct: ch.distinct, score: ch.cand.score, value: ch.value, tried: ch.tried };
+      tm.verify = performance.now();
+      if (ch.distinct > VERIFY.maxDistinct) return { ok: false, yawOk: false, reason: 'ambiguous', puzzle, verified, line };
+      dYaw = ch.cand.yawDeg; dPitch = ch.cand.pitchDeg; used = setOf(ch.cand.profile); fit = ch.fit;
+    } else {
+      if (puzzle.distinct > 0.7) return { ok: false, yawOk: false, reason: 'ambiguous', puzzle, line };
+      dYaw = puzzle.yawDeg; dPitch = puzzle.pitchDeg; used = setOf(puzzle.profile);
+    }
+    fit ??= preciseAt(dYaw, dPitch, used, wFine);
+  } else {
+    fit = preciseAt(0, 0, used, fine);
   }
-  // the precise fit: the drawn skyline drawn at the answer so far, fitted to the land of the line —
-  // in each column the candidate that fits it (a ridge under a cloud's base, not the cloud)
-  const b2 = dYaw || dPitch ? turnBasis(basis, dYaw, dPitch) : basis;
-  const fine = wide ? clamp((puzzle.width ?? 0) / 2 + 1.5, 2.5, 8) : near;
-  const ext = Math.ceil((fine + 1) * ppd) + 4;
-  const rows = drawnRows(projectSkylinePoints(used.h, b2, focal, vw, vh, fine + 1), vw, W, ext);
-  // the fuller fit: the zoom, and — on GPS in the camera view — where you stand, within the fix's accuracy
-  const onGps = app.mode === 'ar' && !app.devPos && !app.noGpsHold;
-  const full = { cy: img.height / 2, sigmaZoom: 0.06,
-    sigmaPosM: onGps ? clamp(app.gpsAccuracy ?? 10, 4, 30) : 0.01, sigmaUpM: onGps ? 5 : 0.01 };
-  const fit = fitToLine(line, predicted(rows.y, rows.w, ext, rows.geo), ppd, { maxShiftDeg: fine, featureless: wide && puzzle?.shape < 0.2, full });
   if (fit.matched) show(fit.matched);
   const matched = fit.matched;
   tm.fit = performance.now();
-  const timing = { line: Math.round(tm.line - tm.start), puzzle: tm.puzzle ? Math.round(tm.puzzle - tm.line) : 0, fit: Math.round(tm.fit - (tm.puzzle ?? tm.line)) };
+  const timing = { line: Math.round(tm.line - tm.start), puzzle: tm.puzzle ? Math.round(tm.puzzle - tm.line) : 0,
+    verify: tm.verify ? Math.round(tm.verify - tm.puzzle) : 0, fit: Math.round(tm.fit - (tm.verify ?? tm.puzzle ?? tm.line)) };
   // a turn of the drawn world one way is the compass out the other: true heading = seen + dYaw
-  return { ...fit, yawDeg: (fit.yawDeg ?? 0) - dYaw, pitchDeg: (fit.pitchDeg ?? 0) + dPitch, puzzle, skyline: used.id, wide, line, matched, timing };
+  // value: how well the answer scored at a glance times how closely it fits (to weigh answers looked at apart)
+  const value = (wide ? verified?.score ?? puzzle.score : 1) * (fit.sharp ?? 0);
+  return { ...fit, yawDeg: (fit.yawDeg ?? 0) - dYaw, pitchDeg: (fit.pitchDeg ?? 0) + dPitch, puzzle, verified, value, skyline: used.id, wide, line, matched, timing };
+}
+
+/**
+ * What the sky model says of a picture, laid onto it (ctx: { basis, focal,
+ * vw, vh, r0, r1 }): { sky, land, near }, or null — the model off, or no
+ * fresh answer. A test's own model (alignHooks.skyModel) goes first.
+ */
+function modelFor(img, ctx) {
+  const m = alignHooks.skyModel ? alignHooks.skyModel(img, ctx) : settings.aiSky ? maskFor(img, ctx) : null;
+  return m instanceof Float32Array ? { sky: m, land: null, near: null } : m;
 }
 
 /**
@@ -475,7 +507,7 @@ function anchoredUpdate(r, zYaw, now) {
 }
 
 function noteDisagreement(off, r) {
-  if (anchor.told || !clearFit(r) || (r.wide && !(r.puzzle?.score >= 0.6 && r.puzzle?.distinct <= 0.5))) return;
+  if (anchor.told || !clearFit(r) || (r.wide && !(lookScore(r) >= 0.6 && lookDistinct(r) <= 0.5))) return;
   const d = anchor.disagree;
   d.push(off);
   if (d.length > 3) d.shift();
@@ -488,9 +520,13 @@ function noteDisagreement(off, r) {
 /** A fit clear enough to count towards starting again elsewhere while the view is held. */
 const clearFit = (r) => r.coverage >= CLEAR.minCoverage && r.rmsDeg <= CLEAR.maxRmsDeg && (r.distinct ?? 1) <= CLEAR.maxDistinct;
 
+/** A wide look's answer: how well it scored, and how far it stood out — checked closely where it was (verified). */
+const lookScore = (r) => r.verified?.score ?? r.puzzle?.score ?? 0;
+const lookDistinct = (r) => r.verified?.distinct ?? r.puzzle?.distinct ?? 1;
+
 /** A first lock wants a clear fit: most of the land on the skyline, and (a wide look) a puzzle answer that stands out. */
 const firstLockOk = (r) => r.coverage >= FIRST.minCoverage &&
-  (!r.wide || (r.puzzle && r.puzzle.score >= FIRST.minScore && r.puzzle.distinct <= FIRST.maxDistinct));
+  (!r.wide || (!!r.puzzle && lookScore(r) >= FIRST.minScore && lookDistinct(r) <= FIRST.maxDistinct));
 
 // ---- the search all the way round, and over the scale ----
 
@@ -527,7 +563,7 @@ function startJob({ yawRange = 180, why = 'auto' } = {}) {
   const rowOf = (el) => (vh / 2 - focal * Math.tan(clamp(el - pitch, -80, 80) * DEG)) * k;
   const r0 = clamp(rowOf(pitch + 1.2 * (elHi - pitch) + 9), img.height * 0.03, img.height * 0.85);
   const r1 = clamp(rowOf(pitch + 1.2 * (elLo - pitch) - 7), r0 + 12, img.height * 0.97);
-  const line = skyLine(img, { r0, r1, sky: alignHooks.skyModel ? alignHooks.skyModel(img) : null });
+  const line = skyLine(img, { r0, r1, model: modelFor(img, { basis, focal, vw, vh, r0, r1 }) });
   return {
     img, line, basis, focal, vw, vh, halfFov, yawRange, why,
     yaw0: t.manualYaw, pitch0: t.manualPitch, fov0: settings.vFovDeg, zoom: g.z,
@@ -557,10 +593,22 @@ function finishJob(j) {
   const base = { yaw0: j.yaw0, pitch0: j.pitch0, img: j.img, zoom: j.zoom, pos0: j.pos0, eye0: j.eye0, onGps: j.onGps,
     ms: Math.round(performance.now() - j.at),
     search: { yawRange: j.yawRange, why: j.why, pick, scales: j.res.map(r => ({ s: r.s, score: r.m?.score ?? null, yawDeg: r.m?.yawDeg ?? null })) } };
-  if (!pick.ok) return { ok: false, yawOk: false, reason: pick.reason, line: j.line, fov0: j.fov0, ...base };
-  const b = turnBasis(j.basis, pick.yawDeg, 0), wpx = j.img.width / j.vw;
-  let s = pick.s;
-  let r = seeAndFit(j.img, b, j.focal / s, j.vw, j.vh, (j.focal / s) * DEG * wpx, true);
+  const wpx = j.img.width / j.vw;
+  const lookAt = (yaw, sc) => seeAndFit(j.img, turnBasis(j.basis, yaw, 0), j.focal / sc, j.vw, j.vh, (j.focal / sc) * DEG * wpx, true);
+  let turn = pick.yawDeg, s = pick.s, r;
+  if (pick.ok) r = lookAt(turn, s);
+  else {
+    // two directions all round fit about as well at a glance: each looked at closely (the puzzle round it, its
+    // peaks fitted precisely), and the one that fits to a pixel taken — if it clearly does
+    if (pick.reason !== 'ambiguous' || pick.rivalYawDeg == null) return { ok: false, yawOk: false, reason: pick.reason, line: j.line, fov0: j.fov0, ...base };
+    const a = lookAt(pick.yawDeg, pick.s), c = lookAt(pick.rivalYawDeg, pick.rivalS ?? pick.s);
+    const va = a.yawOk ? a.value ?? 0 : 0, vc = c.yawOk ? c.value ?? 0 : 0, top = Math.max(va, vc);
+    base.search.closer = { values: [Math.round(va * 1000) / 1000, Math.round(vc * 1000) / 1000], at: [pick.yawDeg, pick.rivalYawDeg] };
+    if (!(top > 0) || Math.min(va, vc) / top > VERIFY.maxDistinct) return { ok: false, yawOk: false, reason: 'ambiguous', line: j.line, fov0: j.fov0, ...base };
+    if (va >= vc) r = a;
+    else { r = c; turn = pick.rivalYawDeg; s = pick.rivalS ?? pick.s; }
+  }
+  const b = turnBasis(j.basis, turn, 0);
   // found at another scale, but the picture cannot tell that scale from a turn and a tilt: the lines as they
   // are, if they fit there too (a skyline that fits only at the other scale keeps it)
   if (Math.abs(Math.log(s)) >= 0.02 && !zoomKnown(r)) {
@@ -568,7 +616,7 @@ function finishJob(j) {
     if (r1.yawOk) { r = r1; s = 1; }
   }
   const fov0 = 2 * Math.atan(Math.tan((j.fov0 / 2) * DEG) * s) / DEG;
-  return { ...r, ...base, yawDeg: (r.yawDeg ?? 0) - pick.yawDeg, fov0, ppd: (j.focal / s) * DEG * wpx, s, circle: j.yawRange >= 180 };
+  return { ...r, ...base, yawDeg: (r.yawDeg ?? 0) - turn, fov0, ppd: (j.focal / s) * DEG * wpx, s, circle: j.yawRange >= 180 };
 }
 
 /** A whole search at once (the Align button; Auto scale switched on). */
@@ -896,6 +944,15 @@ export function alignNow() {
   ui.toast(why, { error: true, ttl: 5000 });
 }
 
+/** What the latest look concluded, for a frame record: its verdict, the turn it measured, and how it stood out. */
+function lastLook(l) {
+  const rnd = (v, k = 100) => (Number.isFinite(v) ? Math.round(v * k) / k : null);
+  return { ok: l.ok, yawOk: l.yawOk, reason: l.reason ?? null, wide: !!l.wide, yawDeg: rnd(l.yawDeg), yaw0: rnd(l.yaw0),
+    score: l.puzzle ? rnd(lookScore(l), 1000) : null, distinct: l.puzzle ? rnd(lookDistinct(l), 1000) : null,
+    coverage: rnd(l.coverage, 1000), rmsDeg: rnd(l.rmsDeg, 1000), sharp: rnd(l.sharp, 1000), verified: l.verified?.tried ?? null,
+    search: l.search ? { why: l.search.why, closer: l.search.closer ?? null } : null, age: Math.round(performance.now() - (l.at ?? 0)) };
+}
+
 /**
  * Save what Align sees, for tuning it: the whole camera picture (at twice
  * the analysis size, whatever the zoom), the drawn skyline, the pose and the
@@ -956,7 +1013,7 @@ export function frameRecord({ look = false } = {}) {
       learned: { ...alignHooks.learned, fovSeen: fovSeen.length, placeSeen: placeSeen.length } },
     analysis: { width: FRAME_W, height: Math.round(FRAME_W * vh / vw), ppd, ext, drawn: round(rows.y), weight: round(rows.w) },
     skyModel: { setting: !!settings.aiSky, ...maskState(), info: undefined },     // switched on; its worker running, ready, how fast
-    last: alignHooks.last ? { ok: alignHooks.last.ok, yawOk: alignHooks.last.yawOk, reason: alignHooks.last.reason ?? null } : null,
+    last: alignHooks.last ? lastLook(alignHooks.last) : null,
   };
   if (r) {
     // the line between sky and land Align found (rows at analysis size; 1 where taken for trees), the
@@ -965,7 +1022,7 @@ export function frameRecord({ look = false } = {}) {
       cand: r.line.cand ? { k: r.line.cand.k, y: round(r.line.cand.y) } : null, matched: r.matched ? round(r.matched.y) : null } : null;
     doc.match = { ok: r.ok, yawOk: r.yawOk, reason: r.reason, yawDeg: r.yawDeg, pitchDeg: r.pitchDeg, rollDeg: r.rollDeg,
       rmsDeg: r.rmsDeg, coverage: r.coverage, support: r.support, distinct: r.distinct, skyline: r.skyline, wide: r.wide,
-      ms: r.ms, frameMs: r.frameMs, timing: r.timing ?? null,
+      ms: r.ms, frameMs: r.frameMs, timing: r.timing ?? null, verified: r.verified ?? null,
       zoom: r.z ?? null, sigmaZoom: r.sigmaZoom ?? null, standM: r.E != null ? { east: r.E, north: r.N, up: r.U, sigma: r.sigmaPosM, sigmaUp: r.sigmaUpM } : null,
       nearCols: r.nearCols ?? null, farCols: r.farCols ?? null,
       puzzle: r.puzzle ?? null, traced: r.y ? round(r.y) : null };

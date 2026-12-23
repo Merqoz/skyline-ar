@@ -173,6 +173,16 @@ export function distWeight(d) {
   return 1 / (1 + (NEAR_M / Math.max(d, 1)) ** 2);
 }
 
+/**
+ * How closely a fit lays the line on the skyline, beyond whether it lies
+ * within the inlier band: each column within the band counts by a bell
+ * SHARP_DEG wide (a pixel at the least) — a skyline that only looks alike
+ * fits loosely, the right one to a pixel or so. A precise fit's `sharp` is
+ * that summed over the line's land, as a share of it.
+ */
+export const SHARP_DEG = 0.15;
+const sharpPx = (ppd) => Math.max(1, SHARP_DEG * ppd);
+
 
 
 /**
@@ -219,8 +229,8 @@ export function fitPose(yMeas, conf, pred, ppd, s0, p0, { iters = 8, huberDeg = 
     if (Math.abs(ds) < 0.01 && Math.abs(dp) < 0.01) break;
   }
   // residuals at the fit
-  let wAll = 0, wIn = 0, ss = 0, nIn = 0, cols = 0;
-  const inlier = 0.45 * ppd;
+  let wAll = 0, wIn = 0, ss = 0, nIn = 0, cols = 0, sharp = 0;
+  const inlier = 0.45 * ppd, sh = sharpPx(ppd);
   for (let x = 0; x < W; x++) {
     const yc = pred.at(x - s);
     if (!Number.isFinite(yc)) continue;
@@ -230,7 +240,7 @@ export function fitPose(yMeas, conf, pred, ppd, s0, p0, { iters = 8, huberDeg = 
     const ym = yMeas[x];
     if (!Number.isFinite(ym)) continue;
     const e = ym - (yc + p + q * (x - cx));
-    if (Math.abs(e) <= inlier) { wIn += w; ss += e * e; nIn++; }
+    if (Math.abs(e) <= inlier) { wIn += w; ss += e * e; nIn++; sharp += Math.exp(-0.5 * (e / sh) ** 2); }
   }
   const rmsPx = nIn ? Math.sqrt(ss / nIn) : Infinity;
   const sig = Math.max(rmsPx, 0.35);
@@ -240,7 +250,7 @@ export function fitPose(yMeas, conf, pred, ppd, s0, p0, { iters = 8, huberDeg = 
     s, p, q,
     rmsDeg: rmsPx / ppd,
     coverage: wAll > 0 ? wIn / wAll : 0,
-    inliers: nIn, columns: cols,
+    inliers: nIn, columns: cols, sharpSum: sharp,
     sigmaYawDeg: se[0] / ppd, sigmaPitchDeg: se[1] / ppd,
   };
 }
@@ -399,8 +409,8 @@ export function fitPoseFull(yMeas, conf, pred, ppd, s0, p0, {
   const varOf = (a) => (a === 6 ? (zoomFree ? A1.varOf(6) : Infinity) : !B1 ? A1.varOf(a) : B1.varOf(a));
   const weightAt = nearW;
   // residuals at the fit; how many of the columns that fit were near hills (what tells where you stand)
-  let wAll = 0, wIn = 0, ss = 0, nIn = 0, cols = 0, nearIn = 0;
-  const inlier = 0.45 * ppd;
+  let wAll = 0, wIn = 0, ss = 0, nIn = 0, cols = 0, nearIn = 0, sharp = 0;
+  const inlier = 0.45 * ppd, sh = sharpPx(ppd);
   for (let x = 0; x < W; x++) {
     const yc = model(x, P);
     if (!Number.isFinite(yc)) continue;
@@ -411,7 +421,7 @@ export function fitPoseFull(yMeas, conf, pred, ppd, s0, p0, {
     if (!Number.isFinite(ym)) continue;
     const e = ym - yc;
     if (Math.abs(e) <= inlier) {
-      wIn += w; ss += e * e; nIn++;
+      wIn += w; ss += e * e; nIn++; sharp += Math.exp(-0.5 * (e / sh) ** 2);
       const gi = Math.round(drawnCol(x, P) + pred.ext);
       if (geo && geo.d[gi] < 1500) nearIn++;
     }
@@ -424,7 +434,7 @@ export function fitPoseFull(yMeas, conf, pred, ppd, s0, p0, {
     s, p, q, z, E, N, U,
     rmsDeg: rmsPx / ppd,
     coverage: wAll > 0 ? wIn / wAll : 0,
-    inliers: nIn, columns: cols,
+    inliers: nIn, columns: cols, sharpSum: sharp,
     sigmaYawDeg: se(0) / ppd, sigmaPitchDeg: se(1) / ppd,
     sigmaZoom: se(6), sigmaPosM: Math.max(se(3), se(4)), sigmaUpM: se(5), zoomVif: zoomFree ? A1.vif(6) : Infinity,
     nearCols: nearIn, farCols: Math.round(farSum),
@@ -690,7 +700,11 @@ export function pickLine(line, rowAt, maxRows) {
  * (lower: more distinct), rivalYawDeg where that is; width how many degrees that hill spans within 10%
  * of the best (how well the turn is pinned down);
  * coverage the share of land within 0.5° of the skyline; shape how much the
- * skyline rises and falls there (a flat one cannot tell turns apart). Null
+ * skyline rises and falls there (a flat one cannot tell turns apart); peaks
+ * the other peaks of their own, best first (at most three, each 2° or more
+ * from the others: { yawDeg, pitchDeg, score, profile }), for checking more
+ * closely when the best does not stand out (a skyline elsewhere can look
+ * alike at a glance). Null
  * with too little land to go on.
  */
 export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step = 0.25, kernDeg = 0.4, treeTolDeg = 0.3, treeWeight = 0.5, columns = 160 } = {}) {
@@ -757,6 +771,7 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
   const cw = new Float64Array(n);                    // each column's weight at the turn being tried
   const nSteps = Math.round(yawRange / step);
   const curve = new Float64Array(2 * nSteps + 1).fill(-Infinity);  // the best score at each turn, any skyline
+  const curveP = new Float64Array(2 * nSteps + 1), curveI = new Int16Array(2 * nSteps + 1);   // its tilt and skyline
   let best = null;
   for (let pi = 0; pi < profiles.length; pi++) {
     const t = tables[pi], wt = wtables[pi], bias = profiles[pi].bias ?? 0;
@@ -829,7 +844,7 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
       const D = Math.max(wAll, 0.4 * nLand);
       const score = (on - pen) / D - bias;
       const ci = si + nSteps;
-      if (score > curve[ci]) curve[ci] = score;
+      if (score > curve[ci]) { curve[ci] = score; curveP[ci] = eps; curveI[ci] = pi; }
       if (!best || score > best.score) best = { score, yawDeg: d, pitchDeg: eps, coverage: near / D, profile: pi, si };
     }
   }
@@ -846,13 +861,19 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
   // less precisely, which the fine fit after this pins down). Far below the
   // best, the match is distinct.
   let rival = 0, rivalAt = null;
+  const others = [];
   for (let j = 1; j < curve.length - 1; j++) {
     const v = curve[j];
-    if (!(v > curve[j - 1] && v >= curve[j + 1]) || Math.abs(j - ci) * step <= 2 || v <= rival) continue;
+    if (!(v > curve[j - 1] && v >= curve[j + 1]) || Math.abs(j - ci) * step <= 2 || !(v > 0)) continue;
     let dip = v;
     for (let q = Math.min(j, ci); q <= Math.max(j, ci); q++) dip = Math.min(dip, curve[q]);
-    if (dip < 0.85 * v) { rival = v; rivalAt = (j - nSteps) * step; }   // a peak of its own, not a shoulder of the best
+    if (dip >= 0.85 * v) continue;                     // a shoulder of the best, not a peak of its own
+    others.push({ yawDeg: (j - nSteps) * step, pitchDeg: curveP[j], score: v, profile: profiles[curveI[j]].id });
+    if (v > rival) { rival = v; rivalAt = (j - nSteps) * step; }
   }
+  others.sort((a, b) => b.score - a.score);
+  const peaks = [];                                    // the best few, each 2° or more from the others kept
+  for (const o of others) if (peaks.length < 3 && peaks.every(k => Math.abs(k.yawDeg - o.yawDeg) > 2)) peaks.push(o);
   // how wide the hill is where it scores within 10% of the best: how well the turn is pinned down
   let wl = ci, wh = ci;
   while (wl > 0 && curve[wl - 1] >= 0.9 * curve[ci]) wl--;
@@ -867,6 +888,47 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
     yawDeg: best.yawDeg, pitchDeg: best.pitchDeg, score: best.score, rival, rivalYawDeg: rivalAt, width,
     distinct: best.score > 0 ? Math.max(0, rival) / best.score : 1,
     coverage: best.coverage, land: nLand / n, shape, profile: profiles[best.profile].id,
+    peaks,
+  };
+}
+
+/**
+ * When the puzzle's best does not stand out: it and the other peaks it found
+ * (puzzle.peaks), each fitted precisely — fitAt(candidate) → fitToLine's
+ * result with the drawn world turned to { yawDeg, pitchDeg } on that
+ * candidate's skyline (profile) — and the one that lays the line on the
+ * skyline best taken. A skyline elsewhere can look alike at a glance (a range
+ * of like tops 40° round), but not to a pixel: each counts by the puzzle's
+ * score times the precise fit's sharpness (fitToLine's sharp). Only fits that
+ * hold count (ok, and no more roll than a phone's own sense of level leaves);
+ * peaks the precise fit brings to the same turn (within sameDeg) are one
+ * answer. Peaks scoring under minRel of the best, or beyond the first `max`,
+ * are not tried.
+ *
+ * Returns { cand, fit, value, distinct, tried } — cand the candidate taken
+ * (the puzzle's best when no fit holds), its fit; distinct the best other
+ * answer's value over its value (1 when none held); tried: { yawDeg (where
+ * its fit put it), score, sharp, value } for each, for showing.
+ */
+export function choosePuzzle(puzzle, fitAt, { minRel = 0.5, max = 3, sameDeg = 1.5, maxRollDeg = 2.5 } = {}) {
+  const cands = [{ yawDeg: puzzle.yawDeg, pitchDeg: puzzle.pitchDeg, score: puzzle.score, profile: puzzle.profile }];
+  for (const p of puzzle.peaks ?? []) if (cands.length <= max && p.score >= minRel * puzzle.score) cands.push(p);
+  const tried = cands.map((cand) => {
+    const fit = fitAt(cand);
+    const holds = !!fit?.ok && !(Math.abs(fit.rollDeg ?? 0) > maxRollDeg);
+    // the true bearing is the seen one + the candidate's turn, less the fit's own turn of the drawn world
+    const at = cand.yawDeg - (Number.isFinite(fit?.yawDeg) ? fit.yawDeg : 0);
+    return { cand, fit, at, value: holds ? cand.score * (fit.sharp ?? 0) : 0 };
+  });
+  let top = tried[0];
+  for (const t of tried) if (t.value > top.value) top = t;
+  let rival = 0;
+  for (const t of tried) if (t !== top && Math.abs(t.at - top.at) > sameDeg && t.value > rival) rival = t.value;
+  return {
+    cand: top.cand, fit: top.fit, value: top.value,
+    distinct: top.value > 0 ? rival / top.value : 1,
+    tried: tried.map(t => ({ yawDeg: Math.round(t.at * 100) / 100, score: Math.round(t.cand.score * 1000) / 1000,
+      sharp: Math.round((t.fit?.sharp ?? 0) * 1000) / 1000, value: Math.round(t.value * 1000) / 1000 })),
   };
 }
 
@@ -888,9 +950,9 @@ export function puzzleMatch(obs, profiles, { yawRange = 45, pitchRange = 4, step
  * steps tried from the scores either side (where those fit the same turn),
  * and a tie goes to the scale nearest 1 (the lines as they are).
  *
- * Returns { ok, s, yawDeg, pitchDeg, score, distinct, rivalYawDeg, at
- * (the scale tried that won), reason } — reason 'covered' (no land to go
- * on), 'weak' or 'ambiguous' when not ok.
+ * Returns { ok, s, yawDeg, pitchDeg, score, distinct, rivalYawDeg, rivalS
+ * (the rival's scale), at (the scale tried that won), reason } — reason
+ * 'covered' (no land to go on), 'weak' or 'ambiguous' when not ok.
  */
 export function pickScaled(results, { minScore = 0.65, maxDistinct = 0.7, sameDeg = 3, spanDeg = 20 } = {}) {
   const got = results.filter(r => r.m && Number.isFinite(r.m.score));
@@ -900,12 +962,12 @@ export function pickScaled(results, { minScore = 0.65, maxDistinct = 0.7, sameDe
   for (const r of got) if (adj(r) > adj(best)) best = r;
   const apart = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
   const same = (r) => apart(r.m.yawDeg, best.m.yawDeg) < sameDeg + spanDeg * Math.abs(Math.log(r.s / best.s));
-  let rival = Math.max(0, best.m.rival ?? 0), rivalYawDeg = best.m.rivalYawDeg ?? null;
+  let rival = Math.max(0, best.m.rival ?? 0), rivalYawDeg = best.m.rivalYawDeg ?? null, rivalS = best.s;
   for (const r of got) {
     if (r === best) continue;
     const elsewhere = !same(r);
     const v = elsewhere ? r.m.score : (r.m.rival ?? 0);
-    if (v > rival) { rival = v; rivalYawDeg = elsewhere ? r.m.yawDeg : r.m.rivalYawDeg ?? null; }
+    if (v > rival) { rival = v; rivalYawDeg = elsewhere ? r.m.yawDeg : r.m.rivalYawDeg ?? null; rivalS = r.s; }
   }
   const score = best.m.score;
   const distinct = score > 0 ? rival / score : 1;
@@ -922,7 +984,7 @@ export function pickScaled(results, { minScore = 0.65, maxDistinct = 0.7, sameDe
     const B = (x2 * x2 * (y0 - y1) + x1 * x1 * (y2 - y0) + x0 * x0 * (y1 - y2)) / den;
     if (A < 0) sBest = Math.exp(clamp(-B / (2 * A), x0, x2));
   }
-  const out = { s: sBest, at: best.s, yawDeg: best.m.yawDeg, pitchDeg: best.m.pitchDeg, score, distinct, rivalYawDeg };
+  const out = { s: sBest, at: best.s, yawDeg: best.m.yawDeg, pitchDeg: best.m.pitchDeg, score, distinct, rivalYawDeg, rivalS };
   if (score < minScore) return { ok: false, reason: 'weak', ...out };
   if (distinct > maxDistinct) return { ok: false, reason: 'ambiguous', ...out };
   return { ok: true, ...out };
@@ -1007,6 +1069,7 @@ export function fitToLine(line, pred, ppd, { maxShiftDeg = 3, featureless = fals
     yawDeg: fit.s / ppd, pitchDeg: fit.p / ppd, rollDeg,
     sigmaYawDeg: fit.sigmaYawDeg, sigmaPitchDeg: fit.sigmaPitchDeg,
     rmsDeg: fit.rmsDeg, coverage: fit.coverage, support: land / have, distinct: m.distinct,
+    sharp: land ? Math.min(1, (fit.sharpSum ?? 0) / land) : 0,
     y, conf, matched,
     ...(useFull ? { z: fit.z, E: fit.E, N: fit.N, U: fit.U, sigmaZoom: fit.sigmaZoom, sigmaPosM: fit.sigmaPosM, sigmaUpM: fit.sigmaUpM,
       zoomVif: fit.zoomVif, nearCols: fit.nearCols, farCols: fit.farCols } : {}),

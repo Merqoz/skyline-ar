@@ -1092,11 +1092,18 @@ try {
   }, null, { timeout: 60000 }).then(h => h.jsonValue()).catch(() => null);
   const r2end = round2 ?? await inApp(arPage, () => ({ yaw: window.__skylinear.app.tracker.manualYaw, fov: window.__skylinear.settings.vFovDeg, truth: window.__fovTrue, last: window.__skylinear.align.last?.search }));
   ok(round2, `the compass 110° out the other way and the camera 10% wider: found all the way round, and the lines scaled to it (${r2end.yaw.toFixed(2)}°, ${r2end.fov}°, truly ${r2end.truth.toFixed(1)}°)`);
-  // the Align button does the same at once
-  await inApp(arPage, () => { window.__truth.yaw = 60; });
+  // the Align button does the same at once — and the search all round asks the sky model too (here a stand-in
+  // that has no answer, so the line is found the old way): it used to read the old line alone
+  await inApp(arPage, () => {
+    window.__modelAsked = [];
+    window.__skylinear.align.skyModel = (img, ctx) => { window.__modelAsked.push(ctx && Number.isFinite(ctx.r0) && Number.isFinite(ctx.r1) && !!ctx.basis); return null; };
+    window.__truth.yaw = 60;
+  });
   await arPage.click('#btnAlign');
   const btnRound = await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 60) < 0.3, null, { timeout: 8000 }).then(() => true).catch(() => false);
+  const asked = await inApp(arPage, () => { window.__skylinear.align.skyModel = null; return { n: window.__modelAsked.length, all: window.__modelAsked.every(Boolean), search: window.__skylinear.align.last?.search?.why ?? null }; });
   ok(btnRound, `the Align button with the compass 160° out: no fit near, so it looks all the way round at once and turns the view there (${(await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw)).toFixed(2)}°)`);
+  ok(asked.n >= 2 && asked.all && asked.search === 'button', `the search all the way round asks the sky model for the picture, with the rows to read (${asked.n} times, the wide look first)`);
   // the button holds the view where it put it; let go, and with the world back within the puzzle's reach it finds it again
   await inApp(arPage, () => { window.__skylinear.resetAlignment(); window.__truth.yaw = 35.5; });
   await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 35.5) < 0.3, null, { timeout: 30000 });

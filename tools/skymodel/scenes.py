@@ -446,7 +446,7 @@ def make(seed, H=352, W=160, kind='any'):
     kind 'cloudy': clouds always (dark, sunlit, banks low over the ridges) and mountains always, clearly seen.
     (Clouds are sky, always: labelled near when in front of a mountain, they taught the model that any dark
     band on the horizon may be near. Either way, trained on these, the model lost far ridges at dusk — a thin
-    dark range and a dark cloud bank look too much alike at 160 px — so models/sky-v1.bin was not trained on them.)"""
+    dark range and a dark cloud bank look too much alike at 160 px — so models/sky-v2.bin was not trained on them.)"""
     rng = np.random.default_rng(seed)
     cloudy = kind == 'cloudy'
     S = 2
