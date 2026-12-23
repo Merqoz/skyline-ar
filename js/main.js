@@ -27,6 +27,8 @@ import { resetAlignment } from './app/controls.js';
 import { alignHooks, alignNow, saveAlignFrame, startAutoAlign } from './app/autoalign.js';
 import { bindLens, deviceRows } from './app/lens.js';
 import { aiSettingChanged, bindAiPanel } from './app/aipanel.js';
+import { afterCleanTest, cleanTestNote } from './app/testsetup.js';
+import { startCollecting } from './app/collect.js';
 import { latestMask, maskState } from './app/skymask.js';
 import { framesZip, state as collectState, step as collectStep } from './app/collect.js';
 import { phoneModel } from './device.js';
@@ -84,6 +86,11 @@ $('btnSettings').onclick = () => ui.toggleSettings();
 $('btnAlign').onclick = () => alignNow();
 $('btnSaveFrame').onclick = () => saveAlignFrame();
 bindAiPanel();
+// just loaded by Settings → Testing → Start a clean test: say what runs, and collect frames in the camera view
+{
+  const was = afterCleanTest();
+  if (was) { startCollecting(); setTimeout(() => ui.toast(cleanTestNote(was), { ttl: 9000 }), 600); }
+}
 $('btnExit').onclick = () => stopSession();
 $('btnResetCal').onclick = () => resetAlignment();
 $('btnRefresh').onclick = () => { if (app.pos) loadTerrain(app.pos.lat, app.pos.lon); };

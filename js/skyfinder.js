@@ -1003,7 +1003,7 @@ export function pickScaled(results, { minScore = 0.65, maxDistinct = 0.7, sameDe
  * flat to tell turns by (it also measures that itself: the drawn skyline's
  * rise and fall where the land is). Returns { ok, yawOk, reason, yawDeg, pitchDeg,
  * rollDeg, sigmaYawDeg, sigmaPitchDeg, rmsDeg, coverage, support, distinct,
- * y, conf } — turn the drawn world by yawDeg (manualYaw += yawDeg) and tilt
+ * sharp, inliers (columns within 0.45°), y, conf } — turn the drawn world by yawDeg (manualYaw += yawDeg) and tilt
  * it by pitchDeg; ok: the tilt can be trusted, yawOk: the turn too — and the
  * line as matched (matched) for showing.
  *
@@ -1069,7 +1069,7 @@ export function fitToLine(line, pred, ppd, { maxShiftDeg = 3, featureless = fals
     yawDeg: fit.s / ppd, pitchDeg: fit.p / ppd, rollDeg,
     sigmaYawDeg: fit.sigmaYawDeg, sigmaPitchDeg: fit.sigmaPitchDeg,
     rmsDeg: fit.rmsDeg, coverage: fit.coverage, support: land / have, distinct: m.distinct,
-    sharp: land ? Math.min(1, (fit.sharpSum ?? 0) / land) : 0,
+    sharp: land ? Math.min(1, (fit.sharpSum ?? 0) / land) : 0, inliers: fit.inliers ?? 0,
     y, conf, matched,
     ...(useFull ? { z: fit.z, E: fit.E, N: fit.N, U: fit.U, sigmaZoom: fit.sigmaZoom, sigmaPosM: fit.sigmaPosM, sigmaUpM: fit.sigmaUpM,
       zoomVif: fit.zoomVif, nearCols: fit.nearCols, farCols: fit.farCols } : {}),

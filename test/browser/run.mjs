@@ -1214,6 +1214,35 @@ try {
   }, null, { timeout: 5000 }).then(h => h.jsonValue()).catch(() => null);
   ok(recalled, `a session that starts 22 m from where a correction was kept yesterday starts from it: “${recalled}”`);
 
+  // Settings → Testing: the version running, and a clean test — the app's saved copy cleared (terrain kept), the
+  // page loaded again, Align's test settings on, kept corrections forgotten, frames collected
+  const version = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')).version;
+  await inApp(arPage, async () => {
+    await (await caches.open('skylinear-shell-v1')).put('/old.js', new Response('old'));
+    await (await caches.open('skylinear-tiles-v1')).put('/tile.png', new Response('tile'));
+    const S = window.__skylinear;
+    S.settings.aiSky = false; S.settings.showAlignSeen = false; S.settings.autoScale = false; S.settings.noGps = true;
+  });
+  await arPage.click('#btnSettings');
+  await arPage.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
+  const shown = await inApp(arPage, () => document.getElementById('appVersion').textContent);
+  await arPage.click('#btnCleanTest');
+  const armedText = await inApp(arPage, () => document.getElementById('btnCleanTest').textContent);
+  ok(shown === version && /start it\?/i.test(armedText), `Settings → Testing shows the version running (${shown}), and a clean test asks once more (“${armedText}”)`);
+  await Promise.all([arPage.waitForEvent('load', { timeout: 15000 }), arPage.click('#btnCleanTest')]);
+  const clean = await arPage.waitForFunction(() => {
+    const note = [...document.querySelectorAll('#toasts .toast')].map(t => t.textContent).find(t => /^Clean test, version/.test(t));
+    return note && window.__skylinear ? note : false;
+  }, null, { timeout: 15000 }).then(h => h.jsonValue()).catch(() => null);
+  const afterClean = await inApp(arPage, async () => {
+    const S = window.__skylinear, keys = await caches.keys();
+    return { aiSky: S.settings.aiSky, seen: S.settings.showAlignSeen, scale: S.settings.autoScale, auto: S.settings.autoAlign, noGps: S.settings.noGps,
+      kept: localStorage.getItem('skylinear.corrections'), shell: keys.filter(k => k.startsWith('skylinear-shell-')).length, tiles: keys.includes('skylinear-tiles-v1'),
+      collecting: S.collect.state().on };
+  });
+  ok(clean && afterClean.aiSky && afterClean.seen && afterClean.scale && afterClean.auto && afterClean.noGps === false && afterClean.kept === null && afterClean.shell === 0 && afterClean.tiles && afterClean.collecting,
+    `tapped again, the page loads afresh: the app's saved copy gone, terrain kept; the sky model, Show what Align sees, Auto scale and Align by itself on, Track without GPS off, kept corrections forgotten, frames collected — “${clean}”`);
+
   ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {
   await browser.close();

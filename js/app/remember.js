@@ -54,3 +54,8 @@ export function forgetCorrection(lat, lon, { accuracy = 0, storage = store() } =
   if (![lat, lon].every(Number.isFinite)) return;
   save(storage, load(storage).filter((e) => haversine(e.lat, e.lon, lat, lon) > reach(accuracy)));
 }
+
+/** Forget every kept correction (Settings → Testing → Start a clean test). */
+export function forgetAllCorrections({ storage = store() } = {}) {
+  try { storage?.removeItem(KEY); } catch { /* not kept anyway */ }
+}
