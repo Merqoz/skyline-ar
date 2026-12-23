@@ -939,12 +939,13 @@ try {
   await arPage.waitForTimeout(200);
   ok(Math.abs(await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw) - 7.5) < 0.3, 'the Align button matches at once and puts it right');
   // Known markers: the drag and the matches hold the view; a magnet pulling the compass no longer moves it
-  // (first the view settles after the snap: the sensors' smoothing carries a turn over a few tenths of a second)
+  // (first the view settles after the snap: the sensors' smoothing carries a turn over a few frames — until the
+  // drawing has caught up with where the phone points, as Align measures it)
   await arPage.waitForFunction(() => {
-    const hd = window.__skylinear.app.lastResult.heading, prev = window.__hdPrev;
-    window.__hdPrev = hd;
-    return prev != null && Math.abs(((hd - prev + 540) % 360) - 180) < 0.01;
-  }, null, { polling: 300, timeout: 6000 }).catch(() => {});
+    const S = window.__skylinear, b = S.app.tracker.getBasis({ smooth: false });
+    const hd = ((Math.atan2(b.f.x, b.f.y) * 180) / Math.PI + 360) % 360;
+    return Math.abs(((S.app.lastResult.heading - hd + 540) % 360) - 180) < 0.05;
+  }, null, { polling: 100, timeout: 6000 }).catch(() => {});
   const heldNow = await inApp(arPage, () => {
     const t = window.__skylinear.app.tracker;
     return { held: t.held, marks: t.markers.length, srcs: t.markers.map(m => m.src), sub: document.getElementById('roSub').textContent, heading: window.__skylinear.app.lastResult.heading, yaw: t.manualYaw };
@@ -967,7 +968,7 @@ try {
   }, null, { timeout: 20000 }).then(h => h.jsonValue()).catch(() => null);
   ok(drifted != null, `held where the Align button put it, a drift of 0.4° is followed by clear fits within reach (${drifted?.toFixed(2)}°)`);
   // Reset lets go of the anchor and the hold; from there, a compass 35° out — beyond any near look — the puzzle finds by itself
-  await inApp(arPage, () => { window.__pull = 0; window.__skylinear.resetAlignment(); });
+  // (in one step: a look between the Reset and the move would find the old skyline, 7.9° round, and start there)
   await inApp(arPage, () => {
     window.__sawPuzzle = null;
     window.__pollPuzzle = setInterval(() => {
@@ -977,6 +978,7 @@ try {
       }
     }, 50);
     window.__pull = 0; window.__truth.yaw = 35.5;
+    window.__skylinear.resetAlignment();
   });
   await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 35.5) < 0.3, null, { timeout: 30000 });
   const far = await inApp(arPage, () => { clearInterval(window.__pollPuzzle); return window.__sawPuzzle; });
@@ -1097,13 +1099,16 @@ try {
   await inApp(arPage, () => {
     window.__modelAsked = [];
     window.__skylinear.align.skyModel = (img, ctx) => { window.__modelAsked.push(ctx && Number.isFinite(ctx.r0) && Number.isFinite(ctx.r1) && !!ctx.basis); return null; };
+    // (caught as it comes: Align by itself's next look, near the view the button held, soon takes its place)
+    window.__sawBtn = null;
+    window.__pollBtn = setInterval(() => { const l = window.__skylinear.align.last; if (!window.__sawBtn && l?.search?.why === 'button') window.__sawBtn = l.search.why; }, 20);
     window.__truth.yaw = 60;
   });
   await arPage.click('#btnAlign');
   const btnRound = await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 60) < 0.3, null, { timeout: 8000 }).then(() => true).catch(() => false);
-  const asked = await inApp(arPage, () => { window.__skylinear.align.skyModel = null; return { n: window.__modelAsked.length, all: window.__modelAsked.every(Boolean), search: window.__skylinear.align.last?.search?.why ?? null }; });
+  const asked = await inApp(arPage, () => { window.__skylinear.align.skyModel = null; clearInterval(window.__pollBtn); return { n: window.__modelAsked.length, all: window.__modelAsked.every(Boolean), search: window.__sawBtn }; });
   ok(btnRound, `the Align button with the compass 160° out: no fit near, so it looks all the way round at once and turns the view there (${(await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw)).toFixed(2)}°)`);
-  ok(asked.n >= 2 && asked.all && asked.search === 'button', `the search all the way round asks the sky model for the picture, with the rows to read (${asked.n} times, the wide look first)`);
+  ok(asked.n >= 2 && asked.all && asked.search === 'button', `the search all the way round asks the sky model for the picture, with the rows to read (${asked.n} times, the wide look first; ${asked.all ? 'all with' : 'NOT all with'} the rows, the search “${asked.search}”)`);
   // the button holds the view where it put it; let go, and with the world back within the puzzle's reach it finds it again
   await inApp(arPage, () => { window.__skylinear.resetAlignment(); window.__truth.yaw = 35.5; });
   await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 35.5) < 0.3, null, { timeout: 30000 });
@@ -1145,6 +1150,15 @@ try {
     return { weights: st.info.weights, ms: m.ms, w: m.w, h: m.h, skyTop: at(m.sky, 0.5, 0.04), landLow: at(m.land, 0.5, 0.97),
       cols: seen.pts.filter(Boolean).length, of: seen.pts.length, tint: !!S.renderer.alignMask, status: document.getElementById('aiSkyStatus').textContent };
   }, null, { timeout: 40000 }).then(h => h.jsonValue()).catch(() => null);
+  const sees = await arPage.waitForFunction(() => {
+    const S = window.__skylinear, s = S.renderer.alignSees, el = document.getElementById('seesInfo'), seen = S.align.seen;
+    if (!s || el.classList.contains('hidden') || !el.textContent) return false;
+    const pts = s.dirs.filter(Boolean);
+    return { text: el.textContent, mountains: s.mountains, kinds: [...new Set(pts.map(d => d.kind))], world: pts.every(d => Number.isFinite(d.az) && Number.isFinite(d.el)),
+      seenWorld: seen.pts.filter(Boolean).every(p => Number.isFinite(p.az) && Number.isFinite(p.el)), tintPose: !!S.renderer.alignMask?.basis };
+  }, null, { timeout: 15000 }).then(h => h.jsonValue()).catch(() => null);
+  ok(sees && /^(Mountains seen|Too little mountain|No mountains seen|No skyline seen)/.test(sees.text) && /\nAlign/.test(sees.text) && sees.world && sees.seenWorld && sees.tintPose,
+    `under the compass, what the sky model sees and what Align made of it (“${sees?.text.replace('\n', ' / ')}”); its line, Align's and the tint are kept with the bearing they were seen at, so they stay on the land as the phone moves`);
   ok(ai && ai.skyTop > 0.5 && ai.landLow > 0.5 && ai.cols > 0.6 * ai.of && ai.tint && /^Ready: [\d,]+ weights/.test(ai.status),
     `Settings → Experimental: “Sky model (AI)” loads the model in a worker (“${ai?.status}”); it calls the top of the camera picture sky (${ai?.skyTop?.toFixed(2)}) and the bottom land (${ai?.landLow?.toFixed(2)}), Align’s line comes from it in ${ai?.cols} of ${ai?.of} columns, and “Show what Align sees” tints the view with it`);
   // frames collected for the next model: kept, handed on as one zip, cleared with two taps
@@ -1223,6 +1237,7 @@ try {
     const S = window.__skylinear;
     S.settings.aiSky = false; S.settings.showAlignSeen = false; S.settings.autoScale = false; S.settings.noGps = true;
   });
+  const keptBefore = await inApp(arPage, () => localStorage.getItem('skylinear.corrections'));
   await arPage.click('#btnSettings');
   await arPage.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
   const shown = await inApp(arPage, () => document.getElementById('appVersion').textContent);
@@ -1240,8 +1255,8 @@ try {
       kept: localStorage.getItem('skylinear.corrections'), shell: keys.filter(k => k.startsWith('skylinear-shell-')).length, tiles: keys.includes('skylinear-tiles-v1'),
       collecting: S.collect.state().on };
   });
-  ok(clean && afterClean.aiSky && afterClean.seen && afterClean.scale && afterClean.auto && afterClean.noGps === false && afterClean.kept === null && afterClean.shell === 0 && afterClean.tiles && afterClean.collecting,
-    `tapped again, the page loads afresh: the app's saved copy gone, terrain kept; the sky model, Show what Align sees, Auto scale and Align by itself on, Track without GPS off, kept corrections forgotten, frames collected — “${clean}”`);
+  ok(clean && afterClean.aiSky && afterClean.seen && afterClean.scale && afterClean.auto && afterClean.noGps === false && afterClean.kept === keptBefore && afterClean.shell === 0 && afterClean.tiles && afterClean.collecting,
+    `tapped again, the page loads afresh: the app's saved copy gone, terrain and kept corrections stay; the sky model, Show what Align sees, Auto scale and Align by itself on, Track without GPS off, frames collected — “${clean}”`);
 
   ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {

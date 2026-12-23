@@ -1,6 +1,6 @@
 // Tests for Settings → Testing → Start a clean test (js/app/testsetup.js):
-// the settings a test of Align runs with, the kept compass corrections
-// forgotten, the app's saved copy cleared (terrain kept), the worker asked
+// the settings a test of Align runs with, the app's saved copy cleared
+// (terrain, names and the kept compass corrections stay), the worker asked
 // to update, the page loaded again — and, once back, the note that says
 // which version runs.
 // Run from the project root:  node test/testsetup.test.mjs
@@ -30,10 +30,10 @@ console.log('testsetup.js — a clean test');
   let updated = 0, reloaded = 0;
   const sw = { getRegistration: async () => ({ update: async () => { updated++; } }) };
   Object.assign(settings, { aiSky: false, showAlignSeen: false, autoScale: false, autoAlign: false, noGps: true, showLabels: false });
-  await cleanTest({ storage, session, cachesApi, sw, reload: () => { reloaded++; } });
+  await cleanTest({ session, cachesApi, sw, reload: () => { reloaded++; } });
   ok(Object.entries(TEST_SETUP).every(([k, v]) => settings[k] === v) && settings.showLabels === false,
     `the settings a test of Align runs with (${Object.entries(TEST_SETUP).map(([k, v]) => `${k} ${v ? 'on' : 'off'}`).join(', ')}), the rest left as they were`);
-  ok(!storage.has(KEY), 'the compass corrections kept for places are forgotten: Align starts from the compass alone');
+  ok(storage.has(KEY), 'the compass corrections kept for places stay (Reset forgets the one where you stand)');
   ok(cacheNames.join(',') === 'skylinear-tiles-v1,skylinear-peaks-v2', `the app's saved copies cleared, terrain and names kept (${cacheNames.join(', ')})`);
   ok(updated === 1 && reloaded === 1, 'the worker asked to fetch its newest self, then the page loaded again');
   const was = afterCleanTest({ session });
@@ -42,8 +42,8 @@ console.log('testsetup.js — a clean test');
     `the note says which version runs, and which it came from when that changed: “${cleanTestNote({ from: '1.0.0' })}”`);
   // where storage, caches or the worker are missing or refuse, it still loads the page again
   let again = 0;
-  await cleanTest({ storage: { removeItem() { throw new Error('denied'); } }, session: null, cachesApi: undefined, sw: undefined, reload: () => { again++; } });
-  ok(again === 1, 'with no Cache Storage, no worker and storage that refuses, the page still loads again');
+  await cleanTest({ session: null, cachesApi: undefined, sw: undefined, reload: () => { again++; } });
+  ok(again === 1, 'with no Cache Storage, no worker and no session store, the page still loads again');
   ok(afterCleanTest({ session: null }) === null && afterCleanTest({ session: { getItem() { throw new Error('x'); } } }) === null, 'and no note where the session store is missing');
   void CLEAN_KEY;
 }

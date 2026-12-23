@@ -8,12 +8,13 @@
 // far ridges (horizon.js skylineWithin), and — when nothing fits near —
 // the search all the way round and over the scale (pickScaled), on a
 // made-up fjord (fixtures/fjord.mjs) — and, when two places fit about as
-// well at a glance, each looked at closely (choosePuzzle).
+// well at a glance, each looked at closely (choosePuzzle) — and how much
+// the camera's own line rises and falls (align.js lineRelief).
 // Run from the project root:  node test/puzzle.test.mjs
 import assert from 'node:assert/strict';
 import { makeFrame, drawnSkyline, rng } from './fixtures/skyframes.mjs';
 import { choosePuzzle, distWeight, fitPose, fitPoseFull, fitToLine, pickLine, pickScaled, predicted, puzzleMatch, skyLine } from '../js/skyfinder.js';
-import { drawnRows, seenAngles, turnBasis } from '../js/align.js';
+import { drawnRows, lineRelief, seenAngles, turnBasis } from '../js/align.js';
 import { VIEW, basisFor as fjordBasis, focalOf, horizonAt, picture } from './fixtures/fjord.mjs';
 import { apparentAngle, computeHorizon, sampleHorizon, skylineWithin } from '../js/horizon.js';
 import { DEG, destPoint, dirFromAzEl, haversine, headingFromBasis, pitchFromBasis, angDiff } from '../js/geo.js';
@@ -531,6 +532,24 @@ console.log('skyfinder.js — when nothing fits near: all the way round, and ove
     ok(fit.zoomVif > 1000 && Math.abs(fit.z - 0.92 / sTrue) > 0.02,
       `a smooth wall 3 km off: the zoom found (${fit.z.toFixed(3)}, truly ${(0.92 / sTrue).toFixed(3)}) is not to be trusted, and the fit says so (inflation ${Math.round(fit.zoomVif)}, though σ ${fit.sigmaZoom.toFixed(4)})`);
   }
+}
+
+{
+  // How much the camera's own line rises and falls (lineRelief): a wide look that fits only loosely within reach
+  // counts as a miss — and three of them a search all the way round — when the camera sees a skyline with shape
+  const Wl = 320, ppd = 10.6, wob = (x) => (((x * 7919) % 5) - 2) * 0.25;
+  const lineOf = (fy, tree = () => 0) => ({ y: Float32Array.from({ length: Wl }, (_, x) => fy(x)), tree: Uint8Array.from({ length: Wl }, (_, x) => tree(x)) });
+  const sea = lineOf((x) => 200 + 0.06 * x + wob(x));
+  ok(lineRelief(sea, ppd) < 0.2, `a sea horizon, the phone rolled 3.4°, small wobbles: no shape (${lineRelief(sea, ppd).toFixed(2)}°) — the roll is taken off`);
+  const hills = lineOf((x) => 200 + 0.06 * x - ppd * (1.5 * Math.sin(x / 40) + 0.8 * Math.sin(x / 13)) + wob(x));
+  ok(lineRelief(hills, ppd) >= 2.5, `mountains rising and falling 1.5° and 0.8°: ${lineRelief(hills, ppd).toFixed(2)}° of shape`);
+  const trees = lineOf((x) => 200 + wob(x) - (x % 40 < 12 ? 30 : 0), (x) => (x % 40 < 12 ? 1 : 0));
+  ok(lineRelief(trees, ppd) < 0.2, `a flat coast under trees 3° tall: the trees are left out (${lineRelief(trees, ppd).toFixed(2)}°)`);
+  const few = lineOf((x) => (x < 8 ? 100 + 20 * x : NaN));
+  ok(lineRelief(few, ppd) === 0 && lineRelief(null, ppd) === 0, 'eight points of line, or none: no shape to speak of');
+  const hz = await horizonAt(-15000, -3000), fA = focalOf(67), pp = fA * DEG * (VIEW.W / VIEW.vw);
+  const at = (hd) => lineRelief(skyLine(picture(hz, fjordBasis(hd, 2), 67, {}, 5), { r0: 20, r1: VIEW.H * 0.97 }), pp);
+  ok(at(0) >= 1.5 && at(250) < 0.3, `on the made-up fjord, up the fjord: ${at(0).toFixed(1)}° of shape; at the smooth wall 3 km off: ${at(250).toFixed(2)}°`);
 }
 
 console.log(`\nPUZZLE: ${pass} checks passed`);

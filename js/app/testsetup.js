@@ -3,14 +3,13 @@
 // newest version with the settings it is meant to run with. The app's own
 // saved copy is cleared (terrain and names are kept) and the page loaded
 // again from the site; Align by itself, Auto scale, the sky model and Show
-// what Align sees go on, Track without GPS off; the compass corrections kept
-// for places are forgotten, so Align starts from the compass alone; and
-// once the page is back, frames are collected as soon as the camera view
-// opens. A note then says which version runs and what was set.
+// what Align sees go on, Track without GPS off; and once the page is back,
+// frames are collected as soon as the camera view opens. A note then says
+// which version runs and what was set. (The compass corrections kept for
+// places stay: Settings → Reset forgets the one where you stand.)
 // ---------------------------------------------------------------------------
 
 import { APP_VERSION, TEST_SETUP, saveSettings, settings } from '../config.js';
-import { forgetAllCorrections } from './remember.js';
 
 export const CLEAN_KEY = 'skylinear.cleanTest';
 
@@ -18,14 +17,13 @@ const session = () => { try { return globalThis.sessionStorage ?? null; } catch 
 
 /**
  * Set up a clean test and load the page again. The pieces are passed in
- * for tests: storage (localStorage), session (sessionStorage), cachesApi
- * (the Cache Storage), sw (navigator.serviceWorker), reload.
+ * for tests: session (sessionStorage), cachesApi (the Cache Storage), sw
+ * (navigator.serviceWorker), reload.
  */
-export async function cleanTest({ storage, session: ss = session(), cachesApi = globalThis.caches, sw = globalThis.navigator?.serviceWorker,
+export async function cleanTest({ session: ss = session(), cachesApi = globalThis.caches, sw = globalThis.navigator?.serviceWorker,
   reload = () => globalThis.location?.reload() } = {}) {
   Object.assign(settings, TEST_SETUP);
   saveSettings();
-  forgetAllCorrections(storage ? { storage } : {});
   try { ss?.setItem(CLEAN_KEY, JSON.stringify({ at: Date.now(), from: APP_VERSION })); } catch { /* the note is lost, nothing else */ }
   // the app's own saved copy: gone, so the page comes from the site again (terrain and names stay)
   try {
@@ -50,5 +48,5 @@ export function afterCleanTest({ session: ss = session() } = {}) {
 export function cleanTestNote(was) {
   const from = was?.from && was.from !== APP_VERSION ? ` (it was ${was.from})` : '';
   return `Clean test, version ${APP_VERSION}${from}: Align by itself, Auto scale, the sky model and Show what Align sees on; ` +
-    'Track without GPS off; the compass corrections kept for places forgotten. Frames are collected in the camera view.';
+    'Track without GPS off. Frames are collected in the camera view.';
 }

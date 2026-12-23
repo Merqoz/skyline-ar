@@ -203,6 +203,24 @@ export function turnBasis({ f, u, r }, dHeadingDeg, dPitchDeg) {
 }
 
 /**
+ * How much the camera's own line rises and falls, in degrees (ppd: picture pixels a degree): its land, trees
+ * left out, less a straight slope (the phone's roll) — the spread of its middle 80%. A sea horizon or a far
+ * low coast: a few tenths; a skyline of mountains: a degree or more.
+ */
+export function lineRelief(line, ppd) {
+  if (!line?.y || !(ppd > 0)) return 0;
+  const xs = [], ys = [];
+  for (let x = 0; x < line.y.length; x++) if (Number.isFinite(line.y[x]) && !line.tree?.[x]) { xs.push(x); ys.push(line.y[x]); }
+  const n = xs.length;
+  if (n < 12) return 0;
+  let sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (let i = 0; i < n; i++) { sx += xs[i]; sy += ys[i]; sxx += xs[i] * xs[i]; sxy += xs[i] * ys[i]; }
+  const d = n * sxx - sx * sx, b = d ? (n * sxy - sx * sy) / d : 0, a = (sy - b * sx) / n;
+  const res = ys.map((y, i) => y - (a + b * xs[i])).sort((p, q) => p - q);
+  return (res[Math.floor(0.9 * (n - 1))] - res[Math.floor(0.1 * (n - 1))]) / ppd;
+}
+
+/**
  * Where the camera says each column of the found line lies: { az, el, tree,
  * cand } in degrees (NaN where there is no line); cand: { k, az, el }, the
  * same for each of the line's candidates (skyLine's cand). line: skyLine()'s

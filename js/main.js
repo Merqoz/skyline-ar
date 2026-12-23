@@ -24,7 +24,7 @@ import { applyTag, syncOnScreen } from './app/onscreen.js';
 import { backToGps, devMap, syncMapChrome, syncMapWays } from './app/bigmap.js';
 import { refreshWays, showWaysStatus } from './app/waysflow.js';
 import { resetAlignment } from './app/controls.js';
-import { alignHooks, alignNow, saveAlignFrame, startAutoAlign } from './app/autoalign.js';
+import { alignHooks, alignNow, saveAlignFrame, seesChanged, startAutoAlign } from './app/autoalign.js';
 import { bindLens, deviceRows } from './app/lens.js';
 import { aiSettingChanged, bindAiPanel } from './app/aipanel.js';
 import { afterCleanTest, cleanTestNote } from './app/testsetup.js';
@@ -108,6 +108,7 @@ ui.onViewDistChanged = () => {
 ui.onSettingsChanged = (what) => {
   if (what === 'aiSky') aiSettingChanged();
   if (what === 'showAlignSeen' && !settings.showAlignSeen) renderer.alignMask = null;
+  if (what === 'showAlignSeen' || what === 'aiSky' || what === 'autoAlign') seesChanged();
   ui.syncFov();
   syncSideNotes();
   syncOnScreen();

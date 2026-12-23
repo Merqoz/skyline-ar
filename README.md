@@ -53,6 +53,7 @@ skyline-ar/
 │   │   ├── compassui.js    the compass at the top: its canvas, its style, a tap for the next
 │   │   ├── autoalign.js    Align by itself, the Align button, known markers, the search all the way round and over the scale, saving a frame for tuning
 │   │   ├── skymask.js      the sky model in the app: pictures to its worker, its latest answer laid onto the picture Align reads
+│   │   ├── sees.js         what the camera sees, from each answer of the sky model: mountains, low land, clouds' edges — the readout under the compass, and whether Align looks
 │   │   ├── collect.js      collecting frames for the sky model, shared as one zip
 │   │   ├── aipanel.js      the sky model's rows in Settings, and its tint in Show what Align sees
 │   │   ├── remember.js     the compass correction kept where you stand, for the next time there
@@ -128,7 +129,7 @@ skyline-ar/
 │   └── maplibre/           MapLibre GL JS 6.21 (BSD-3), loaded with the big map
 └── test/
     ├── geomagnetic.test.mjs  official NOAA WMM test values, 21 checks
-    ├── sensors.test.mjs      the iPhone's compass made up from known poses: across the horizon, either Euler form, landscape, a shaky compass, a real change; known markers holding the view to the gyroscope past a magnet, on iPhone and Android, and letting go, 32 checks
+    ├── sensors.test.mjs      the iPhone's compass made up from known poses: across the horizon, either Euler form, landscape, a shaky compass, a real change; known markers holding the view to the gyroscope past a magnet, on iPhone and Android, and letting go; where the phone points now, for Align, while the drawing catches up, 35 checks
     ├── sun.test.mjs          solar geometry from first principles, 31 checks
     ├── poi.test.mjs          points of interest, delete all and its undo, 43 checks
     ├── engine.test.mjs       86 checks on the horizon engine
@@ -153,10 +154,11 @@ skyline-ar/
     ├── compass.test.mjs      the compass at the top: four styles at every heading, names where their directions are, through north, 23 checks
     ├── daybar.test.mjs       the day at the bottom: the sky's colours, the icons on an ordinary day, in the polar night and under the midnight sun; the four looks, the photographer's light by place and season, the sun against the ridges, 34 checks
     ├── skyfinder.test.mjs    the real skyline in made-up camera pictures (clouds, snow, haze, trees, dusk, a storm, a flat sea), found and fitted the way Align does; Align by itself's filter, its first lock and its anchor; the drawn skyline per column, 32 checks
-    ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord; two ranges alike at a glance, told apart close up, 62 checks
+    ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord; two ranges alike at a glance, told apart close up; how much the camera's own line rises and falls, 67 checks
     ├── device.test.mjs       the phone and its cameras: lenses, the cameras a phone lists, which iPhone a screen and its cameras point to, the lines Settings shows, 20 checks
     ├── remember.test.mjs     the compass correction kept where you stand: found again within 50 m (more on a poor fix), not further or after 30 days, one per place, forgotten on Reset, storage that fails, 15 checks
-    ├── testsetup.test.mjs    the clean test: Align's test settings, kept corrections forgotten, the app's saved copy cleared (terrain kept), the page loaded again, the note after it, 9 checks
+    ├── testsetup.test.mjs    the clean test: Align's test settings, the app's saved copy cleared (terrain and kept corrections kept), the page loaded again, the note after it, 9 checks
+    ├── sees.test.mjs         what the camera sees: mountains, low land, clouds' edges over any terrain, something near, unsure; the line of text under the compass, 12 checks
     ├── skymodel.test.mjs     the sky model: the network in JavaScript against the training code's own numbers, pictures of any size, the line only where sky meets land (not behind a window bar or a lamp) and on the picture's own edge, an answer laid onto a later, turned or zoomed picture, the zip, 23 checks
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, the times along a whole path, 168 checks
@@ -537,6 +539,28 @@ calibration state). That's why every app like this needs a nudge:
   Once it has locked, the view is held to the gyroscope, so a compass that
   jumps afterwards (34° by a window while the phone stood still) does not
   move it.
+- **It says what it sees, and waits for mountains** (1.41). With Show
+  what Align sees on (Settings → Experimental) and the sky model on, a line
+  of text under the compass says what the model sees in each picture —
+  "Mountains seen: 64% of the view, sure 0.82", or "No mountains seen (low
+  land 30%; over any terrain (clouds?) 45%)" — and under it what Align made
+  of it: "aligned, fits to 0.13°", "two places fit alike", "no good match",
+  "waiting for mountains". Where the model sees sky meet land is drawn on
+  the view: green on mountains, amber dashes on low land (forest tops, a
+  near shore — under the sea horizon or barely above it), pink dots where it
+  stands higher than any terrain within reach could (a cloud's edge,
+  something near), nothing where the model is unsure. Each column is judged
+  against the terrain the elevation model has in that direction (within the
+  compass's doubt until Align has locked), not just the nearest line under
+  the sky. Align by itself looks wide only while the model sees mountains,
+  and leaves out of every match what stands over all the terrain within
+  reach: under overcast the model can take the cloud layer for land, and its
+  edge is no ridge.
+- **What it shows stays on the land** (1.41). The line Align read, the sky
+  model's line and its tint used to be drawn where they were on the screen
+  when the picture was taken, so turning the phone left them behind, stuck.
+  Each is now kept with the bearing it was seen at, and drawn where that
+  bearing is as the phone moves (for the few seconds it shows).
 - **Zoomed in, Align still reads the whole picture the camera takes** —
   every look, near or wide. The zoom only blows the same video up: no more
   detail, only softer, and at 4× a blur in which window bars, a lamp and
@@ -547,7 +571,8 @@ calibration state). That's why every app like this needs a nudge:
 - **Nothing fits near the compass: it looks all the way round.** When
   three wide looks in a row see the skyline but fit it nowhere within 45°
   (the compass far out — below the horizon an iPhone's can flip — or the
-  lines' scale), the drawn skyline is turned the whole circle at five
+  lines' scale; since 1.41 a look that fits only loosely counts too when the
+  camera sees a skyline with shape, 1.5° or more of rise and fall), the drawn skyline is turned the whole circle at five
   scales, from 15% narrower to 17% wider, one scale a look, so the view does
   not stutter. The best answer must beat every other direction at every
   scale clearly — when two directions fit about as well at a glance, each
@@ -615,7 +640,9 @@ calibration state). That's why every app like this needs a nudge:
 - **See what Align sees**: Settings → Experimental → Show what Align sees
   draws the line between sky and land it found in its latest picture —
   green where it took it for land, amber dashes where for trees (they may
-  hide the land, and are never matched).
+  hide the land, and are never matched). With the sky model on it draws the
+  model's line instead, in the colours above, with the line of text under
+  the compass. Either stays on the land as you turn.
 - **Sky model (AI)**: Settings → Experimental. Through a window, Align's
   usual way — the first clear step down from the sky, column by column —
   catches a window bar, a hanging lamp or a reflection as often as the
@@ -663,8 +690,9 @@ battery-friendly render loop only redraws when the view actually moves.
 **Start a clean test** (tap twice) loads the newest version from the site —
 the app's saved copy is cleared, terrain and names are kept — set up the way
 Align is tested: Align by itself, Auto scale, the sky model and Show what
-Align sees on, Track without GPS off, and the compass corrections kept for
-places forgotten, so Align starts from the compass alone. Frames are then
+Align sees on, Track without GPS off. The compass corrections kept for
+places stay (until 1.41 they were forgotten too, which left Align starting
+from the compass alone, often 20° or more out indoors). Frames are then
 collected as soon as the camera view opens (Experimental → Collected frames
 → Share sends them), and a note says which version runs and what was set.
 
@@ -1310,7 +1338,10 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    ones; once the view is put right by hand, none — it is anchored);
    locked, it looks only a few degrees either side, once a second.
    It skips pictures taken while the phone moves (judged on the camera's own
-   directions, not on raw angles, which swing wildly with the phone upright).
+   directions, not on raw angles, which swing wildly with the phone upright),
+   and measures against where the phone points at that moment — not the
+   drawing, which after a jump (Reset, a correction) takes a few frames to
+   catch up and once made a look right after Reset start several degrees out.
    On made-up camera pictures — clouds behind and in front of the ridge,
    cloud bases just above it, snow on blue and grey skies, haze, trees,
    sunset, dusk, storms, a phone held sideways — it finds the turn to within
@@ -1742,9 +1773,9 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1820 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, the clean test, integration
+npm test        # ~1840 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, the clean test, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 173 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 174 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ### Making the sky model
@@ -1796,6 +1827,8 @@ that go in with the photos.
 | Two green lines on the camera view | One is Settings → Experimental → Show what Align sees (thin and bright: the line Align reads, amber dashes where it takes it for trees); the other, edged in dark, is Track without GPS's own camera contour. With GPS working, Track without GPS has nothing to do with Align: switch it off (Start a clean test does). |
 | After I put the lines right, Align seems to stop | Through a window under heavy overcast the sky model can take the cloud layer for land and find only part of the skyline; Align then holds the view where you put it, on the gyroscope (it does not drift off), and since 1.40 keeps it on the skyline with the partial fits it does get, within a degree or so. A clearer view, or a better model for overcast (collect frames there and send them), lets it do more. |
 | I am not sure which version I am testing | Settings → Testing shows it; Start a clean test loads the newest one with the test settings. |
+| The green line stays put on the screen when I turn the phone | Before 1.41 the line Show what Align sees draws (and the sky model's tint) stayed where it was on the screen; now each stays on the land it was seen on. The line that always followed the camera was Track without GPS's own contour, which Start a clean test switches off. |
+| What does the camera see? Is it the mountain or the trees? | With Show what Align sees and the sky model on, the line of text under the compass says how much of the view it takes for mountains and how sure it is, and on the view: green on mountains, amber dashes on low land and forest tops, pink dots over any terrain (a cloud's edge). "Align: waiting for mountains" means it sees none, so it does not try to match. |
 | By a window I had to drag the lines though Align saw the skyline | Before 1.39 a range that looks like another one within 45° made Align give up ("two places fit about as well"); now it looks at both closely and takes the one that fits. Through a window, keep the Sky model on (Settings → Experimental): the old line takes a cloud's edge for the ridge. If it still will not lock, collect frames (Settings → Experimental → Collect frames) and send them. |
 | No peak names | Settings → Names says where names came from, or why they did not. If the name servers are busy the app asks again by itself, at the times they allow (at least 30 s later, then longer), about three times each; after that, ⟳. Names from an earlier visit to the area show at once, even offline. [Your own packs](#your-own-summit-and-place-packs) take the names off the name servers altogether. |
 | "The summit pack at … could not be read" | The address in `PEAK_PACK_URL` has no pack yet (run the workflow in the pack's repository, and check Pages is on), or the site is down. Meanwhile the app asks the name servers for the summits too. |
