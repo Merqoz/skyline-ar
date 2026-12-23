@@ -21,7 +21,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v38';  // bumped for the clean test, and fits a held view keeps itself on (1.40.0)
+const SHELL_CACHE = 'skylinear-shell-v39';  // bumped for what the camera sees (mountains, clouds' edges), lines kept on the land (1.41.0)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 

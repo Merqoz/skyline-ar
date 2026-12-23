@@ -8,6 +8,7 @@ import { cleanTest } from './testsetup.js';
 import { $, renderer, ui } from './state.js';
 import { invalidate } from './loop.js';
 import { maskState, onMask, stopMask } from './skymask.js';
+import { clearSees } from './sees.js';
 import { clearFrames, onCollect, shareFrames, startCollecting, state as collectState, stopCollecting } from './collect.js';
 
 /** The model's answer as a picture to lay over the view: near red, land green, sky a faint blue. */
@@ -49,8 +50,9 @@ function showCollect(st) {
 
 export function bindAiPanel() {
   onMask((m) => {
+    showAiStatus();                  // ready, and how long a picture takes, as soon as it answers (not up to a second on)
     if (!settings.showAlignSeen) return;
-    renderer.alignMask = { at: m.at, focal: m.focal, image: maskTint(m) };
+    renderer.alignMask = { at: m.at, focal: m.focal, basis: m.basis, image: maskTint(m) };
     invalidate();
   });
   $('btnCollect').onclick = () => {
@@ -103,7 +105,7 @@ export function bindAiPanel() {
 
 /** Settings → Sky model switched. */
 export function aiSettingChanged() {
-  if (!settings.aiSky) { stopMask(); renderer.alignMask = null; }
+  if (!settings.aiSky) { stopMask(); clearSees(); renderer.alignMask = null; renderer.alignSees = null; }
   showAiStatus();
   invalidate();
 }

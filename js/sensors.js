@@ -299,8 +299,13 @@ export class OrientationTracker {
     return angDiff(this._alphaView(), this.alpha + off);   // headings run opposite to alpha
   }
 
-  /** Camera basis {f, u, r} in world coordinates, smoothed. */
-  getBasis() {
+  /**
+   * Camera basis {f, u, r} in world coordinates, smoothed — or, with smooth
+   * false, as the latest reading and the corrections have it now, leaving the
+   * smoothing alone (Align measures against that: right after a jump — Reset,
+   * a correction — the smoothed one is still on its way, a few frames behind).
+   */
+  getBasis({ smooth = true } = {}) {
     // Heading runs opposite to alpha, so a positive (easterly) declination is
     // subtracted here to rotate the world the right way round.
     const alphaUse = (this._alphaView() + this.manualYaw - this.declination) * DEG;
@@ -316,6 +321,11 @@ export class OrientationTracker {
       const r0 = norm(cross(f, u));
       f = rotateAround(f, r0, this.manualPitch * DEG);
       u = rotateAround(u, r0, this.manualPitch * DEG);
+    }
+
+    if (!smooth) {
+      const F0 = norm(f), U0 = norm(sub(u, scale(F0, dot(u, F0))));
+      return { f: F0, u: U0, r: cross(F0, U0) };
     }
 
     // Exponential smoothing with a snap for fast turns.

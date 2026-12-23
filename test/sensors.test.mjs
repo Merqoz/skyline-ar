@@ -286,4 +286,23 @@ console.log('sensors.js — known markers: the view held to the gyroscope');
   ok(!t.held && t.releasedBecause === 'gap', 'the gyroscope-only stream stops: let go, the compass leads');
 }
 
+console.log('sensors.js — the drawing catches up, Align does not wait for it');
+{
+  // A correction jumps 10°: the smoothed basis the view is drawn with gets there over a few frames; the one Align
+  // measures against (smooth: false) is there at once, and asking for it leaves the smoothing alone.
+  const t = new OrientationTracker();
+  const ev = iosEvent(pose(120, 2));
+  t._onEvent(ev);
+  const headingOfB = (b) => headingOf(b.f);
+  t.getBasis();
+  t.manualYaw = -10;                                 // the drawn world turned: heading 10° further east
+  const a = t.getBasis({ smooth: false }), b = t.getBasis({ smooth: false });
+  const s1 = t.getBasis();
+  ok(Math.abs(angDiff(headingOfB(a), 130)) < 0.01 && Math.abs(angDiff(headingOfB(b), 130)) < 0.01,
+    `smooth: false — where the reading and the corrections put the camera now (${headingOfB(a).toFixed(2)}°, truly 130°), asked twice alike`);
+  ok(Math.abs(angDiff(headingOfB(s1), 123)) < 0.05, `the smoothed one, a frame after the jump: 30% of the way (${headingOfB(s1).toFixed(2)}°), the unsmoothed asks not having moved it`);
+  const f = a.f, u = a.u, r = a.r, dot = (p, q) => p.x * q.x + p.y * q.y + p.z * q.z;
+  ok(Math.abs(dot(f, u)) < 1e-9 && Math.abs(dot(f, r)) < 1e-9 && Math.abs(Math.hypot(f.x, f.y, f.z) - 1) < 1e-9, 'and it is a proper basis: unit, square');
+}
+
 console.log(`\nSENSORS: ${pass} checks passed`);

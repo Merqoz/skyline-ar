@@ -437,7 +437,7 @@ export class Renderer {
       if (this.viewLayer) {
         try { this.viewLayer(ctx, P, w, h, mode); } catch (e) { console.warn('[SkylineAR] view layer', e); }
       }
-      if (mode === 'ar' && settings.showAlignSeen && (this.alignSeen || this.alignMask)) this._drawAlignSeen(ctx, this.alignSeen, focal, w, h);
+      if (mode === 'ar' && settings.showAlignSeen && (this.alignSeen || this.alignMask || this.alignSees)) this._drawAlignSeen(ctx, basis, focal, w, h);
     }
 
     // Trails and roads lie on the ground, under the sun's path and every name.
@@ -1278,41 +1278,65 @@ export class Renderer {
    * dashes where for trees. It fades out after a few seconds (the picture
    * was taken with the phone held still; it does not follow a turn).
    */
-  _drawAlignSeen(ctx, seen, focal, w, h) {
-    // the sky model's answer, when it is on: a tint over the whole camera picture (scaled to the zoom shown)
-    const mk = this.alignMask, mAge = mk ? performance.now() - mk.at : Infinity;
-    if (mAge < 3000) {
-      const km = mk.focal && focal ? focal / mk.focal : 1;
-      ctx.save();
-      ctx.globalAlpha = mAge > 2000 ? (3000 - mAge) / 1000 : 1;
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(mk.image, w / 2 - (w * km) / 2, h / 2 - (h * km) / 2, w * km, h * km);
-      ctx.restore();
+  _drawAlignSeen(ctx, basis, focal, w, h) {
+    // All of it stays on the land as the phone moves: each piece is kept with the way the phone pointed when its
+    // picture was taken, and drawn the way it points now.
+    const now = performance.now();
+    const fade = (age, from, to) => (age > from ? Math.max(0, (to - age) / (to - from)) : 1);
+    // the sky model's answer: a tint over the whole picture, turned and moved to where that picture now lies
+    const mk = this.alignMask, mAge = mk ? now - mk.at : Infinity;
+    if (mAge < 3000 && mk.basis) {
+      const f = mk.basis.f, u = mk.basis.u;
+      const c = projectDir(f, basis, focal, w, h);
+      const up = projectDir({ x: f.x + 0.05 * u.x, y: f.y + 0.05 * u.y, z: f.z + 0.05 * u.z }, basis, focal, w, h);
+      if (c && up) {
+        const km = mk.focal && focal ? focal / mk.focal : 1;
+        ctx.save();
+        ctx.globalAlpha = fade(mAge, 2000, 3000);
+        ctx.imageSmoothingEnabled = true;
+        ctx.translate(c.x, c.y);
+        ctx.rotate(Math.atan2(up.x - c.x, c.y - up.y));
+        ctx.drawImage(mk.image, -(w * km) / 2, -(h * km) / 2, w * km, h * km);
+        ctx.restore();
+      }
     }
-    if (!seen) return;
-    const age = performance.now() - seen.at;
-    if (!(age < 3000)) return;
-    // read at another zoom (a wide look reads the whole camera picture): scaled about the middle to the zoom shown
-    const k = seen.focal && focal ? focal / seen.focal : 1;
-    const X = (x) => w / 2 + (x - w / 2) * k, Y = (y) => h / 2 + (y - h / 2) * k;
+    const line = (pts, style, dash, jump) => {
+      ctx.beginPath();
+      let on = false, py = 0;
+      for (const p of pts) {
+        if (!p) { on = false; continue; }
+        if (on && Math.abs(p.y - py) <= jump) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
+        on = true; py = p.y;
+      }
+      ctx.strokeStyle = style;
+      ctx.setLineDash(dash);
+      ctx.stroke();
+    };
+    const P = (az, el) => (Number.isFinite(az) && Number.isFinite(el) ? projectDir(dirFromAzEl(az, el), basis, focal, w, h) : null);
     ctx.save();
-    ctx.globalAlpha = age > 2000 ? (3000 - age) / 1000 : 1;
     ctx.lineWidth = 2;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    for (const tree of [false, true]) {
-      ctx.beginPath();
-      let on = false, py = 0;
-      for (const p of seen.pts) {
-        if (!p || p.tree !== tree) { on = false; continue; }
-        const x = X(p.x), y = Y(p.y);
-        // a jump of many rows from one column to the next (a window bar, a post) is two pieces, not a wall
-        if (on && Math.abs(y - py) <= 10 * Math.max(1, k)) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-        on = true; py = y;
+    // where the sky model sees the sky meet the land (sees.js): green on mountains, amber dashes on low land, pink dots
+    // over any terrain (a cloud's edge, something near); nothing where it is unsure
+    const sv = this.alignSees, sAge = sv ? now - sv.at : Infinity;
+    if (sAge < 3500) {
+      ctx.globalAlpha = fade(sAge, 2500, 3500);
+      const pts = sv.dirs.map(d => (d ? { ...P(d.az, d.el), kind: d.kind } : null)).map(p => (p && Number.isFinite(p.x) ? p : null));
+      for (const [kind, style, dash] of [['mountain', 'rgba(118,232,128,0.95)', []], ['low', 'rgba(255,176,64,0.92)', [4, 4]], ['high', 'rgba(255,120,190,0.9)', [1, 5]]]) {
+        line(pts.map(p => (p && p.kind === kind ? p : null)), style, dash, 14);
       }
-      ctx.strokeStyle = tree ? 'rgba(255,176,64,0.92)' : 'rgba(118,232,128,0.95)';
-      ctx.setLineDash(tree ? [3, 4] : []);
-      ctx.stroke();
+    } else {
+      // with the model off: the line Align read on its last look, trees in amber dashes
+      const seen = this.alignSeen, age = seen ? now - seen.at : Infinity;
+      if (age < 3000) {
+        ctx.globalAlpha = fade(age, 2000, 3000);
+        const k = seen.focal && focal ? focal / seen.focal : 1;
+        const pts = seen.pts.map(p => (p ? { ...(P(p.az, p.el) ?? { x: w / 2 + (p.x - w / 2) * k, y: h / 2 + (p.y - h / 2) * k }), tree: p.tree } : null));
+        for (const tree of [false, true]) {
+          line(pts.map(p => (p && p.tree === tree ? p : null)), tree ? 'rgba(255,176,64,0.92)' : 'rgba(118,232,128,0.95)', tree ? [3, 4] : [], 10 * Math.max(1, k));
+        }
+      }
     }
     ctx.restore();
   }

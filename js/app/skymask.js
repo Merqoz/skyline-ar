@@ -66,13 +66,15 @@ export const wantsPicture = (now = performance.now()) => !!worker && ready && !b
 
 /**
  * Send a picture: `img` (ImageData of the whole camera picture), the camera's
- * basis then, and its focal length in view pixels for a view vw × vh.
+ * basis then, its focal length in view pixels for a view vw × vh, and the
+ * tilt Align had put on the view (pitchCorr: the basis less it is the phone's
+ * own sense of level).
  */
-export function askMask(img, { basis, focal, vw, vh }) {
+export function askMask(img, { basis, focal, vw, vh, pitchCorr = 0 }) {
   if (!worker || !ready || busy) return false;
   busy = true;
   lastAsk = performance.now();
-  pending = { id: ++seq, at: lastAsk, basis, focal, vw, vh, iw: img.width, ih: img.height };
+  pending = { id: ++seq, at: lastAsk, basis, focal, vw, vh, pitchCorr, iw: img.width, ih: img.height };
   const data = img.data.buffer.slice(0);
   worker.postMessage({ type: 'mask', id: pending.id, w: img.width, h: img.height, data }, [data]);
   return true;

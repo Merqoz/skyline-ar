@@ -197,6 +197,8 @@
     <div class="ro-main sr-only"><span id="roHeading" class="ro-hd">—</span><span id="roCard" class="ro-card"></span></div>
     <div id="roSub" class="ro-sub"></div>
   </div>
+  <!-- With Show what Align sees: what the sky model sees (mountains, low land, clouds' edges) and what Align made of it -->
+  <div id="seesInfo" class="sees-info hidden" role="status" aria-live="polite"></div>
 
   <button id="btnExit" class="rb solo" title="Leave" aria-label="Leave"><svg class="ic"><use href="#i-close"/></svg></button>
 
@@ -508,7 +510,7 @@
     <section class="group">
       <h3>Testing</h3>
       <div class="row"><span>Version <em id="appVersion">—</em></span><button id="btnCleanTest" class="chip-btn" type="button">Start a clean test</button></div>
-      <p class="group-note">Loads the newest version from the site (the app’s saved copy is cleared; terrain and names are kept) and sets it up for testing Align: Align by itself, Auto scale, the sky model and Show what Align sees on, Track without GPS off, and the compass corrections kept for places forgotten, so Align starts from the compass alone. Frames are then collected as soon as the camera view opens. Tap twice; frames collected so far are dropped.</p>
+      <p class="group-note">Loads the newest version from the site (the app’s saved copy is cleared; terrain, names and the compass corrections kept for places stay) and sets it up for testing Align: Align by itself, Auto scale, the sky model and Show what Align sees on, Track without GPS off. Frames are then collected as soon as the camera view opens. Tap twice; frames collected so far are dropped.</p>
     </section>
 
     <section class="group">
@@ -516,7 +518,7 @@
       <div class="row"><span>Save a camera frame for tuning Align</span><button id="btnSaveFrame" class="chip-btn" type="button">Save</button></div>
       <p class="group-note">In the camera view: saves the picture, the drawn skyline and what Align made of it as one file — send it when Align gets a view wrong.</p>
       <label class="row sw"><span>Show what Align sees</span><input id="chkAlignSeen" type="checkbox" role="switch" /></label>
-      <p class="group-note">Draws the line between sky and land Align found in its latest picture: green where it took it for land, amber dashes where for trees (they may hide the land, and are not matched). With the sky model on, it also tints what the model took for land green and for something near — a window bar, a lamp, a tree — red.</p>
+      <p class="group-note">Draws the line between sky and land Align found in its latest picture: green where it took it for land, amber dashes where for trees (they may hide the land, and are not matched). With the sky model on, it draws the model’s line instead — green on mountains, amber dashes on low land and forest tops, pink dots over any terrain within reach (a cloud’s edge) — tints what the model took for land green and for something near red, and says under the compass how much mountain it sees and what Align made of it. The lines stay on the land as you turn.</p>
       <label class="row sw"><span>Sky model (AI)</span><input id="chkAiSky" type="checkbox" role="switch" /></label>
       <p class="group-note">Finds the line with a small neural network that runs on the phone, offline: it tells sky, land and what stands in front — window bars, a lamp, trees — apart, and gives a line only where sky meets land, set on the picture’s own edge there. Off, Align looks for steps in brightness and colour, as before. <span id="aiSkyStatus"></span></p>
       <div class="row"><span>Collect frames for the sky model <em id="collectInfo"></em></span><button id="btnCollect" class="chip-btn" type="button" aria-pressed="false">Start</button></div>
