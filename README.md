@@ -56,6 +56,7 @@ skyline-ar/
 │   │   ├── collect.js      collecting frames for the sky model, shared as one zip
 │   │   ├── aipanel.js      the sky model's rows in Settings, and its tint in Show what Align sees
 │   │   ├── remember.js     the compass correction kept where you stand, for the next time there
+│   │   ├── testsetup.js    Settings → Testing → Start a clean test: the newest version, set up for testing Align
 │   │   ├── lens.js         pinch zoom, the lines' scale: Auto scale, the hand-scale slider, the pill above the timeline
 │   │   ├── trafficui.js    live traffic's settings, status and side notes
 │   │   ├── onscreen.js     the tag beside the crosshair and the side notes for names: their buttons and switches
@@ -155,6 +156,7 @@ skyline-ar/
     ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord; two ranges alike at a glance, told apart close up, 62 checks
     ├── device.test.mjs       the phone and its cameras: lenses, the cameras a phone lists, which iPhone a screen and its cameras point to, the lines Settings shows, 20 checks
     ├── remember.test.mjs     the compass correction kept where you stand: found again within 50 m (more on a poor fix), not further or after 30 days, one per place, forgotten on Reset, storage that fails, 15 checks
+    ├── testsetup.test.mjs    the clean test: Align's test settings, kept corrections forgotten, the app's saved copy cleared (terrain kept), the page loaded again, the note after it, 9 checks
     ├── skymodel.test.mjs     the sky model: the network in JavaScript against the training code's own numbers, pictures of any size, the line only where sky meets land (not behind a window bar or a lamp) and on the picture's own edge, an answer laid onto a later, turned or zoomed picture, the zip, 23 checks
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, the times along a whole path, 168 checks
@@ -513,7 +515,14 @@ calibration state). That's why every app like this needs a nudge:
   lines are put — tap ⌖ to snap them there") and leaves it to you. A first
   lock, with nothing put right yet, wants three clear fits in a row that
   agree, and while the view is held to its markers only clear fits can move
-  it to a new place.
+  it to a new place. Since 1.40 fits too partial to be sure of — through a
+  window whose frame and a forest hide most of the skyline, under overcast
+  that hides a far shoulder — still keep a held view on the skyline when
+  they are steady (enough columns closely on it, the turn pinned down), but
+  only within reach of where it is held and weighed by how little they
+  cover, so it keeps following the gyroscope's drift instead of waiting for
+  a clear day. Put right by hand, the near look is only a little wider than
+  that reach: seven like tops in a row fit one top over too, 2–3° along.
 - **Two places alike at a glance are told apart close up** (1.39). Some
   skylines have a twin within reach: from Herøy the Seven Sisters and a
   range some 43° further north are the same broad hump at a glance, so
@@ -645,8 +654,19 @@ A service worker caches every elevation tile you've ever loaded (up to
   can clear it.
 
 The app itself also works offline after the first visit (add it to your
-home screen for a fullscreen experience). The battery-friendly render loop
-only redraws when the view actually moves.
+home screen for a fullscreen experience). Online, each load checks the app's
+files with the site (an unchanged file is a short "not modified"), so a new
+version shows on the next load rather than up to ten minutes later. The
+battery-friendly render loop only redraws when the view actually moves.
+
+**Testing Align: Settings → Testing.** It shows the version running, and
+**Start a clean test** (tap twice) loads the newest version from the site —
+the app's saved copy is cleared, terrain and names are kept — set up the way
+Align is tested: Align by itself, Auto scale, the sky model and Show what
+Align sees on, Track without GPS off, and the compass corrections kept for
+places forgotten, so Align starts from the compass alone. Frames are then
+collected as soon as the camera view opens (Experimental → Collected frames
+→ Share sends them), and a note says which version runs and what was set.
 
 ### The sun
 
@@ -1722,9 +1742,9 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1810 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, integration
+npm test        # ~1820 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, the clean test, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 171 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 173 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ### Making the sky model
@@ -1773,6 +1793,9 @@ that go in with the photos.
 | The crosshair is gone | It is in the middle of the drawing area, which on an iPhone reaches under Safari's toolbars — so a little below the middle of what you see. Before 1.36 the zoom pill could sit on it; the pill is now just above the timeline. |
 | A pinch zooms instead of scaling the lines | That is the camera app's way now: pinch zooms 1×–4× and the lines follow. To scale the lines, open the ruler beside Auto scale first. |
 | "Looked all the way round: two directions fit about as well" | Along a fjord the skyline looks much alike both ways. Turn towards something that stands out (a peak, a notch) and tap ⌖ again, or drag close by hand. |
+| Two green lines on the camera view | One is Settings → Experimental → Show what Align sees (thin and bright: the line Align reads, amber dashes where it takes it for trees); the other, edged in dark, is Track without GPS's own camera contour. With GPS working, Track without GPS has nothing to do with Align: switch it off (Start a clean test does). |
+| After I put the lines right, Align seems to stop | Through a window under heavy overcast the sky model can take the cloud layer for land and find only part of the skyline; Align then holds the view where you put it, on the gyroscope (it does not drift off), and since 1.40 keeps it on the skyline with the partial fits it does get, within a degree or so. A clearer view, or a better model for overcast (collect frames there and send them), lets it do more. |
+| I am not sure which version I am testing | Settings → Testing shows it; Start a clean test loads the newest one with the test settings. |
 | By a window I had to drag the lines though Align saw the skyline | Before 1.39 a range that looks like another one within 45° made Align give up ("two places fit about as well"); now it looks at both closely and takes the one that fits. Through a window, keep the Sky model on (Settings → Experimental): the old line takes a cloud's edge for the ridge. If it still will not lock, collect frames (Settings → Experimental → Collect frames) and send them. |
 | No peak names | Settings → Names says where names came from, or why they did not. If the name servers are busy the app asks again by itself, at the times they allow (at least 30 s later, then longer), about three times each; after that, ⟳. Names from an earlier visit to the area show at once, even offline. [Your own packs](#your-own-summit-and-place-packs) take the names off the name servers altogether. |
 | "The summit pack at … could not be read" | The address in `PEAK_PACK_URL` has no pack yet (run the workflow in the pack's repository, and check Pages is on), or the site is down. Meanwhile the app asks the name servers for the summits too. |

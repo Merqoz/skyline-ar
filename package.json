@@ -1,11 +1,11 @@
 {
   "name": "skyline-ar",
-  "version": "1.39.0",
+  "version": "1.40.0",
   "type": "module",
   "private": true,
   "description": "Browser-based PeakVisor-style mountain identifier — terrain contour AR from open elevation data.",
   "scripts": {
-    "test": "node test/geomagnetic.test.mjs && node test/sensors.test.mjs && node test/sun.test.mjs && node test/poi.test.mjs && node test/engine.test.mjs && node test/peaks.test.mjs && node test/falsepeaks.test.mjs && node test/truepeaks.test.mjs && node test/overpass.test.mjs && node test/names.test.mjs && node test/kartverket.test.mjs && node test/norway.test.mjs && node test/ways.test.mjs && node test/peakpack.test.mjs && node test/placepack.test.mjs && node test/placenames.test.mjs && node test/islands.test.mjs && node test/photoview.test.mjs && node test/nogps.test.mjs && node test/cards.test.mjs && node test/status.test.mjs && node test/traffic.test.mjs && node test/relay.test.mjs && node test/render.test.mjs && node test/compass.test.mjs && node test/daybar.test.mjs && node test/skyfinder.test.mjs && node test/puzzle.test.mjs && node test/device.test.mjs && node test/skymodel.test.mjs && node test/remember.test.mjs && node test/minimap.test.mjs && node test/devmap.test.mjs && node test/places.test.mjs && node test/integration.test.mjs",
+    "test": "node test/geomagnetic.test.mjs && node test/sensors.test.mjs && node test/sun.test.mjs && node test/poi.test.mjs && node test/engine.test.mjs && node test/peaks.test.mjs && node test/falsepeaks.test.mjs && node test/truepeaks.test.mjs && node test/overpass.test.mjs && node test/names.test.mjs && node test/kartverket.test.mjs && node test/norway.test.mjs && node test/ways.test.mjs && node test/peakpack.test.mjs && node test/placepack.test.mjs && node test/placenames.test.mjs && node test/islands.test.mjs && node test/photoview.test.mjs && node test/nogps.test.mjs && node test/cards.test.mjs && node test/status.test.mjs && node test/traffic.test.mjs && node test/relay.test.mjs && node test/render.test.mjs && node test/compass.test.mjs && node test/daybar.test.mjs && node test/skyfinder.test.mjs && node test/puzzle.test.mjs && node test/device.test.mjs && node test/skymodel.test.mjs && node test/remember.test.mjs && node test/testsetup.test.mjs && node test/minimap.test.mjs && node test/devmap.test.mjs && node test/places.test.mjs && node test/integration.test.mjs",
     "test:browser": "node test/browser/run.mjs",
     "start": "npx http-server -c-1",
     "test:pack": "python3 summit-pack/test_build_pack.py && python3 summit-pack/test_build_places.py"

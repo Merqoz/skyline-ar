@@ -5,7 +5,9 @@
 //  * Terrain tiles (immutable PNGs from AWS) — cache-first, trimmed to a cap.
 //    Second visit to the same valley loads instantly and works offline.
 //  * App shell (same-origin html/css/js) — network-first so code updates land
-//    immediately, with the cached copy as the offline fallback.
+//    immediately, with the cached copy as the offline fallback. Asked of the
+//    site each time past the browser's own cache (no-cache: an unchanged file
+//    is a short 304), so a release shows on the next load, not ten minutes on.
 //  * Everything else (Overpass POSTs, the summit pack's tiles etc.) —
 //    untouched, straight to network. (The page keeps its own saved peak and
 //    place answers in 'skylinear-peaks-v2'; this worker never touches that
@@ -19,7 +21,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v37';  // bumped for look-alike skylines told apart close up, and sky model version 2 (1.39.0)
+const SHELL_CACHE = 'skylinear-shell-v38';  // bumped for the clean test, and fits a held view keeps itself on (1.40.0)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 
@@ -76,7 +78,9 @@ async function trimTiles(cache) {
 async function shellNetworkFirst(req) {
   const cache = await caches.open(SHELL_CACHE);
   try {
-    const res = await fetch(req);
+    // by its address (a page's own request cannot be copied with other options), checked with the site; a
+    // page's redirect handed back as it is (the browser follows it), as the page's own request would
+    const res = await fetch(req.url, { cache: 'no-cache', credentials: 'same-origin', redirect: req.mode === 'navigate' ? 'manual' : 'follow' });
     if (res.ok) cache.put(req, res.clone());
     return res;
   } catch (err) {

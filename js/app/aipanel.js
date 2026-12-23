@@ -3,7 +3,8 @@
 // frames for the next one) and its tint in "Show what Align sees".
 // ---------------------------------------------------------------------------
 
-import { settings } from '../config.js';
+import { APP_VERSION, settings } from '../config.js';
+import { cleanTest } from './testsetup.js';
 import { $, renderer, ui } from './state.js';
 import { invalidate } from './loop.js';
 import { maskState, onMask, stopMask } from './skymask.js';
@@ -77,6 +78,22 @@ export function bindAiPanel() {
     b.classList.remove('armed');
     b.textContent = 'Clear';
     clearFrames();
+  };
+  // Testing: the version running, and a clean test (two taps: the frames collected so far are dropped)
+  $('appVersion').textContent = APP_VERSION;
+  let cleanArmed = 0;
+  $('btnCleanTest').onclick = () => {
+    const b = $('btnCleanTest');
+    if (!cleanArmed) {
+      b.classList.add('armed');
+      b.textContent = collectState().count ? `Drop ${collectState().count} frames and start?` : 'Start it?';
+      cleanArmed = setTimeout(() => { cleanArmed = 0; b.classList.remove('armed'); b.textContent = 'Start a clean test'; }, 4000);
+      return;
+    }
+    clearTimeout(cleanArmed);
+    b.textContent = 'Loading…';
+    b.disabled = true;
+    cleanTest();
   };
   onCollect(showCollect);
   showCollect(collectState());

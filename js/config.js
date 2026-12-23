@@ -116,6 +116,9 @@ export function zoomForDistance(d, bands = ZOOM_BANDS) {
   return bands[bands.length - 1].z;
 }
 
+// The app's version (= package.json), shown in Settings → Testing.
+export const APP_VERSION = '1.40.0';
+
 // ---------------------------------------------------------------------------
 // User settings (persisted when the browser allows it)
 // ---------------------------------------------------------------------------
@@ -163,6 +166,9 @@ export const DEFAULTS = {
   lastLat: null,
   lastLon: null,
 };
+
+// Settings → Testing → Start a clean test (app/testsetup.js): what a test of Align runs with.
+export const TEST_SETUP = { autoAlign: true, autoScale: true, aiSky: true, showAlignSeen: true, noGps: false };
 
 const LS_KEY = 'skylinear.settings.v1';
 

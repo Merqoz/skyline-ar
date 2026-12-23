@@ -61,7 +61,7 @@
 // the way round the whole picture the camera takes (more skyline to match).
 // ---------------------------------------------------------------------------
 
-import { saveSettings, settings } from '../config.js';
+import { APP_VERSION, saveSettings, settings } from '../config.js';
 import { DEG, clamp, destPoint, haversine, headingFromBasis, pitchFromBasis } from '../geo.js';
 import { compassWords } from '../details.js';
 import { OrientationTracker } from '../sensors.js';
@@ -100,6 +100,12 @@ const FIRST = { minCoverage: 0.4, minScore: 0.45, maxDistinct: 0.65 };
 // lies beyond its reach can be sure of a wrong turn within it, the same one picture after picture).
 const CLEAR = { minCoverage: 0.75, maxRmsDeg: 0.15, maxDistinct: 0.5 };
 const MARKER_EVERY_MS = 20000;             // a lock that keeps agreeing adds a marker this often
+// Held where it was put (by hand, the ⌖ button or a lock of its own), a near look's fit too partial to trust on
+// its own — a window's frame and a forest hiding most of the skyline, overcast hiding a far shoulder — still
+// keeps the view on it when it is steady: enough columns on the skyline closely, the turn pinned down and
+// standing out within the look, no more roll than a phone leaves. Within reach of where the view is held
+// only, and weighed less the less of the skyline it covers (so a few such fits move the view, not one).
+const TRACK = { minInliers: 35, maxRmsDeg: 0.3, maxSigmaYawDeg: 0.35, maxDistinct: 0.8, maxRollDeg: 2.5 };
 // The search all the way round, and over the scale: after three wide looks in a row see the skyline but fit
 // it nowhere, at most this often; the drawn world at each scale (its width × s), one scale a look.
 const CIRCLE = { scales: [1, 0.92, 1.08, 0.85, 1.17], afterMisses: 3, everyMs: 15000, minLand: 0.35, columns: 120 };
@@ -229,8 +235,8 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide, near = 4) {
     puzzle = puzzleMatch(obs, [profile(sets[0])], opts);
     if (sets.length > 1 && !(puzzle && puzzle.score >= 0.75 && puzzle.distinct <= 0.5)) puzzle = puzzleMatch(obs, sets.map(profile), opts);
     tm.puzzle = performance.now();
-    if (!puzzle) return { ok: false, yawOk: false, reason: 'covered', line };
-    if (puzzle.score < 0.35) return { ok: false, yawOk: false, reason: 'weak', puzzle, line };
+    if (!puzzle) return { ok: false, yawOk: false, reason: 'covered', wide, line };
+    if (puzzle.score < 0.35) return { ok: false, yawOk: false, reason: 'weak', puzzle, wide, line };
     const setOf = (id) => sets.find(st => st.id === id) ?? sets[0];
     const wFine = clamp((puzzle.width ?? 0) / 2 + 1.5, 2.5, 8);
     if (puzzle.distinct > VERIFY.from && puzzle.peaks?.length) {
@@ -238,10 +244,10 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide, near = 4) {
       const ch = choosePuzzle(puzzle, (c) => preciseAt(c.yawDeg, c.pitchDeg, setOf(c.profile), wFine), VERIFY);
       verified = { distinct: ch.distinct, score: ch.cand.score, value: ch.value, tried: ch.tried };
       tm.verify = performance.now();
-      if (ch.distinct > VERIFY.maxDistinct) return { ok: false, yawOk: false, reason: 'ambiguous', puzzle, verified, line };
+      if (ch.distinct > VERIFY.maxDistinct) return { ok: false, yawOk: false, reason: 'ambiguous', puzzle, verified, wide, line };
       dYaw = ch.cand.yawDeg; dPitch = ch.cand.pitchDeg; used = setOf(ch.cand.profile); fit = ch.fit;
     } else {
-      if (puzzle.distinct > 0.7) return { ok: false, yawOk: false, reason: 'ambiguous', puzzle, line };
+      if (puzzle.distinct > 0.7) return { ok: false, yawOk: false, reason: 'ambiguous', puzzle, wide, line };
       dYaw = puzzle.yawDeg; dPitch = puzzle.pitchDeg; used = setOf(puzzle.profile);
     }
     fit ??= preciseAt(dYaw, dPitch, used, wFine);
@@ -491,17 +497,18 @@ const anchorReach = (now, base, perMin) => base + perMin * Math.max(0, now - anc
  * about once — tap ⌖ to snap there — never taken by themselves.
  */
 function anchoredUpdate(r, zYaw, now) {
-  if (!(r.coverage >= ANCHOR.minCoverage && r.rmsDeg <= ANCHOR.maxRmsDeg && (r.distinct ?? 0) <= 0.7)) return 'skip';
+  const clear = r.yawOk && r.coverage >= ANCHOR.minCoverage && r.rmsDeg <= ANCHOR.maxRmsDeg && (r.distinct ?? 0) <= 0.7;
+  if (!clear && !tracks(r)) return 'skip';
   const reach = anchorReach(now, ANCHOR.reachDeg, ANCHOR.perMinDeg);
   const off = wrap180(zYaw - anchor.yaw);
-  if (Math.abs(off) > reach) { noteDisagreement(off, r); return 'reject'; }
-  anchor.disagree.length = 0;
-  const verdict = yawF.update(anchor.yaw + off, yawVar(r));
+  if (Math.abs(off) > reach) { if (clear) noteDisagreement(off, r); return 'reject'; }
+  if (clear) anchor.disagree.length = 0;
+  const verdict = yawF.update(anchor.yaw + off, clear ? yawVar(r) : trackVar(r));
   if (yawF.x != null) yawF.x = anchor.yaw + clamp(yawF.x - anchor.yaw, -reach, reach);
   // the tilt, likewise
   const pReach = anchorReach(now, ANCHOR.pitchReachDeg, ANCHOR.pitchPerMinDeg);
   const zp = r.pitch0 + r.pitchDeg;
-  if (Math.abs(zp - anchor.pitch) <= pReach) pitchF.update(zp, pitchVar(r));
+  if (Math.abs(zp - anchor.pitch) <= pReach) pitchF.update(zp, pitchVar(r) * (clear ? 1 : thin(r)));
   if (pitchF.x != null) pitchF.x = anchor.pitch + clamp(pitchF.x - anchor.pitch, -pReach, pReach);
   return verdict;
 }
@@ -516,6 +523,15 @@ function noteDisagreement(off, r) {
   const deg = Math.abs(d.reduce((a, b) => a + b, 0) / d.length);
   ui.toast(`The camera sees the skyline ${deg.toFixed(1)}° from where the lines are put — tap ⌖ to snap them there.`, { ttl: 6000 });
 }
+
+/** A near look's fit steady enough to keep a held view on it, though too partial to be sure of on its own. */
+const tracks = (r) => !r.wide && Number.isFinite(r.yawDeg) && r.inliers >= TRACK.minInliers && r.rmsDeg <= TRACK.maxRmsDeg &&
+  r.sigmaYawDeg <= TRACK.maxSigmaYawDeg && (r.distinct ?? 1) <= TRACK.maxDistinct && Math.abs(r.rollDeg ?? 0) <= TRACK.maxRollDeg &&
+  r.reason !== 'featureless' && r.reason !== 'no-skyline';
+
+/** Such a fit's variance: the usual, grown as the share of the skyline it covers falls below a clear fit's. */
+const thin = (r) => Math.max(1, (ANCHOR.minCoverage / Math.max(r.coverage ?? 0, 0.15)) ** 2);
+const trackVar = (r) => yawVar(r) * thin(r);
 
 /** A fit clear enough to count towards starting again elsewhere while the view is held. */
 const clearFit = (r) => r.coverage >= CLEAR.minCoverage && r.rmsDeg <= CLEAR.maxRmsDeg && (r.distinct ?? 1) <= CLEAR.maxDistinct;
@@ -813,11 +829,17 @@ function tick() {
   const near = !peek && (!!anchor || (yawF.locked && yawF.out.length === 0 && misses < 3));
   busy = true;
   let r = null;
-  try { r = measure(!near, anchor && near ? { near: ANCHOR.fine } : {}); } catch (e) { console.warn('[SkylineAR] align by itself:', e); }
+  // put right by hand: a near look only a little wider than the reach — a skyline of like tops (seven sisters
+  // in a row) fits one top over too, 2–3° along, and that need not be looked at
+  const nearDeg = anchor ? clamp(anchorReach(now, ANCHOR.reachDeg, ANCHOR.perMinDeg) + 0.5, 1.5, ANCHOR.fine) : 4;
+  try { r = measure(!near, anchor && near ? { near: nearDeg } : {}); } catch (e) { console.warn('[SkylineAR] align by itself:', e); }
   busy = false;
   alignHooks.last = r && strip(r, now);
   if (!r) return;
   misses = r.yawOk ? 0 : near && !anchor ? misses + 1 : misses;
+  // a near look too partial to be sure of, but steady, while the view is held where it was put (it still counts
+  // as a miss above: a steady fit can be had on the wrong skyline too, and three misses look wide again)
+  const steadyNear = near && yawF.locked && t.held && !r.yawOk && tracks(r);
   // wide looks that see the skyline but fit it nowhere within reach: three in a row, and it looks all the way round
   if (!near && !anchor) {
     wideMisses = r.yawOk ? 0 : lineUsable(r.line) && !['covered', 'no-skyline', 'featureless'].includes(r.reason) ? wideMisses + 1 : wideMisses;
@@ -833,12 +855,16 @@ function tick() {
     if (anchor) verdict = anchoredUpdate(r, zNear, now);
     else if (!yawF.locked) verdict = firstLockOk(r) ? yawF.update(zNear, yawVar(r)) : 'skip';
     else if (yawF.inGate(zNear, yawVar(r)) || !t.held || clearFit(r)) verdict = yawF.update(zNear, yawVar(r));
+  } else if (steadyNear) {
+    // too partial to be sure of, but steady: held where it was put, the view is kept on it — within reach
+    if (anchor) verdict = anchoredUpdate(r, zNear, now);
+    else if (yawF.inGate(zNear, trackVar(r))) verdict = yawF.update(zNear, trackVar(r));
   }
   const took = verdict === 'init' || verdict === 'accept' || verdict === 'reset';
   if (!anchor) {
     // the tilt: from the same fits as the turn (a new lock starts it there); a flat horizon levels it on its own
     if (verdict === 'init' || verdict === 'reset') pitchF.reset(r.pitch0 + r.pitchDeg, pitchVar(r));
-    else if (verdict === 'accept' || (r.ok && r.reason === 'featureless')) pitchF.update(r.pitch0 + r.pitchDeg, pitchVar(r));
+    else if (verdict === 'accept' || (r.ok && r.reason === 'featureless')) pitchF.update(r.pitch0 + r.pitchDeg, pitchVar(r) * (r.yawOk ? 1 : thin(r)));
   }
   // what the fits say about the field of view and where you stand: only from fits the view was moved by
   if (took) { try { learnFrom(r); } catch (e) { console.warn('[SkylineAR] align: learning', e); } }
@@ -1001,6 +1027,8 @@ export function frameRecord({ look = false } = {}) {
   const t = app.tracker;
   const doc = {
     kind: 'skylinear-align-frame', version: 4, at: new Date().toISOString(),
+    app: { version: APP_VERSION, autoAlign: settings.autoAlign !== false, autoScale: settings.autoScale !== false, aiSky: !!settings.aiSky,
+      showAlignSeen: !!settings.showAlignSeen, noGps: !!settings.noGps, anchored: anchor?.src ?? null, locked: yawF.locked },
     position: app.pos, view: { width: vw, height: vh, vFovDeg: settings.vFovDeg, zoom: app.zoom || 1, focal, autoScale: settings.autoScale !== false,
       anchor: anchor ? { src: anchor.src, yaw: anchor.yaw, pitch: anchor.pitch, ageS: Math.round((performance.now() - anchor.at) / 1000) } : null },
     device: { phone: app.phone ?? null, camera: camera.info ? { ...camera.info, ids: undefined } : null,
