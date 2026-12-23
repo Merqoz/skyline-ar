@@ -19,7 +19,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v36';  // bumped for the compass correction kept where you stand, and sky model version 2 (1.38.0)
+const SHELL_CACHE = 'skylinear-shell-v37';  // bumped for look-alike skylines told apart close up, and sky model version 2 (1.39.0)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 

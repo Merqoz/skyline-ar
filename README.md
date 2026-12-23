@@ -152,7 +152,7 @@ skyline-ar/
     ├── compass.test.mjs      the compass at the top: four styles at every heading, names where their directions are, through north, 23 checks
     ├── daybar.test.mjs       the day at the bottom: the sky's colours, the icons on an ordinary day, in the polar night and under the midnight sun; the four looks, the photographer's light by place and season, the sun against the ridges, 34 checks
     ├── skyfinder.test.mjs    the real skyline in made-up camera pictures (clouds, snow, haze, trees, dusk, a storm, a flat sea), found and fitted the way Align does; Align by itself's filter, its first lock and its anchor; the drawn skyline per column, 32 checks
-    ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord, 54 checks
+    ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord; two ranges alike at a glance, told apart close up, 62 checks
     ├── device.test.mjs       the phone and its cameras: lenses, the cameras a phone lists, which iPhone a screen and its cameras point to, the lines Settings shows, 20 checks
     ├── remember.test.mjs     the compass correction kept where you stand: found again within 50 m (more on a poor fix), not further or after 30 days, one per place, forgotten on Reset, storage that fails, 15 checks
     ├── skymodel.test.mjs     the sky model: the network in JavaScript against the training code's own numbers, pictures of any size, the line only where sky meets land (not behind a window bar or a lamp) and on the picture's own edge, an answer laid onto a later, turned or zoomed picture, the zip, 23 checks
@@ -514,6 +514,20 @@ calibration state). That's why every app like this needs a nudge:
   lock, with nothing put right yet, wants three clear fits in a row that
   agree, and while the view is held to its markers only clear fits can move
   it to a new place.
+- **Two places alike at a glance are told apart close up** (1.39). Some
+  skylines have a twin within reach: from Herøy the Seven Sisters and a
+  range some 43° further north are the same broad hump at a glance, so
+  Align used to say "two places fit about as well" and leave it to your
+  hand — even though its best guess was right in 8 of 10 pictures. Now,
+  when the best guess does not stand out, it and the other places that
+  scored well are each fitted precisely (turn, tilt, roll, zoom), and the
+  one that lays the line on the skyline to a pixel or so wins, if it
+  clearly does (the right one fitted to 0.13°, its twin to 0.22°). Through
+  a window, whose frame hides a quarter or more of the skyline, a first
+  lock also no longer asks for more of the skyline than a window leaves.
+  Once it has locked, the view is held to the gyroscope, so a compass that
+  jumps afterwards (34° by a window while the phone stood still) does not
+  move it.
 - **Zoomed in, Align still reads the whole picture the camera takes** —
   every look, near or wide. The zoom only blows the same video up: no more
   detail, only softer, and at 4× a blur in which window bars, a lamp and
@@ -527,11 +541,15 @@ calibration state). That's why every app like this needs a nudge:
   lines' scale), the drawn skyline is turned the whole circle at five
   scales, from 15% narrower to 17% wider, one scale a look, so the view does
   not stutter. The best answer must beat every other direction at every
-  scale clearly (a fjord looks much alike both ways along it: that is
-  refused), and is then checked by the usual close fit before the view is
+  scale clearly — when two directions fit about as well at a glance, each
+  is looked at closely, and the one that fits to a pixel taken if it
+  clearly does (a fjord looks much alike both ways along it: that is still
+  refused) — and is then checked by the usual close fit before the view is
   turned there ("Found the skyline 132° round from where the compass
   pointed — aligned there") and, while Auto scale is on, the lines scaled to
-  it. At most every 15 seconds; tens of milliseconds a look.
+  it. It reads the line with the sky model when that is on, as every other
+  look does (before 1.39 it read the old line alone, which takes a cloud's
+  edge for the ridge). At most every 15 seconds; tens of milliseconds a look.
 - **Tap ⌖ (Align)** to match at once, anywhere within 45° of compass error,
   and when nothing fits there it looks all the way round at once.
   It says honestly when it cannot be sure — in thick cloud, fog or the dark,
@@ -1374,7 +1392,20 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    the skyline would stand above a tree top, the terrain would show there.
    The best turn must stand out — the best other one, with a dip of its own
    between them, under 70% of its score — and the skyline must rise and fall
-   enough to tell turns apart. **Last the precise fit** (`fitToLine`): a small
+   enough to tell turns apart. When it does not stand out (the other one
+   over half its score), it and up to three other peaks are each given the
+   precise fit below (`choosePuzzle`), and each counts by its score times
+   how closely that fit lays the line on the skyline (`sharp`: each column
+   of the line by a bell 0.15° wide, a pixel at the least, as a share of the
+   line's land) — a skyline elsewhere can look alike to within 0.4°, not to
+   a pixel. Fits that do not hold, or need more roll than a phone leaves,
+   count for nothing, and peaks the fit brings to the same turn are one
+   answer. The winner must stand out by the same 70%. On ten frames saved
+   by a window on Herøy, the Seven Sisters with a look-alike range 43° to
+   the north, the puzzle's best was right in 8 but stood out in 3; checked
+   closely, the right place won in every frame where a fit held (once from
+   second place), fitting to 0.11–0.18° where its twin fitted to 0.20–0.24°,
+   and stood out in 7 — never a wrong one. **Last the precise fit** (`fitToLine`): a small
    puzzle of its own, a tenth of a degree a step, within a few degrees of
    that answer; in each column the candidate nearest the skyline placed
    there; turn, tilt and roll fitted robustly to those, then picked and
@@ -1446,7 +1477,10 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    was right in 39 of 60 views, never sure of a wrong one at the bar used,
    and refused the rest — mostly views along the fjord, which look alike
    both ways, and walls so near that no sky shows. A 360° puzzle takes some
-   20 ms a scale on the test machine.
+   20 ms a scale on the test machine. When the best and the rival elsewhere
+   fit about as well at a glance, the usual look is run at each (its puzzle
+   round it, its peaks looked at closely), and the one whose answer scores
+   clearly more — score times sharpness — is taken.
 
    **A model can plug in.** `alignHooks.skyModel` takes the picture and
    gives the chance of sky for every pixel; the line is then read from that
@@ -1688,9 +1722,9 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1805 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, integration
+npm test        # ~1810 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 170 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 171 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ### Making the sky model
@@ -1739,6 +1773,7 @@ that go in with the photos.
 | The crosshair is gone | It is in the middle of the drawing area, which on an iPhone reaches under Safari's toolbars — so a little below the middle of what you see. Before 1.36 the zoom pill could sit on it; the pill is now just above the timeline. |
 | A pinch zooms instead of scaling the lines | That is the camera app's way now: pinch zooms 1×–4× and the lines follow. To scale the lines, open the ruler beside Auto scale first. |
 | "Looked all the way round: two directions fit about as well" | Along a fjord the skyline looks much alike both ways. Turn towards something that stands out (a peak, a notch) and tap ⌖ again, or drag close by hand. |
+| By a window I had to drag the lines though Align saw the skyline | Before 1.39 a range that looks like another one within 45° made Align give up ("two places fit about as well"); now it looks at both closely and takes the one that fits. Through a window, keep the Sky model on (Settings → Experimental): the old line takes a cloud's edge for the ridge. If it still will not lock, collect frames (Settings → Experimental → Collect frames) and send them. |
 | No peak names | Settings → Names says where names came from, or why they did not. If the name servers are busy the app asks again by itself, at the times they allow (at least 30 s later, then longer), about three times each; after that, ⟳. Names from an earlier visit to the area show at once, even offline. [Your own packs](#your-own-summit-and-place-packs) take the names off the name servers altogether. |
 | "The summit pack at … could not be read" | The address in `PEAK_PACK_URL` has no pack yet (run the workflow in the pack's repository, and check Pages is on), or the site is down. Meanwhile the app asks the name servers for the summits too. |
 | "Peak names didn't load" on a site hosted on netlify.app (or lovable.app and the like) | overpass-api.de bans apps on those platforms; SkylineAR no longer asks it (1.19), so update the app. |
