@@ -158,8 +158,8 @@ skyline-ar/
     ├── device.test.mjs       the phone and its cameras: lenses, the cameras a phone lists, which iPhone a screen and its cameras point to, the lines Settings shows, 20 checks
     ├── remember.test.mjs     the compass correction kept where you stand: found again within 50 m (more on a poor fix), not further or after 30 days, one per place, forgotten on Reset, storage that fails, 15 checks
     ├── testsetup.test.mjs    the clean test: Align's test settings, the app's saved copy cleared (terrain and kept corrections kept), the page loaded again, the note after it, 9 checks
-    ├── sees.test.mjs         what the camera sees: mountains, low land, clouds' edges over any terrain, something near, unsure; the line of text under the compass, 12 checks
-    ├── skymodel.test.mjs     the sky model: the network in JavaScript against the training code's own numbers, pictures of any size, the line only where sky meets land (not behind a window bar or a lamp) and on the picture's own edge, an answer laid onto a later, turned or zoomed picture, the zip, 23 checks
+    ├── sees.test.mjs         what the camera sees: mountains, low land, clouds' edges over any terrain, something near, unsure; read on past a window's frame and a bar, the far land the model takes for something near; the line of text under the compass, 16 checks
+    ├── skymodel.test.mjs     the sky model: the network in JavaScript against the training code's own numbers, pictures of any size, the line only where sky meets land (not behind a window bar or a lamp) and on the picture's own edge, the far land the model takes for something near, mountains far off in haze as candidates, an answer laid onto a later, turned or zoomed picture, the zip, 27 checks
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
     ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, the times along a whole path, 168 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
@@ -561,6 +561,35 @@ calibration state). That's why every app like this needs a nudge:
   when the picture was taken, so turning the phone left them behind, stuck.
   Each is now kept with the bearing it was seen at, and drawn where that
   bearing is as the phone moves (for the few seconds it shows).
+- **It finds the mountains far back** (1.42). Through a window at dusk,
+  with mountains far off over the sea, 1.41 saw almost nothing: the
+  readout said "something near" in four columns of five, and Align waited.
+  Three things were in the way, all fixed:
+  - **A window's frame with light on its edge.** Going down a column, the
+    readout stopped at the first place the sky ended — the frame's edge,
+    which the model reads as a thin strip of sky — and called the column
+    "something near". It now reads on past anything near to the land below,
+    as Align's own line always did.
+  - **The far land taken for a window bar.** A distant coast or range is a
+    thin dark band between the bright sky and the bright sea, which is just
+    what the model learned a window bar looks like. Such a band is now taken
+    for land when the sky just above it is clear, the model is sure of
+    "near" somewhere in it, it is under 4° tall and no clear sky goes on
+    below it (a bar across the sky has sky under it; the far land has the
+    sea or more land) — and only where land can be, no higher than any
+    terrain within reach.
+  - **Mountains in haze, pale against the sky.** The model calls them sky
+    and finds only the coast at their foot. Above its line, the edge where
+    the picture turns darker and bluer than the sky just over it — the
+    colour of haze — and stays darker down to the line is kept as a second
+    candidate: each match takes, column by column, whichever fits the
+    terrain (a glow low in the sky or a cloud's base over it is brighter or
+    yellower, and is not kept).
+
+  On the 19 frames saved through that window, Align's line went from on the
+  true skyline in 35% of the columns (and none at all in 34%) to 57%, and
+  62% counting the candidates; the readout sees mountains in every frame.
+  The two earlier sessions, sunny and overcast, read as well as before.
 - **Zoomed in, Align still reads the whole picture the camera takes** —
   every look, near or wide. The zoom only blows the same video up: no more
   detail, only softer, and at 4× a blur in which window bars, a lamp and
@@ -578,7 +607,8 @@ calibration state). That's why every app like this needs a nudge:
   scale clearly — when two directions fit about as well at a glance, each
   is looked at closely, and the one that fits to a pixel taken if it
   clearly does (a fjord looks much alike both ways along it: that is still
-  refused) — and is then checked by the usual close fit before the view is
+  refused), or if both close looks end on the same turn (since 1.42: one
+  place found twice, not two places alike) — and is then checked by the usual close fit before the view is
   turned there ("Found the skyline 132° round from where the compass
   pointed — aligned there") and, while Auto scale is on, the lines scaled to
   it. It reads the line with the sky model when that is on, as every other
@@ -1373,7 +1403,11 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    something near gives no line there (the column is read on below a bar
    across the sky, given 6 clear rows of sky under it), and land with no sky
    above it ends the column (sky glinting in the window over the ground is
-   not sky). Each point is set onto the strongest change in the picture
+   not sky). A thin band it calls near, with clear sky over it and none
+   under it, is the far land instead (a coast between the sky and the sea
+   looks like a bar to it; `farLandBelow`), and the edge of mountains in haze
+   above its line — darker and bluer than the sky over them — is kept as a
+   candidate for the match (`FAINT`). Each point is set onto the strongest change in the picture
    within 3 rows. It was trained on 9 000 scenes `tools/skymodel/scenes.py`
    draws — skies from clear to dusk with sun and clouds, ranges faded by
    haze, snow, sea and islands, houses and trees, window bars at any
@@ -1827,6 +1861,7 @@ that go in with the photos.
 | Two green lines on the camera view | One is Settings → Experimental → Show what Align sees (thin and bright: the line Align reads, amber dashes where it takes it for trees); the other, edged in dark, is Track without GPS's own camera contour. With GPS working, Track without GPS has nothing to do with Align: switch it off (Start a clean test does). |
 | After I put the lines right, Align seems to stop | Through a window under heavy overcast the sky model can take the cloud layer for land and find only part of the skyline; Align then holds the view where you put it, on the gyroscope (it does not drift off), and since 1.40 keeps it on the skyline with the partial fits it does get, within a degree or so. A clearer view, or a better model for overcast (collect frames there and send them), lets it do more. |
 | I am not sure which version I am testing | Settings → Testing shows it; Start a clean test loads the newest one with the test settings. |
+| The far mountains get no line; the readout says "something near" | Fixed in 1.42: a window's frame with light on its edge stopped the readout, a distant coast between sky and sea looked like a window bar to the sky model, and mountains in haze looked like sky. Save a few frames if it still happens. |
 | The green line stays put on the screen when I turn the phone | Before 1.41 the line Show what Align sees draws (and the sky model's tint) stayed where it was on the screen; now each stays on the land it was seen on. The line that always followed the camera was Track without GPS's own contour, which Start a clean test switches off. |
 | What does the camera see? Is it the mountain or the trees? | With Show what Align sees and the sky model on, the line of text under the compass says how much of the view it takes for mountains and how sure it is, and on the view: green on mountains, amber dashes on low land and forest tops, pink dots over any terrain (a cloud's edge). "Align: waiting for mountains" means it sees none, so it does not try to match. |
 | By a window I had to drag the lines though Align saw the skyline | Before 1.39 a range that looks like another one within 45° made Align give up ("two places fit about as well"); now it looks at both closely and takes the one that fits. Through a window, keep the Sky model on (Settings → Experimental): the old line takes a cloud's edge for the ridge. If it still will not lock, collect frames (Settings → Experimental → Collect frames) and send them. |

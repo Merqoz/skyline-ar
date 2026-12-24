@@ -4,13 +4,18 @@
 // cloud's edge the model took for land); and the line of text about it.
 // Run from the project root:  node test/sees.test.mjs
 import assert from 'node:assert/strict';
-import { SEES, readSees, seesText } from '../js/app/sees.js';
+import { SEES, readSees, seesText, skylineRow } from '../js/app/sees.js';
 
 let pass = 0;
 const ok = (c, msg) => { assert.ok(c, msg); pass++; console.log(`  ✓ ${msg}`); };
 const DEG = Math.PI / 180;
 
-/** A made-up answer: a level camera looking north; per column the skyline's elevation (null: all sky) and what lies around it. */
+/**
+ * A made-up answer: a level camera looking north; per column the skyline's elevation (null: all sky) and what lies
+ * around it — nearEdge: degrees of something near just under the edge (the model's "near"), seaBelow: the sea under
+ * that (sky-like, unsure), bar: [top, bottom] elevations of a bar across the sky, strip: a window's frame along the
+ * top with light on its edge.
+ */
 function answer(cols, { focal = 300, vw = 150, vh = 300, h = 120, pitchCorr = 0, heading = 0 } = {}) {
   const w = cols.length, n = w * h;
   const sky = new Float32Array(n), land = new Float32Array(n), near = new Float32Array(n);
@@ -23,7 +28,10 @@ function answer(cols, { focal = 300, vw = 150, vh = 300, h = 120, pitchCorr = 0,
       const above = c.el == null || el > c.el;
       if (c.unsure) { sky[i] = above ? 0.55 : 0.35; land[i] = 1 - sky[i]; continue; }
       sky[i] = above ? 0.95 : 0.03; land[i] = above ? 0.04 : 0.9; near[i] = above ? 0.01 : 0.07;
-      if (c.nearEdge && !above && el > c.el - 1.5) { near[i] = 0.7; land[i] = 0.27; }
+      if (c.nearEdge && !above && el > c.el - c.nearEdge) { sky[i] = 0.03; near[i] = 0.7; land[i] = 0.27; }
+      else if (c.seaBelow && !above && el <= c.el - (c.nearEdge ?? 0)) { sky[i] = 0.6; land[i] = 0.3; near[i] = 0.1; }
+      if (c.bar && el <= c.bar[0] && el > c.bar[1]) { sky[i] = 0.03; near[i] = 0.9; land[i] = 0.07; }
+      if (c.strip && y < 3) { sky[i] = 0.9; land[i] = 0.05; near[i] = 0.05; } else if (c.strip && y < 12) { sky[i] = 0.05; land[i] = 0.25; near[i] = 0.7; }
     }
   }
   return { at: 1000, w, h, sky, land, near, basis, focal, vw, vh, pitchCorr };
@@ -33,8 +41,8 @@ const run = (k, el, extra = {}) => Array.from({ length: k }, () => ({ el, ...ext
 console.log('sees.js — mountains, low land, clouds’ edges');
 {
   // 60 columns: 6 unsure, 21 on a ridge 2° up, 16 on low land 0.2° up, 6 on a cloud's edge 8° up, 7 with something
-  // near at the edge, 4 all sky
-  const cols = [...run(6, 1, { unsure: true }), ...run(21, 2), ...run(16, 0.2), ...run(6, 8), ...run(7, 2, { nearEdge: true }), ...run(4, null)];
+  // near in front of the edge (a lamp: 6° of it), 4 all sky
+  const cols = [...run(6, 1, { unsure: true }), ...run(21, 2), ...run(16, 0.2), ...run(6, 8), ...run(7, 2, { nearEdge: 6 }), ...run(4, null)];
   const m = answer(cols);
   const s = readSees(m, { eyeM: 5, top: () => 3 });
   const share = (k) => Math.round(s[k] * 60);
@@ -49,7 +57,21 @@ console.log('sees.js — mountains, low land, clouds’ edges');
   ok(Math.abs(wrap(turned.dirs[16].az - (80 + Math.atan(X / 300) / DEG))) < 0.05, 'looking east, the bearings turn with it');
   const noTop = readSees(m, { eyeM: 5 });
   ok(Math.round(noTop.mountains * 60) === 27 && noTop.high === 0, 'with no terrain to go by, a cloud’s edge high up passes for a mountain: why the terrain is asked');
-  ok(s.dirs[0].kind === 'unsure' && s.dirs[52].kind === 'near' && s.dirs[59] === null, 'unsure where the sky is only half sure, near where something stands in front, nothing where it is all sky');
+  // the far land the model takes for something near: a thin dark band between the sky and the sea (a coast, hills far
+  // off), with mountains in it — taken for land, where land can be
+  const coast = readSees(answer([...run(20, 1.5, { nearEdge: 1.2, seaBelow: true }), ...run(20, 0.1, { nearEdge: 1, seaBelow: true })]), { eyeM: 5, top: () => 2 });
+  ok(Math.round(coast.mountains * 40) === 20 && Math.round(coast.low * 40) === 20 && coast.near === 0 && coast.sure >= SEES.sure,
+    `a thin band the model calls near, between the sky and the sea, is the far land: ${Math.round(coast.mountains * 40)} on mountains, ${Math.round(coast.low * 40)} low, none near (sure ${coast.sure.toFixed(2)})`);
+  const toohigh = readSees(answer(run(20, 9, { nearEdge: 1.2, seaBelow: true })), { eyeM: 5, top: () => 2 });
+  ok(toohigh.near === 1, 'the same band far over any terrain within reach is no land: something near');
+  // a bar across the sky (clear sky under it) and a window's frame along the top with light on its edge: read on
+  // past both to the ridge
+  const barred = readSees(answer(run(20, 2, { bar: [7, 5] })), { eyeM: 5, top: () => 3 });
+  ok(barred.mountains === 1, 'a bar across the sky, clear sky under it: read on below it, to the ridge');
+  const framed = answer(run(20, 2, { strip: true }));
+  ok(readSees(framed, { eyeM: 5, top: () => 3 }).mountains === 1 && skylineRow(framed, 3).ty > 50,
+    `a window's frame along the top, light on its edge (sky to the model): read on past it, to the ridge (row ${skylineRow(framed, 3).ty})`);
+  ok(s.dirs[0].kind === 'unsure' && s.dirs[52] === null && s.dirs[59] === null, 'unsure where the sky is only half sure; nothing kept where something stands in front, or where it is all sky');
   // Align had tilted the view 1.5° up (its own guess): the horizon is the phone's own, so a skyline 2° up is 0.5° up — low land
   const tilted = readSees(answer(run(20, 2), { pitchCorr: 1.5 }), { eyeM: 5, top: () => 3 });
   ok(tilted.low === 1 && !tilted.sees, 'the horizon comes from the phone’s own sense of level, not Align’s tilt (a skyline 2° up, with 1.5° of that Align’s, is low land)');

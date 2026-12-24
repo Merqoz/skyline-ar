@@ -117,7 +117,7 @@ export function zoomForDistance(d, bands = ZOOM_BANDS) {
 }
 
 // The app's version (= package.json), shown in Settings → Testing.
-export const APP_VERSION = '1.41.0';
+export const APP_VERSION = '1.42.0';
 
 // ---------------------------------------------------------------------------
 // User settings (persisted when the browser allows it)

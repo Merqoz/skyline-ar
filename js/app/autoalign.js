@@ -109,7 +109,7 @@ const MARKER_EVERY_MS = 20000;             // a lock that keeps agreeing adds a 
 const TRACK = { minInliers: 35, maxRmsDeg: 0.3, maxSigmaYawDeg: 0.35, maxDistinct: 0.8, maxRollDeg: 2.5 };
 // The search all the way round, and over the scale: after three wide looks in a row see the skyline but fit
 // it nowhere, at most this often; the drawn world at each scale (its width × s), one scale a look.
-const CIRCLE = { scales: [1, 0.92, 1.08, 0.85, 1.17], afterMisses: 3, everyMs: 15000, minLand: 0.35, columns: 120, minReliefDeg: 1.5 };
+const CIRCLE = { scales: [1, 0.92, 1.08, 0.85, 1.17], afterMisses: 3, everyMs: 15000, minLand: 0.35, columns: 120, minReliefDeg: 1.5, sameDeg: 1.5 };
 // A fit's zoom counts only where the picture pins it down: far ridge enough across it, and the zoom not
 // to be mistaken for a turn and a tilt (a smooth skyline at one height: skyfinder.js fitPoseFull zoomVif).
 const zoomKnown = (r) => Number.isFinite(r?.z) && Number.isFinite(r.sigmaZoom) && r.sigmaZoom < 0.02 && r.farCols >= 60 && (r.zoomVif ?? Infinity) <= 100;
@@ -201,7 +201,7 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide, near = 4) {
   const r1 = clamp(rowOf(elLo - 6), r0 + 12, img.height * 0.97);
   const tm = { start: performance.now() };
   const model = modelFor(img, { basis, focal, vw, vh, r0, r1 });
-  const line = skyLine(img, { r0, r1, model });
+  const line = skyLine(img, { r0, r1, model, ppd, farFrom: rowOfRaw(elHi + SEES.overDeg) });
   line.model = !!model;
   // over any terrain within reach by more than the phone's own sense of level leaves (SEES.overDeg, Align's tilt
   // taken off): a cloud's edge or something near, which under overcast the model can take for land — not matched
@@ -608,10 +608,10 @@ function startJob({ yawRange = 180, why = 'auto' } = {}) {
   const r0 = clamp(rowOf(pitch + 1.2 * (elHi - pitch) + 9), img.height * 0.03, img.height * 0.85);
   const r1 = clamp(rowOf(pitch + 1.2 * (elLo - pitch) - 7), r0 + 12, img.height * 0.97);
   const model = modelFor(img, { basis, focal, vw, vh, r0, r1 });
-  const line = skyLine(img, { r0, r1, model });
   // a cloud's edge over any terrain all round (with room for the scale): not searched with
-  const raw = pitch - (t.manualPitch ?? 0);
-  if (model) dropOver(line, rowOf(raw + 1.2 * (elHi + SEES.overDeg - raw) + (t.manualPitch ?? 0)));
+  const raw = pitch - (t.manualPitch ?? 0), rCut = rowOf(raw + 1.2 * (elHi + SEES.overDeg - raw) + (t.manualPitch ?? 0));
+  const line = skyLine(img, { r0, r1, model, ppd: focal * DEG * k, farFrom: rCut });
+  if (model) dropOver(line, rCut);
   return {
     img, line, basis, focal, vw, vh, halfFov, yawRange, why,
     yaw0: t.manualYaw, pitch0: t.manualPitch, fov0: settings.vFovDeg, zoom: g.z,
@@ -651,8 +651,11 @@ function finishJob(j) {
     if (pick.reason !== 'ambiguous' || pick.rivalYawDeg == null) return { ok: false, yawOk: false, reason: pick.reason, line: j.line, fov0: j.fov0, ...base };
     const a = lookAt(pick.yawDeg, pick.s), c = lookAt(pick.rivalYawDeg, pick.rivalS ?? pick.s);
     const va = a.yawOk ? a.value ?? 0 : 0, vc = c.yawOk ? c.value ?? 0 : 0, top = Math.max(va, vc);
-    base.search.closer = { values: [Math.round(va * 1000) / 1000, Math.round(vc * 1000) / 1000], at: [pick.yawDeg, pick.rivalYawDeg] };
-    if (!(top > 0) || Math.min(va, vc) / top > VERIFY.maxDistinct) return { ok: false, yawOk: false, reason: 'ambiguous', line: j.line, fov0: j.fov0, ...base };
+    // each close look searches round where it was taken: when both end on the same turn (the other's place fits
+    // best from either), that is no doubt between two places but one place found twice
+    const agree = a.yawOk && c.yawOk && Math.abs(wrap180((a.yawDeg ?? 0) - pick.yawDeg - ((c.yawDeg ?? 0) - pick.rivalYawDeg))) <= CIRCLE.sameDeg;
+    base.search.closer = { values: [Math.round(va * 1000) / 1000, Math.round(vc * 1000) / 1000], at: [pick.yawDeg, pick.rivalYawDeg], agree };
+    if (!(top > 0) || (!agree && Math.min(va, vc) / top > VERIFY.maxDistinct)) return { ok: false, yawOk: false, reason: 'ambiguous', line: j.line, fov0: j.fov0, ...base };
     if (va >= vc) r = a;
     else { r = c; turn = pick.rivalYawDeg; s = pick.rivalS ?? pick.s; }
   }
@@ -1124,8 +1127,8 @@ export function frameRecord({ look = false } = {}) {
     kind: 'skylinear-align-frame', version: 4, at: new Date().toISOString(),
     app: { version: APP_VERSION, autoAlign: settings.autoAlign !== false, autoScale: settings.autoScale !== false, aiSky: !!settings.aiSky,
       showAlignSeen: !!settings.showAlignSeen, noGps: !!settings.noGps, anchored: anchor?.src ?? null, locked: yawF.locked, waiting },
-    sees: seesNow() ? (({ mountains, low, high, unsure, none, sure, sees: yes, at }) => ({ mountains: r3(mountains), low: r3(low), high: r3(high),
-      unsure: r3(unsure), none: r3(none), sure: r3(sure), sees: yes, age: Math.round(performance.now() - at) }))(seesNow()) : null,
+    sees: seesNow() ? (({ mountains, low, high, near, unsure, none, sure, sees: yes, at }) => ({ mountains: r3(mountains), low: r3(low), high: r3(high),
+      near: r3(near), unsure: r3(unsure), none: r3(none), sure: r3(sure), sees: yes, age: Math.round(performance.now() - at) }))(seesNow()) : null,
     position: app.pos, view: { width: vw, height: vh, vFovDeg: settings.vFovDeg, zoom: app.zoom || 1, focal, autoScale: settings.autoScale !== false,
       anchor: anchor ? { src: anchor.src, yaw: anchor.yaw, pitch: anchor.pitch, ageS: Math.round((performance.now() - anchor.at) / 1000) } : null },
     device: { phone: app.phone ?? null, camera: camera.info ? { ...camera.info, ids: undefined } : null,

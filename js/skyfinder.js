@@ -525,7 +525,44 @@ function invert3(m) {
  * score (the edge score there, or the model's certainty), cand: { k, y,
  * score } (candidate j of column x at x·k + j; NaN where none; j = 0 is y) }.
  */
-export function skyLine(img, { r0 = 0, r1 = img.height - 1, theta = 0.08, thetaBelow = 0.35, landDev = 9, sky = null, model = null, k: K = 5 } = {}) {
+/**
+ * Below a crossing from sky into something the sky model calls near (row r of column x; arrays W × H, NaN
+ * where it gave no answer): is it the far land after all? A thin dark band between the sky and the sea — a
+ * coast, low hills, mountains far off in haze — reads like a window's bar to the model. It is taken for land
+ * when the sky just above is clear (0.85 or more within a degree), the model is sure of "near" somewhere in it (0.5 or more),
+ * it is thinner than maxRows (a lamp, a window's frame: thicker), and no clear sky (0.8 or more) goes on below
+ * it — a bar across the sky has the sky under it; the far land has the sea (sky-like, but less sure) or land.
+ */
+export function farLandBelow(S, L, N, W, H, x, r, maxRows) {
+  let sa = 0;                                                      // clear sky within a degree above (a quarter of maxRows)
+  for (let k = Math.max(0, r - Math.max(3, Math.round(maxRows / 4))); k < r; k++) { const sv = S[k * W + x]; if (Number.isFinite(sv) && sv > sa) sa = sv; }
+  if (sa < 0.85) return false;
+  let q = r, nb = 0, peak = 0;
+  for (; q < H && q < r + maxRows; q++) {
+    const j = q * W + x, sv = S[j];
+    if (!Number.isFinite(sv) || sv >= 0.5) break;                 // the band ends: sky (or the sea) again
+    const nv = N ? N[j] : 0, lv = L ? L[j] : 1 - sv;
+    if (nv >= lv || nv >= 0.5) { nb++; if (nv > peak) peak = nv; }
+  }
+  if (!nb || peak < 0.5 || nb >= maxRows) return false;            // none sure, or near all the way down
+  if (q >= H) return false;
+  if (q < r + maxRows) {
+    let s = 0, n = 0;
+    for (let k = q; k < Math.min(H, q + 3); k++) { const sv = S[k * W + x]; if (Number.isFinite(sv)) { s += sv; n++; } }
+    if (!n || s / n >= 0.8) return false;                          // clear sky under it: a bar across the sky
+  }
+  return true;
+}
+
+/**
+ * Mountains far off in haze above the model's line: how clear their edge must be (minStep), how far up (upDeg),
+ * the dip between it and the line's own edge (dip); and how they look — darker (by `darker`) and bluer (blue
+ * less red, by `bluer`) than the sky just above their edge, the haze's own colour, and darker than that sky all
+ * the way down to the line (by `gap`): a glow low in the sky, a cloud's base over it, is brighter, or yellower.
+ */
+export const FAINT = { minStep: 20, upDeg: 2.5, dip: 0.6, darker: 8, bluer: 15, gap: 10 };
+
+export function skyLine(img, { r0 = 0, r1 = img.height - 1, theta = 0.08, thetaBelow = 0.35, landDev = 9, sky = null, model = null, k: K = 5, ppd = img.height / 75, farFrom = 0 } = {}) {
   const { data, width: W, height: H } = img;
   r0 = clamp(Math.round(r0), 0, H - 1); r1 = clamp(Math.round(r1), r0, H - 1);
   // brightness and blue-minus-red, summed down each column (means over any rows in O(1))
@@ -569,7 +606,15 @@ export function skyLine(img, { r0 = 0, r1 = img.height - 1, theta = 0.08, thetaB
           const j = q * W + x;
           if (Number.isFinite(S[j])) { l += landAt(j); nr += nearAt(j); n++; }
         }
-        if (!n || nr >= l || l / n < 0.4) { blocked = true; continue; }
+        // something in front (below it the sky may go on), unless it is the far land the model took for one: a
+        // solid band (land or near, half or more) with no clear sky under it, at most 4° tall, and no higher
+        // than farFrom (over any terrain within reach, it is no land)
+        let far = false;
+        if (!n || nr >= l || l / n < 0.4) {
+          if (!(n && r >= farFrom && nr >= l && (l + nr) / n >= 0.5 && farLandBelow(S, M.land, M.near, W, H, x, r, Math.round(4 * ppd)))) { blocked = true; continue; }
+          far = true;
+        }
+        const solid = (l + nr) / n;
         l /= n;
         const a = S[(r - 1) * W + x], b = sv;
         let yy = r - 0.5 + clamp((a - 0.5) / (a - b), 0, 1);       // where the chance of sky crosses ½ (row centres at q + ½)
@@ -592,7 +637,36 @@ export function skyLine(img, { r0 = 0, r1 = img.height - 1, theta = 0.08, thetaB
           yy = best + (den < 0 ? clamp((0.5 * (d0 - d2)) / den, -0.5, 0.5) : 0);
         }
         y[x] = cy[x * K] = yy;
-        score[x] = cs[x * K] = clamp(Math.min(a, l), 0, 1);
+        score[x] = cs[x * K] = clamp(far ? 0.8 * Math.min(a, solid) : Math.min(a, l), 0, 1);
+        // and above it, the top of something the model took for sky: mountains far off in haze, pale against the
+        // sky, whose foot the model saw. An edge in the picture itself (as clear as FAINT.minStep), set apart
+        // from the one below by a dip, within FAINT.upDeg: the highest such, and the clearest if another — as
+        // candidates, which the match takes where they fit the terrain (the line stays the model's)
+        if (K > 1) {
+          const top = Math.max(r0 + 3, Math.round(yy - FAINT.upDeg * ppd)), found = [];
+          let low = Infinity;                                   // the least step between the line and row q
+          const hazy = (q) => {
+            const sky0 = mean(x, q - 4, q - 1), band = mean(x, q, q + 3);
+            if (band[0] - sky0[0] > -FAINT.darker || band[1] - sky0[1] < FAINT.bluer) return false;
+            for (let y = q + 2; y <= Math.round(yy) - 3; y++) if (mean(x, y, y + 2)[0] - sky0[0] > -FAINT.gap) return false;
+            return true;
+          };
+          for (let q = Math.round(yy) - 2; q >= top; q--) {
+            const d = step(q), up = step(q - 1), dn = step(q + 1);
+            if (d >= FAINT.minStep && d >= up && d > dn && low < FAINT.dip * d && hazy(q)) found.push({ q, d, up, dn });
+            low = Math.min(low, d);
+          }
+          if (found.length) {
+            const pick = [found[found.length - 1]];               // the highest
+            const clear = found.reduce((b, f) => (f.d > b.d ? f : b));
+            if (clear !== pick[0] && K > 2) pick.push(clear);
+            pick.forEach((f, j) => {
+              const den = f.up - 2 * f.d + f.dn;
+              cy[x * K + 1 + j] = f.q + (den < 0 ? clamp((0.5 * (f.up - f.dn)) / den, -0.5, 0.5) : 0);
+              cs[x * K + 1 + j] = 0.6 * score[x];
+            });
+          }
+        }
         break;
       }
     }

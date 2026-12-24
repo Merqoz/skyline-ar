@@ -77,7 +77,7 @@ console.log('skyfinder.js — the line from the model');
     const i = (y * W + x) * 4, land = y >= Math.round(ridge(x));
     img.data[i] = land ? 60 : 150; img.data[i + 1] = land ? 75 : 185; img.data[i + 2] = land ? 55 : 235; img.data[i + 3] = 255;
   }
-  const answer = ({ off = 0, bar = null, lamp = null, band = null } = {}) => {
+  const answer = ({ off = 0, bar = null, lamp = null, band = null, coast = 0 } = {}) => {
     const sky = new Float32Array(W * H), land = new Float32Array(W * H), near = new Float32Array(W * H);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const i = y * W + x, r = ridge(x) + off;
@@ -88,6 +88,10 @@ console.log('skyfinder.js — the line from the model');
       if (band && y >= band[0] && y < band[1]) n = 1;                      // a transom: across, in the sky
       if (lamp && Math.hypot(x - lamp[0], y - lamp[1]) < lamp[2]) n = 1;   // a lamp touching the ridge
       near[i] = n; land[i] = (1 - n) * l; sky[i] = (1 - n) * (1 - l);
+      // the far land taken for something near: a band under the ridge, and the sea under it (sky-like, unsure)
+      if (coast && y >= r) {
+        if (y < r + coast) { sky[i] = 0.03; near[i] = 0.7; land[i] = 0.27; } else { sky[i] = 0.6; land[i] = 0.3; near[i] = 0.1; }
+      }
     }
     return { sky, land, near };
   };
@@ -108,6 +112,24 @@ console.log('skyfinder.js — the line from the model');
   const none = answer();
   none.sky.fill(NaN);
   ok(!skyLine(img, { r0: 5, r1: H - 5, model: none }).y.some(Number.isFinite), 'where the model has no answer: no line');
+  // a coast or hills far off, a thin dark band between the sky and the sea: the model takes it for something near
+  const coast = skyLine(img, { r0: 5, r1: H - 5, model: answer({ coast: 5 }), ppd: 4 });
+  ok(xs.every(x => Math.abs(coast.y[x] - ridge(x)) <= 1), 'a thin band the model calls near, the sea under it: the far land, the line on its top (within a row)');
+  const high = skyLine(img, { r0: 5, r1: H - 5, model: answer({ coast: 5 }), ppd: 4, farFrom: 150 });
+  ok(!xs.some(x => Number.isFinite(high.y[x])), 'the same band higher than any terrain within reach could stand (above farFrom): not land, no line');
+  // mountains far off in haze over the land the model saw: a pale blue band 8 rows tall above the ridge (darker and
+  // bluer than the sky over it), sky to the model
+  const hazy = { width: W, height: H, data: new Uint8ClampedArray(img.data) };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const r = Math.round(ridge(x));
+    if (y >= r - 8 && y < r) { const i = (y * W + x) * 4; hazy.data[i] = 110; hazy.data[i + 1] = 150; hazy.data[i + 2] = 215; }
+  }
+  const far = skyLine(hazy, { r0: 5, r1: H - 5, model: answer(), ppd: 4 }), K = far.cand.k;
+  const near8 = xs.filter(x => far.cand.y.slice(x * K + 1, x * K + K).some(v => Math.abs(v - (Math.round(ridge(x)) - 8)) <= 1)).length;
+  ok(xs.every(x => Math.abs(far.y[x] - Math.round(ridge(x))) <= 0.5) && near8 >= 0.9 * xs.length,
+    `pale mountains far off above the model's line: the line stays the model's, and their edge is a candidate in ${near8} of ${xs.length} columns (for the match to take where it fits)`);
+  const clean = skyLine(img, { r0: 5, r1: H - 5, model: answer(), ppd: 4 });
+  ok(!xs.some(x => clean.cand.y.slice(x * K + 1, x * K + K).some(Number.isFinite)), 'a plain sky over the ridge: no such candidate');
 }
 
 console.log('skymask.js — an answer laid onto a later picture');
