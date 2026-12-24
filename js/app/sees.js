@@ -13,7 +13,8 @@
 // not for matching to ridges.
 // ---------------------------------------------------------------------------
 
-import { RAD, clamp } from '../geo.js';
+import { DEG, RAD, clamp } from '../geo.js';
+import { farLandBelow } from '../skyfinder.js';
 
 // sure: the model's certainty, at least, for a column to count (the lesser of
 // the sky's chance just above and the chance of no sky just below, less the
@@ -43,6 +44,33 @@ export const SEES = { sure: 0.6, riseDeg: 0.6, overDeg: 1.5, minShare: 0.08 };
  * lamp, a tree close by), unsure, none (shares of the columns), sure (the
  * mean certainty on mountains), sees }.
  */
+/**
+ * Down one column of the answer (x), the row where its sky gives way to land: the skyline. Sky, then something
+ * near — a window's frame with light on its edge, a bar, a lamp — is not it: read on below, where the sky may
+ * go on to the land (as Align's own line does). But a thin band the model calls near with no clear sky under
+ * it is the far land (a coast, hills far off: farLandBelow), not a bar — where `plausible(row)` allows land
+ * (not over any terrain within reach). { ty: the row, or -1; far: it was such a band; hidden: something near
+ * was met, and no land under sky after it }.
+ */
+export function skylineRow(m, x, plausible = () => true) {
+  const { w, h, sky, land, near } = m;
+  const maxRows = Math.round((4 * (m.focal ?? 500) * DEG * h) / (m.vh ?? h));      // 4° in the answer's rows
+  let run = 0, hidden = false;
+  for (let y = 0; y < h; y++) {
+    const i = y * w + x;
+    if (sky[i] >= 0.5) { run++; continue; }
+    if (run >= 2) {
+      const j = Math.min(h - 1, y + 1) * w + x;       // this row and the next: land, or something in front of it
+      const l = land[i] + land[j], nr = near[i] + near[j];
+      if (l > nr) return { ty: y, far: false, hidden: false };
+      if ((l + nr) / 2 >= 0.5 && plausible(y) && farLandBelow(sky, land, near, w, h, x, y, maxRows)) return { ty: y, far: true, hidden: false };
+      hidden = true;
+    }
+    run = 0;
+  }
+  return { ty: -1, far: false, hidden };
+}
+
 export function readSees(m, { eyeM = 2, top = null } = {}) {
   const { w, h, sky, land, near, basis, focal, vw, vh } = m;
   const corr = m.pitchCorr ?? 0;
@@ -50,28 +78,28 @@ export function readSees(m, { eyeM = 2, top = null } = {}) {
   const { f, r, u } = basis;
   const dirs = new Array(w).fill(null);
   let nM = 0, nL = 0, nH = 0, nN = 0, nU = 0, sumSure = 0;
+  // a row's direction: the answer's column and row → the view → the world, the way the phone pointed then
+  // (yy counts from the top edge, rows' middles at +½)
+  const dirOf = (x, yy) => {
+    const X = ((x + 0.5) / w) * vw - vw / 2, Y = vh / 2 - (yy / h) * vh;
+    const dx = f.x * focal + r.x * X + u.x * Y, dy = f.y * focal + r.y * X + u.y * Y, dz = f.z * focal + r.z * X + u.z * Y;
+    return { az: ((Math.atan2(dx, dy) * RAD) + 360) % 360, el: Math.asin(dz / Math.hypot(dx, dy, dz)) * RAD };
+  };
   for (let x = 0; x < w; x++) {
-    let run = 0, ty = -1, isNear = false;
-    for (let y = 0; y < h; y++) {
-      const i = y * w + x, s = sky[i];
-      if (s >= 0.5) { run++; continue; }
-      if (run >= 2) { ty = y; isNear = near[i] > land[i]; break; }
-      run = 0;
-    }
-    if (ty < 1) continue;
+    // far land is no higher than any terrain within reach could be
+    const plausible = top ? (y) => { const d = dirOf(x, y); return d.el - corr <= top(d.az) + SEES.overDeg; } : undefined;
+    const { ty, far, hidden } = skylineRow(m, x, plausible);
+    if (ty < 1) { if (hidden) nN++; continue; }
     const at = (yy) => Math.min(h - 1, Math.max(0, yy)) * w + x;
     const a = sky[at(ty - 1)], b = sky[at(ty)];
     const yy = ty - 0.5 + clamp((a - 0.5) / Math.max(1e-6, a - b), 0, 1);
     // sky just above, none just below (land, or something in front of it lower down), and the edge itself not near
     const up = (sky[at(ty - 1)] + sky[at(ty - 2)]) / 2, dn = 1 - (sky[at(ty)] + sky[at(ty + 1)]) / 2;
-    const sure = Math.max(0, Math.min(up, dn) * (1 - near[at(ty)]));
-    // its direction: the answer's column and row → the view → the world, the way the phone pointed then
-    const X = ((x + 0.5) / w) * vw - vw / 2, Y = vh / 2 - (yy / h) * vh;      // yy counts from the top edge (rows' middles at +½)
-    const dx = f.x * focal + r.x * X + u.x * Y, dy = f.y * focal + r.y * X + u.y * Y, dz = f.z * focal + r.z * X + u.z * Y;
-    const az = ((Math.atan2(dx, dy) * RAD) + 360) % 360, el = Math.asin(dz / Math.hypot(dx, dy, dz)) * RAD;
+    const sure = Math.max(0, far ? 0.85 * Math.min(up, dn) : Math.min(up, dn) * (1 - near[at(ty)]));
+    const { az, el } = dirOf(x, yy);
     const raw = el - corr, hi = top ? top(az) : Infinity;
-    const kind = isNear ? 'near' : sure < SEES.sure ? 'unsure' : raw > hi + SEES.overDeg ? 'high' : raw >= horizon + SEES.riseDeg ? 'mountain' : 'low';
-    if (kind === 'mountain') { nM++; sumSure += sure; } else if (kind === 'low') nL++; else if (kind === 'high') nH++; else if (kind === 'near') nN++; else nU++;
+    const kind = sure < SEES.sure ? 'unsure' : raw > hi + SEES.overDeg ? 'high' : raw >= horizon + SEES.riseDeg ? 'mountain' : 'low';
+    if (kind === 'mountain') { nM++; sumSure += sure; } else if (kind === 'low') nL++; else if (kind === 'high') nH++; else nU++;
     dirs[x] = { az, el, sure, kind };
   }
   return {
