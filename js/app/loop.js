@@ -85,6 +85,15 @@ export function startLoop() {
     // Aircraft and ships keep moving when the view does not.
     const live = traffic.data.aircraft.length + traffic.data.vessels.length > 0;
     if (!needsRedraw && (live || renderer.traffic.length) && t - app.trafficAt > TRAFFIC_FRAME_MS) needsRedraw = true;
+    // A "possible moon" (or sun) offered to tap: it pulses, and stays on the moon in the picture if the view is
+    // dragged; gone once no longer offered (8 s after Align last saw it), the view drawn once more without it
+    const ask = renderer.skyAsk;
+    if (ask && performance.now() - ask.at > 8000) { renderer.skyAsk = null; needsRedraw = true; }
+    else if (ask) {
+      ask.dYaw = (app.tracker.manualYaw ?? 0) - ask.yaw;
+      ask.dPitch = (app.tracker.manualPitch ?? 0) - ask.pitch;
+      if (t - (ask.drawnAt ?? 0) > 50) needsRedraw = true;
+    }
 
     if (needsRedraw) {
       needsRedraw = false;

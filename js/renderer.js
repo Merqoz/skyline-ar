@@ -484,6 +484,8 @@ export class Renderer {
         try { this.viewLayer(ctx, P, w, h, mode); } catch (e) { console.warn('[SkylineAR] view layer', e); }
       }
       if (mode === 'ar' && settings.showAlignSeen && (this.alignSeen || this.alignMask || this.alignSees || this.alignOutlines || this.alignSky)) this._drawAlignSeen(ctx, basis, focal, w, h);
+      // a sun or moon Align was not sure of: offered to tap, whether or not Show what Align sees is on
+      this.skyAskHits = mode === 'ar' && this.skyAsk ? this._drawSkyAsk(ctx, basis, focal, w, h) : [];
     }
 
     // Trails and roads lie on the ground, under the sun's path and every name.
@@ -1098,6 +1100,53 @@ export class Renderer {
       const upAng = q ? Math.atan2(q.y - p.y, q.x - p.x) : -Math.PI / 2;
       drawMoonDisc(ctx, p.x, p.y, 8, position.fraction, upAng, position.limbDeg, hidden);
     }
+  }
+
+  /**
+   * A sun or moon Align saw but did not take by itself (autoalign.js offerSky): a pulsing ring where the camera saw
+   * it, kept with its bearing as the phone moves, and "possible moon found — tap to align". Returns where each was
+   * drawn ({ x, y, r, i, label: { x, y, hw, hh } }) for the tap.
+   */
+  _drawSkyAsk(ctx, basis, focal, w, h) {
+    const ask = this.skyAsk, now = performance.now(), age = now - ask.at, hits = [];
+    ask.drawnAt = now;
+    if (age > 8000) return hits;
+    // seen with the corrections then; a drag since (dYaw, dPitch, set by the frame loop) moves the drawn world
+    // under it — turned and tilted along, it stays on the moon in the picture
+    const dYaw = ask.dYaw ?? 0, dPitch = ask.dPitch ?? 0;
+    const alpha = age > 6500 ? Math.max(0, (8000 - age) / 1500) : 1, pulse = 0.5 + 0.5 * Math.sin(now / 260);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    setFont(ctx, 650, 12, F_MONO, 'condensed');
+    ctx.textAlign = 'center';
+    ask.items.forEach((it, i) => {
+      const az = it.az - dYaw, el = it.el + dPitch;
+      const p = projectDir(dirFromAzEl(az, el), basis, focal, w, h);
+      if (!p || p.x < -40 || p.x > w + 40 || p.y < -40 || p.y > h + 40) return;
+      const q = projectDir(dirFromAzEl(az, el + Math.max(0.3, it.r ?? 0.3)), basis, focal, w, h);
+      const rr = Math.max(14, q ? Math.hypot(q.x - p.x, q.y - p.y) + 8 : 14);
+      ctx.strokeStyle = `rgba(255,236,170,${(0.55 + 0.4 * pulse).toFixed(2)})`;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, rr + 3 * pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const word = ask.kind === 'moon' ? 'moon' : 'sun';
+      const l1 = ask.items.length > 1 ? `possible ${word} ${i + 1}` : `possible ${word} found`, l2 = 'tap to align';
+      // under the ring, kept on the screen (above it, near the bottom)
+      setFont(ctx, 650, 12, F_MONO, 'condensed');
+      const half = ctx.measureText(l1).width / 2 + 6;
+      const tx = Math.min(Math.max(p.x, half), w - half);
+      const below = p.y + rr + 34 < h - 8, ty = below ? p.y + rr + 18 : p.y - rr - 22;
+      haloText(ctx, l1, tx, ty, 'rgba(255,240,190,0.98)', 5);
+      setFont(ctx, 500, 11, F_MONO, 'condensed');
+      haloText(ctx, l2, tx, ty + 14, 'rgba(255,240,190,0.85)', 4);
+      // (the words can be tapped too)
+      hits.push({ x: p.x, y: p.y, r: rr, i, label: { x: tx, y: ty + 3, hw: half, hh: 16 } });
+    });
+    ctx.restore();
+    return hits;
   }
 
   /**

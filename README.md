@@ -159,7 +159,7 @@ skyline-ar/
     ├── skyfinder.test.mjs    the real skyline in made-up camera pictures (clouds, snow, haze, trees, dusk, a storm, a flat sea), found and fitted the way Align does; Align by itself's filter, its first lock and its anchor; the drawn skyline per column, 32 checks
     ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord; two ranges alike at a glance, told apart close up; how much the camera's own line rises and falls, 67 checks
     ├── moon.test.mjs         the moon: Meeus's worked example, eight places and moments against an independent ephemeris (within 0.002°), its phase and lit side, its rise and set over a flat horizon and behind a ridge, up all day in the far north, 10 checks
-    ├── celestial.test.mjs    the sun and the moon in pictures: the moon found to a tenth of a pixel, a lamp at another height left out, two alike refused, under the skyline, a too-bright sky, a cut sun and a bright cloud not taken; the compass's error from where it is seen; the glow along the sun's line, 17 checks
+    ├── celestial.test.mjs    the sun and the moon in pictures: the moon found to a tenth of a pixel, a lamp at another height left out (also searched across the whole picture), two alike not taken but handed back to choose from, under the skyline, a too-bright sky, a cut sun and a bright cloud not taken; the compass's error from where it is seen; the glow along the sun's line, 18 checks
     ├── outlines.test.mjs     the terrain's inner outlines: laid into the picture's columns as drawn, found on the picture's own edges, a turn put right with a nearly flat skyline (zoomed, rolled, outlines drawn too high or low, standing 8 m off), and left out among trees, where they are not there, off to the side or hidden by something near, 13 checks
     ├── device.test.mjs       the phone and its cameras: lenses, the cameras a phone lists, which iPhone a screen and its cameras point to, the lines Settings shows, 20 checks
     ├── remember.test.mjs     the compass correction kept where you stand: found again within 50 m (more on a poor fix), not further or after 30 days, one per place, forgotten on Reset, storage that fails, 15 checks
@@ -196,7 +196,9 @@ skyline-ar/
                               it, the next session there starts from it); matches the inner outlines of ridges in
                               front of farther land; draws the 3D terrain see-through over the camera; at night, with
                               no skyline to see and a lamp under it, aligns to the moon and follows it when the compass
-                              moves; islands on a second coast: main ones, one named where it is
+                              moves; offers a moon 60° from where the compass puts it, or out of reach of where the hand
+                              put the view — «possible moon found» — and a tap on it aligns there; lets it go when turned
+                              away and aligns to it again after the gyroscope drifted; islands on a second coast: main ones, one named where it is
                               seen, the crosshair on its slope, every island on a switch
                               (npm run test:browser). Its camera films a made-up mountain view
                               (browser/camera-picture.mjs) rather than Chromium's green test picture.
@@ -644,22 +646,25 @@ calibration state). That's why every app like this needs a nudge:
   reads, it looks for each that stands clear of the terrain: a bright,
   round, compact blob at its height (within the phone's sense of level),
   above the camera's skyline, standing out from the sky round it, and the
-  only one there — anywhere up to a quarter turn from where the view puts
-  it until Align holds the view, a little either way once it does. Its
+  only one there — across the whole picture at its height until Align holds
+  the view (before 1.45 only a quarter turn either way), a little either way
+  once it does. Its
   middle, to a fraction of a pixel, against where it truly is, is one more
   measurement in the same filter the skyline fits go into, counted by how
   surely it is seen (a fifth of a degree for the moon at night, a quarter
-  for the blooming sun, less sure toward the picture's corners). Not yet
-  held, three pictures that agree lock the view as skyline fits do — at
-  night the moon alone aligns it. Held and agreeing, it sharpens the hold.
+  for the blooming sun, less sure toward the picture's corners). Near where
+  the view puts it and not yet held, three pictures that agree lock the view
+  as skyline fits do — at night the moon alone aligns it (far from there,
+  see «possible moon found» below). Held and agreeing, it sharpens the hold.
   Held and disagreeing, the skyline is looked at where the sun or moon puts
   the view: if it fits there clearly, the two agree and the view goes there;
   if there is no skyline to say, the filter weighs it like a fit (three that
-  agree move the hold); if the skyline holds where it is, the light is left
-  out — a lamp or a window can shine where the moon should be. A lamp at
-  another height is never looked at, one as bright at the same height makes
-  it doubtful and nothing is taken. Put right by hand, the view follows the
-  sun or moon only within reach, as it follows clear fits. The search all
+  agree move the hold); if the skyline holds where it is, the light is not
+  taken — a lamp or a window can shine where the moon should be. A lamp at
+  another height is never looked at; one as bright at the same height makes
+  it doubtful, and nothing is taken by itself. Put right by hand, the view
+  follows the sun or moon only within reach, as it follows clear fits. What
+  is not taken is offered to tap (below). The search all
   the way round takes nothing they contradict, and between two far-apart
   look-alikes takes the one they agree with. The Align button aligns to the
   sun or moon when the skyline gives no fit. Show what Align sees rings the
@@ -678,6 +683,29 @@ calibration state). That's why every app like this needs a nudge:
   the view. It speaks rarely, on purpose: on the 117 frames saved on the
   23rd and 24th it spoke once — on a frame the compass had 60° wrong,
   disagreeing with that and agreeing with the truth.
+- **«Possible moon found» — tap to align** (1.45). One night at a window
+  the moon was in 15 of 26 saved pictures, and Align used it once: the view
+  was 115° off (a correction kept from an earlier wrong match, and the
+  compass out the other way), and 1.44 looked only a quarter turn either way
+  of where the view put the moon. Now, until the hold is sure, Align looks
+  across the whole picture at the moon's height (each blob within 2.5° of
+  it). Found near where the view puts it — within 30°, about what a house
+  does to a compass — it is taken by itself as before. Farther, it could be
+  a lamp at its height: it is taken only if the skyline fits where it puts
+  the view; otherwise it is ringed in the picture, pulsing, with «possible
+  moon found — tap to align», and said once in a toast. Two alike are both
+  ringed, for you to tap the right one; with the view put elsewhere by hand,
+  a moon out of reach is always offered, never taken by itself. A tap on the
+  ring aligns the view so the drawn moon sits on the real one, and holds it
+  there: the moon is the anchor. Turned away from it (or behind a cloud) for
+  6 seconds, the hold lets go and the contour lines lead again — the
+  gyroscope drifts — and when the moon is back in the picture, seen twice
+  alike near where the view puts it, the view is aligned to it again. The
+  sun is offered and followed the same way. Replayed on that night's frames,
+  the moon is found in the same 15 pictures, within 0.9° of its height, all
+  saying the compass was out by 26.8° ± 0.6°: offered from the fifth picture,
+  12 seconds in; and after a Reset (without the wrong correction kept) 27°
+  is near enough to be taken by itself.
 - **Zoomed in, Align still reads the whole picture the camera takes** —
   every look, near or wide. The zoom only blows the same video up: no more
   detail, only softer, and at 4× a blur in which window bars, a lamp and
@@ -767,8 +795,9 @@ calibration state). That's why every app like this needs a nudge:
 - **Align uses inner outlines**: Settings → Experimental, on by default.
   Switched off, Align fits the skyline alone, as before 1.43.
 - **Align uses the sun and the moon**: Settings → Experimental, on by
-  default. Switched off, they and their glow are left out of Align (the sun
-  and moon are still drawn, with Settings → On screen → Sun and moon).
+  default. Switched off, they and their glow are left out of Align and none
+  is offered to tap (the sun and moon are still drawn, with Settings → On
+  screen → Sun and moon).
 - **3D terrain over the camera**: Settings → Experimental. Draws the terrain
   the app knows — the photo-like 3D view, from the same heights as the
   contour — see-through over the camera picture, sky left clear. Where its
@@ -1468,7 +1497,13 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    seen at (through the same pinhole camera the terrain is drawn with) against
    the bearing it truly has is the compass's error, exactly — a turn about the
    vertical moves every pixel's bearing alike. The sun is looked for only a
-   degree or more clear of the terrain, the moon 0.6°.
+   degree or more clear of the terrain, the moon 0.6°. Until Align's hold is
+   sure (confirmed in the last 10 s, and not put by hand), the window is the
+   whole picture's width in a band round the body's height, and each blob's
+   middle must be within 2.5° of that height; once sure, 1.5° (or four times
+   the hold's uncertainty) either way and 1.2° of height. Two blobs alike
+   (the second at least 0.6 of the best's score, apart) are both handed back
+   to be offered.
 
    **The glow**: the sky's brightness and warmth in a band 0.8–6° over the
    camera's skyline, column by column, fitted by a + b·exp(−½(Δ/50°)²), Δ each
@@ -1986,7 +2021,7 @@ orientation matrices, the auto-align solver) has a test suite:
 ```bash
 npm test        # ~1880 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, the clean test, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 179 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 182 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ### Making the sky model

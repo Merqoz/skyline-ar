@@ -1043,14 +1043,36 @@ try {
   // to it by itself; the moon is drawn in its phase where it is, and ringed where it was seen. Then the compass moves
   // 4° more (a magnet, a recalibration): the moon, still in the picture, takes the hold along.
   const facing2 = await inApp(arPage, () => window.__pose.alpha);
+  const faceMoon = async (out) => {
+    for (let k = 0; k < 2; k++) {
+      await inApp(arPage, (az) => {
+        const S = window.__skylinear;
+        window.__pose.alpha = (window.__pose.alpha - (((az - S.app.lastResult.heading + 540) % 360) - 180) + 720) % 360;
+      }, 268.5 + out);        // (as the compass draws it, that many degrees out: truly facing the moon)
+      await arPage.waitForTimeout(400);
+    }
+  };
+  // First the moon far from where the compass puts it — 60° (a compass beside a steel beam; one night a correction
+  // kept from a wrong match put it 115° off): a light at its height there could be a lamp, so it is not taken by
+  // itself. It is offered at once, “possible moon found”; a tap on it aligns the view there, held on the moon.
+  await inApp(arPage, () => { window.__pull = 0; window.__skylinear.resetAlignment(); window.__skylinear.align.now = () => new Date('2026-12-20T00:45:00Z'); window.__night = { lampDeg: 4.5 }; window.__truth.yaw = 60; });
+  await faceMoon(60);
+  const farOffer = await arPage.waitForFunction(() => {
+    const S = window.__skylinear, h = S.renderer.skyAskHits?.[0];
+    const toast = [...document.querySelectorAll('#toasts .toast')].map(t => t.textContent).find(t => /^Possible moon found/.test(t));
+    return S.align.skyAsk?.kind === 'moon' && h && toast ? { x: h.x, y: h.y, toast } : false;
+  }, null, { timeout: 20000 }).then(h => h.jsonValue()).catch(() => null);
+  await arPage.waitForTimeout(3000);
+  const farLeft = await inApp(arPage, () => ({ yaw: window.__skylinear.app.tracker.manualYaw, by: window.__skylinear.align.held.by, hit: window.__skylinear.renderer.skyAskHits?.[0] ?? null }));
+  if (farLeft.hit) await arPage.mouse.click(farLeft.hit.x, farLeft.hit.y);
+  const farTapped = await arPage.waitForFunction(() => {
+    const S = window.__skylinear, t = S.app.tracker;
+    return Math.abs(t.manualYaw - 60) < 0.35 && S.align.held.by === 'moon' ? t.manualYaw : false;
+  }, null, { timeout: 8000 }).then(h => h.jsonValue()).catch(() => null);
+  ok(farOffer && Math.abs(farLeft.yaw) < 1 && !farLeft.by && farTapped != null,
+    `the moon 60° from where the compass puts it: not taken by itself (the view left at ${farLeft.yaw.toFixed(1)}°), offered at once — “${farOffer?.toast ?? 'not offered'}”; a tap on it aligns the view there (${farTapped?.toFixed(2)}°, truly 60°), held on the moon`);
   await inApp(arPage, () => { window.__pull = 0; window.__skylinear.resetAlignment(); window.__skylinear.align.now = () => new Date('2026-12-20T00:45:00Z'); window.__night = { lampDeg: 4.5 }; window.__truth.yaw = 13.9; });
-  for (let k = 0; k < 2; k++) {
-    await inApp(arPage, (az) => {
-      const S = window.__skylinear;
-      window.__pose.alpha = (window.__pose.alpha - (((az - S.app.lastResult.heading + 540) % 360) - 180) + 720) % 360;
-    }, 268.5 + 13.9);         // (as the compass draws it, 13.9° out: truly facing the moon)
-    await arPage.waitForTimeout(400);
-  }
+  await faceMoon(13.9);
   const moonLock = async (yaw) => arPage.waitForFunction((y) => {
     const S = window.__skylinear, t = S.app.tracker, f = S.align.sky?.fix;
     return Math.abs(t.manualYaw - y) < 0.3 && f?.kind === 'moon' && document.getElementById('btnAlign').dataset.auto === 'locked'
@@ -1064,6 +1086,40 @@ try {
   await inApp(arPage, () => { window.__truth.yaw = 17.9; });
   const moved = await moonLock(17.9);
   ok(moved, `the compass 4° further out: the moon, still in the picture, takes the hold along (${moved?.yaw?.toFixed(2)}°, truly 17.9°)`);
+  // Put by hand somewhere else (a drag across the view): the moon, far from where the hand put it, is not taken by
+  // itself — it is offered, "possible moon found — tap to align"; a tap on it aligns there, held on the moon.
+  const mid = await arPage.evaluate(() => ({ x: innerWidth / 2, y: innerHeight * 0.62 }));
+  await arPage.mouse.move(mid.x, mid.y);
+  await arPage.mouse.down();
+  for (let k = 1; k <= 8; k++) await arPage.mouse.move(mid.x + 15 * k, mid.y);
+  await arPage.mouse.up();
+  const handYaw = await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw);
+  const offered = await arPage.waitForFunction(() => {
+    const S = window.__skylinear, h = S.renderer.skyAskHits?.[0];
+    return S.align.skyAsk && h ? { x: h.x, y: h.y, kind: S.align.skyAsk.kind, toast: [...document.querySelectorAll('#toasts .toast')].map(t => t.textContent).find(t => /^Possible moon found/.test(t)) ?? '' } : false;
+  }, null, { timeout: 20000 }).then(h => h.jsonValue()).catch(() => null);
+  if (offered) await arPage.mouse.click(offered.x, offered.y);
+  const tapped = await arPage.waitForFunction(() => {
+    const t = window.__skylinear.app.tracker;
+    return Math.abs(t.manualYaw - 17.9) < 0.35 && !window.__skylinear.align.skyAsk ? t.manualYaw : false;
+  }, null, { timeout: 8000 }).then(h => h.jsonValue()).catch(() => null);
+  const heldBy = await inApp(arPage, () => window.__skylinear.align.held.by);
+  ok(offered?.kind === 'moon' && offered.toast && Math.abs(handYaw - 17.9) > 5 && tapped != null && heldBy === 'moon',
+    `dragged by hand to ${handYaw.toFixed(1)}°: the moon is offered — ringed in the picture, “possible moon found — tap to align” (${offered ? `at ${offered.x.toFixed(0)}, ${offered.y.toFixed(0)}; “${offered.toast}”` : 'not offered'}); a tap on it aligns the view there (${tapped?.toFixed(2)}°, truly 17.9°), held by the ${heldBy}`);
+  // Turned away from the moon, it is let go of (the contour lines lead while it is out of the picture); meanwhile the
+  // gyroscope drifts 2°; turned back, the moon is seen 2° from where the view had drifted: aligned to it again.
+  const facingMoon = await inApp(arPage, () => window.__pose.alpha);
+  await inApp(arPage, (a) => { window.__pose.alpha = (a + 70) % 360; }, facingMoon);
+  const letGo = await arPage.waitForFunction(() => {
+    const h = window.__skylinear.align.held;
+    return !h.by && h.sky === 'moon';
+  }, null, { timeout: 15000 }).then(() => true).catch(() => false);
+  await inApp(arPage, (a) => { window.__truth.yaw = 19.9; window.__pose.alpha = a; }, facingMoon);
+  const again = await arPage.waitForFunction(() => {
+    const S = window.__skylinear, t = S.app.tracker;
+    return Math.abs(t.manualYaw - 19.9) < 0.3 && S.align.held.by === 'moon' ? t.manualYaw : false;
+  }, null, { timeout: 20000 }).then(h => h.jsonValue()).catch(() => null);
+  ok(letGo && again != null, `turned away from the moon it is let go of (the contour lines lead${letGo ? '' : ' — NOT let go'}); back to it after the gyroscope drifted 2°: aligned to the moon again (${again?.toFixed(2)}°, truly 19.9°), held by it`);
   // back as it was: day, the compass as before, facing the highest skyline, the view settled there again
   await inApp(arPage, (a) => { window.__night = null; window.__truth.yaw = 7.9; window.__skylinear.align.now = null; window.__pose.alpha = a; }, facing2);
   await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 7.9) < 0.12, null, { timeout: 30000 }).catch(() => {});

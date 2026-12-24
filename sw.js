@@ -21,7 +21,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v42';  // bumped for the sun and the moon in Align, the moon drawn, the glow check (1.44.0)
+const SHELL_CACHE = 'skylinear-shell-v43';  // bumped for «possible moon found», the moon as anchor, the whole-picture search (1.45.0)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 

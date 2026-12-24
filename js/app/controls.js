@@ -13,7 +13,7 @@ import { recomputeView, setEye, stepTo } from './viewpoint.js';
 import { openPoiDraft, openPoiForEdit, placeFromScreen, setPlacing } from './points.js';
 import { askPeek, dismissPeek, openDetail, summitFor } from './cards.js';
 import { closeDevMap, devMap, devMapOpen, openDevMap, syncMapChrome } from './bigmap.js';
-import { anchorView, forgetHere, forgetPlace, resetAutoAlign } from './autoalign.js';
+import { anchorView, approveSkyAt, forgetHere, forgetPlace, resetAutoAlign } from './autoalign.js';
 import { fovTimes, scaleBarOpen, scaleByHand, setZoom } from './lens.js';
 
 // Set up once: a second session (after ✕) reuses these. Without the guard,
@@ -280,6 +280,9 @@ function handleTap(x, y) {
 
   // Placing a new point takes priority over everything else.
   if (app.placing) { placeFromScreen(x, y); return; }
+
+  // A "possible moon" (or sun) Align offered: a tap on it aligns the view to it.
+  if (app.mode === 'ar' && approveSkyAt(x, y)) return;
 
   // What the finger is on, if anything: a label elsewhere opens its card at
   // once, as it always has.

@@ -56,7 +56,12 @@ console.log('celestial.js — finding the moon and the sun');
   // one as bright at the same height, 12° along: which is the moon? Not taken
   const two = picture(night([moonAt(171.3, 140.7), moonAt(251.3, 141.2)]), 3);
   const d2 = findDisc(two, { kind: 'moon', pred: { x: 165, y: 143 }, winX: 60 * PPD, winY: 2.5 * PPD, ppd: PPD, line: lineAt(400) });
-  ok(!d2.found && d2.why === 'ambiguous', `two alike at the moon's height: not taken (${d2.why})`);
+  ok(!d2.found && d2.why === 'ambiguous' && d2.alts?.length === 2 && d2.alts.some(a => Math.abs(a.x - 171.3) < 0.3) && d2.alts.some(a => Math.abs(a.x - 251.3) < 0.3),
+    `two alike at the moon's height: not taken by itself (${d2.why}), both handed back to choose from — at x ${d2.alts?.map(a => a.x.toFixed(1)).join(' and ')}`);
+  // searched across the whole picture with each blob's height checked (a phone held at a slant): the lamp is not at
+  // the moon's height, the moon is
+  const dh = findDisc(lamp, { kind: 'moon', pred: { x: 160, y: 150 }, winX: W, winY: 10 * PPD, ppd: PPD, line: lineAt(400), accept: (x, y) => Math.abs(y - 140.7) < 2.5 * PPD });
+  ok(dh.found && Math.abs(dh.x - 171.3) < 0.15 && dh.cands.some(c => c.why === 'height'), 'across the whole picture, each blob’s height checked: the lamp left out for its height, the moon found');
   // once Align holds the view, the window is a little either way: the other is not in it
   const d3 = findDisc(two, { kind: 'moon', pred: { x: 170, y: 141 }, winX: 2 * PPD, winY: 1.2 * PPD, ppd: PPD, line: lineAt(400) });
   ok(d3.found && Math.abs(d3.x - 171.3) < 0.15, 'held, looked for 2° either way: the moon alone');
