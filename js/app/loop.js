@@ -45,6 +45,19 @@ function ensurePhoto(mode) {
   if (pv.ready) renderer.photo = pv;
 }
 
+// The same terrain over the camera (Settings → Experimental): made the first
+// time the camera view is drawn with the switch on.
+let overTried = false;
+function ensureOverTerrain(mode) {
+  if (overTried || mode !== 'ar' || !settings.terrainOver) return;
+  overTried = true;
+  const el = document.getElementById('terrainOver');
+  if (!el) return;
+  const pv = new PhotoView(el, { overlay: true });
+  pv.onRedraw = invalidate;
+  if (pv.ready) renderer.overTerrain = pv;
+}
+
 // The view counts as "moved" past ~0.03° of rotation — under that, sensor
 // smoothing has converged and redrawing identical pixels just burns battery.
 const COS_STILL = Math.cos(0.03 * DEG);
@@ -77,6 +90,7 @@ export function startLoop() {
       needsRedraw = false;
       sig = { f: basis.f, u: basis.u, focal, w, h, mode };
       ensurePhoto(mode);
+      ensureOverTerrain(mode);
       renderer.insets.bottom = bottomInset();
       if (mode === 'ar') placeLens();              // the zoom pill rides just above the timeline
       app.trafficAt = t;

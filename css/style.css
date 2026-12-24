@@ -139,6 +139,16 @@ button { cursor: pointer; }
 }
 #photo.on { display: block; }
 
+/* The same terrain over the camera, see-through (Settings → Experimental). */
+#terrainOver {
+  position: fixed; inset: 0;
+  width: 100vw; height: 100vh;
+  display: none;
+  pointer-events: none;
+  opacity: 0.5;
+}
+#terrainOver.on { display: block; }
+
 #view {
   position: fixed; inset: 0;
   width: 100vw; height: 100vh;

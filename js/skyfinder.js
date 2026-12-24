@@ -443,7 +443,7 @@ export function fitPoseFull(yMeas, conf, pred, ppd, s0, p0, {
 }
 
 /** The inverse of a small square matrix (Gauss–Jordan with pivoting), or null. */
-function invertN(M) {
+export function invertN(M) {
   const n = M.length, A = M.map((r, i) => { const a = new Float64Array(2 * n); a.set(r); a[n + i] = 1; return a; });
   for (let c = 0; c < n; c++) {
     let piv = c;
@@ -1144,7 +1144,9 @@ export function fitToLine(line, pred, ppd, { maxShiftDeg = 3, featureless = fals
     sigmaYawDeg: fit.sigmaYawDeg, sigmaPitchDeg: fit.sigmaPitchDeg,
     rmsDeg: fit.rmsDeg, coverage: fit.coverage, support: land / have, distinct: m.distinct,
     sharp: land ? Math.min(1, (fit.sharpSum ?? 0) / land) : 0, inliers: fit.inliers ?? 0,
-    y, conf, matched,
+    // what the fit went by, for refining it further (outlines.js): the drawn skyline and the whole pose
+    y, conf, matched, pred,
+    pose: { s: fit.s, p: fit.p, q: fit.q, E: fit.E ?? 0, N: fit.N ?? 0, U: fit.U ?? 0, z: fit.z ?? 1, cy: useFull ? full.cy : null, full: useFull },
     ...(useFull ? { z: fit.z, E: fit.E, N: fit.N, U: fit.U, sigmaZoom: fit.sigmaZoom, sigmaPosM: fit.sigmaPosM, sigmaUpM: fit.sigmaUpM,
       zoomVif: fit.zoomVif, nearCols: fit.nearCols, farCols: fit.farCols } : {}),
   };

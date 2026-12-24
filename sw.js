@@ -21,7 +21,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v40';  // bumped for the mountains far back: past a window's frame, the far land, hazy ridges (1.42.0)
+const SHELL_CACHE = 'skylinear-shell-v41';  // bumped for the inner outlines, the 3D terrain over the camera, no jump to a near twin (1.43.0)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 
