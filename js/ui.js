@@ -802,6 +802,7 @@ export class UI {
     $('chkAlignSeen').checked = !!settings.showAlignSeen;
     $('chkTerrainOver').checked = !!settings.terrainOver;
     $('chkOutlines').checked = settings.outlines !== false;
+    $('chkSunMoon').checked = settings.sunMoon !== false;
     $('chkAiSky').checked = !!settings.aiSky;
     $('chkTag').checked = !!settings.showTag;
     $('chkNameEdges').checked = !!settings.showNameEdges;
@@ -940,6 +941,11 @@ export class UI {
       saveSettings();
       this.onSettingsChanged?.('terrainOver');
     };
+    $('chkSunMoon').onchange = () => {
+      settings.sunMoon = $('chkSunMoon').checked;
+      saveSettings();
+      this.onSettingsChanged?.('sunMoon');
+    };
     $('chkOutlines').onchange = () => {
       settings.outlines = $('chkOutlines').checked;
       saveSettings();
@@ -1061,11 +1067,11 @@ export class UI {
     b.setAttribute('aria-label', say);
   }
 
-  setSunState({ visible, minutes, following, events, path, lit, day }) {
+  setSunState({ visible, minutes, following, events, path, lit, day, moon }) {
     $('sunBar').classList.toggle('hidden', !visible);
     if (!visible) return;
     if (day) $('sunDate').textContent = day.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
-    this.dayBar.set({ minutes, path, events, lit });
+    this.dayBar.set({ minutes, path, events, lit, moon });
     const hhmm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     if (minutes != null) {
       this.el.rngTime.value = minutes;

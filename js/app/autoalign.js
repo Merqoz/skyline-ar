@@ -67,8 +67,9 @@ import { compassWords } from '../details.js';
 import { OrientationTracker } from '../sensors.js';
 import { AlignFilter, captureFrame, drawnRows, lineRelief, seenAngles, turnBasis } from '../align.js';
 import { choosePuzzle, fitToLine, pickScaled, predicted, puzzleMatch, skyLine } from '../skyfinder.js';
-import { sampleHorizon, skylineWithin } from '../horizon.js';
+import { horizonAngleAt, sampleHorizon, skylineWithin } from '../horizon.js';
 import { fitWithOutlines, outlineCurves } from '../outlines.js';
+import { BODY, GLOW, bodyNow, findDisc, fromPicture, glowCue, skyFix, toPicture } from '../celestial.js';
 import { projectSkylinePoints } from '../renderer.js';
 import { $, app, camera, canvas, renderer, ui } from './state.js';
 import { focalPx, invalidate } from './loop.js';
@@ -111,6 +112,12 @@ const TRACK = { minInliers: 35, maxRmsDeg: 0.3, maxSigmaYawDeg: 0.35, maxDistinc
 // The search all the way round, and over the scale: after three wide looks in a row see the skyline but fit
 // it nowhere, at most this often; the drawn world at each scale (its width × s), one scale a look.
 const CIRCLE = { scales: [1, 0.92, 1.08, 0.85, 1.17], afterMisses: 3, everyMs: 15000, minLand: 0.35, columns: 120, minReliefDeg: 1.5, sameDeg: 1.5, apartDeg: 15 };
+// The sun and the moon (celestial.js): how far either side of where they should be they are looked for — up to a
+// quarter turn before Align holds the view (a compass indoors, or a correction kept from a wrong match, can be that
+// far out), a little either way while the hold keeps being confirmed
+// (sureMs), wide again when it has not been for a while (the compass may have moved since) — and how long what they
+// said counts.
+const SKY = { unlockedYawDeg: 90, lockedYawDeg: 1.5, unlockedTiltDeg: 2.5, lockedTiltDeg: 1.2, sureMs: 10000, keepMs: 30000, glowKeepMs: 60000, glowAgainMs: 20000 };
 // A fit's zoom counts only where the picture pins it down: far ridge enough across it, and the zoom not
 // to be mistaken for a turn and a tilt (a smooth skyline at one height: skyfinder.js fitPoseFull zoomVif).
 const zoomKnown = (r) => Number.isFinite(r?.z) && Number.isFinite(r.sigmaZoom) && r.sigmaZoom < 0.02 && r.farCols >= 60 && (r.zoomVif ?? Infinity) <= 100;
@@ -125,6 +132,8 @@ let timer = 0, lastAt = 0, lastSensor = null, steadySince = 0, lastLock = 0, ann
 let misses = 0;                  // pictures in a row the near look could not match: three, and it looks wide again
 let wideMisses = 0;              // wide looks in a row that saw the skyline but fitted it nowhere: three, and it looks all the way round
 let job = null, lastJobAt = -1e9;   // the search all the way round under way (one scale a look), and when the last began
+let skySeen = null;              // the sun or moon seen lately, as a compass correction: { kind, zYaw, zPitch, varYaw, at, n, verdict }
+let glowSeen = null, glowOff = 0;   // the glow seen plainly lately (its two corrections), and when it last disagreed with the hold
 let recalled = false, keptAt = -1e9;  // the correction kept for where you stand: looked up once a session; last saved
 
 /**
@@ -280,7 +289,8 @@ function seeAndFit(img, basis, focal, vw, vh, ppd, wide, near = 4) {
   // a turn of the drawn world one way is the compass out the other: true heading = seen + dYaw
   // value: how well the answer scored at a glance times how closely it fits (to weigh answers looked at apart)
   const value = (wide ? verified?.score ?? puzzle.score : 1) * (fit.sharp ?? 0);
-  return { ...fit, yawDeg: (fit.yawDeg ?? 0) - dYaw, pitchDeg: (fit.pitchDeg ?? 0) + dPitch, puzzle, verified, value, skyline: used.id, wide, line, matched, timing };
+  return { ...fit, yawDeg: (fit.yawDeg ?? 0) - dYaw, pitchDeg: (fit.pitchDeg ?? 0) + dPitch, puzzle, verified, value, skyline: used.id, wide, line, matched, timing,
+    skyMask: model };
 }
 
 /**
@@ -357,10 +367,76 @@ function measure(wide, { near = 4 } = {}) {
   const basis = app.tracker.getBasis({ smooth: false });     // as the picture is now, not as the drawing catches up
   const base = { yaw0: app.tracker.manualYaw, pitch0: app.tracker.manualPitch, img, ppd, frameMs: Math.round(performance.now() - tf),
     fov0: settings.vFovDeg, zoom: g.z, pos0: app.pos ? { ...app.pos } : null, eye0: app.eyeNudge ?? 0,
-    onGps: app.mode === 'ar' && !app.devPos && !app.noGpsHold };
+    onGps: app.mode === 'ar' && !app.devPos && !app.noGpsHold, basis, focal, vw, vh };
   const t0 = performance.now();
   const r = seeAndFit(img, basis, focal, vw, vh, ppd, wide, near);
-  return { ...r, ...base, ms: Math.round(performance.now() - t0) };
+  // the sun and the moon in the same picture (and the glow): one more measure of the compass, beside the skyline's
+  let sky = null;
+  try { sky = lookAtSky(img, basis, focal, vw, vh, ppd, r.line, r.skyMask); } catch (e) { console.warn('[SkylineAR] align: the sun and the moon', e); }
+  return { ...r, ...base, sky, ms: Math.round(performance.now() - t0) };
+}
+
+/**
+ * The sun and the moon in a picture (celestial.js): each looked for where it should be — if it stands clear of
+ * the terrain there — up to a quarter turn from where the view puts it until Align holds the view, a little either
+ * way while the hold keeps being confirmed — and within the phone's sense of level; the surer one seen is the picture's fix: { turnDeg (the view turned this
+ * far clockwise puts it where it truly is), tiltDeg, sigmaDeg, … }. With the sun low and not seen itself, the
+ * glow, if it says plainly where the sun's line runs. Returns { bodies, fix, glow } (null without a place, or
+ * switched off in Settings).
+ */
+function lookAtSky(img, basis, focal, vw, vh, ppd, line, mask) {
+  if (!app.pos || settings.sunMoon === false) return null;
+  const now = skyNow(), W = img.width, out = { bodies: [], fix: null, glow: null };
+  const sure = yawF.locked && performance.now() - lastLock < SKY.sureMs;
+  const yawWin = sure ? Math.max(SKY.lockedYawDeg, 4 * yawF.sigma + 1) : SKY.unlockedYawDeg;
+  const tiltWin = sure && pitchF.locked ? SKY.lockedTiltDeg : SKY.unlockedTiltDeg;
+  for (const kind of ['sun', 'moon']) {
+    const body = bodyNow(kind, now, app.pos.lat, app.pos.lon);
+    const terrain = app.horizon ? horizonAngleAt(app.horizon, body.az) : 0;
+    const rec = { kind, az: body.az, el: body.el, clearDeg: body.el - terrain };
+    out.bodies.push(rec);
+    if (rec.clearDeg < BODY[kind].clearDeg) { rec.why = 'hidden'; continue; }
+    let pred = toPicture(basis, focal, vw, vh, W, body.az, body.el);
+    // not yet held, and the view puts it out of the picture: looked for across the picture at its height (the
+    // window says how far out the view may be)
+    if (!sure && (!pred || pred.x < 0 || pred.x > W)) {
+      const heading = headingFromBasis(basis.f, basis.u), halfFov = Math.atan((vw / 2) / focal) / DEG;
+      const mid = toPicture(basis, focal, vw, vh, W, heading, body.el);
+      pred = mid && Math.abs(wrap180(body.az - heading)) <= yawWin + halfFov ? { x: W / 2, y: mid.y } : null;
+    }
+    if (!pred) { rec.why = 'behind'; continue; }
+    rec.pred = { x: Math.round(pred.x * 10) / 10, y: Math.round(pred.y * 10) / 10 };
+    const det = findDisc(img, { kind, pred, winX: yawWin * ppd, winY: tiltWin * ppd, ppd, line, mask });
+    rec.why = det.found ? null : det.why;
+    if (!det.found) continue;
+    const fix = skyFix(body, det.x, det.y, { basis, focal, vw, vh, W, dDeg: det.dDeg });
+    Object.assign(rec, { x: det.x, y: det.y, dDeg: det.dDeg, ...fix });
+    if (!out.fix || fix.sigmaDeg < out.fix.sigmaDeg) out.fix = rec;
+  }
+  const sun = out.bodies[0];
+  if (!out.fix && sun.el >= GLOW.fromEl && sun.el <= GLOW.toEl && line?.y) {
+    const azOf = (x) => fromPicture(basis, focal, vw, vh, W, x + 0.5, Number.isFinite(line.y[x]) ? line.y[x] : img.height / 2).az;
+    const cue = glowCue(img, line, ppd, azOf, sun.az, { mask });
+    if (cue) out.glow = { headings: cue.headings, r2: cue.r2, contrast: cue.contrast, heading: headingFromBasis(basis.f, basis.u), sunAz: sun.az };
+  }
+  // seen, for "Show what Align sees": where the camera saw it, kept with its bearing as the phone moves
+  if (out.fix) alignHooks.skySeen = renderer.alignSky = { at: performance.now(), kind: out.fix.kind, az: out.fix.seenAz, el: out.fix.seenEl, r: out.fix.dDeg / 2 };
+  alignHooks.sky = out;
+  return out;
+}
+
+/** The moment the sun and the moon are worked out for: now (tests may set another, alignHooks.now). */
+const skyNow = () => (alignHooks.now ? alignHooks.now() : new Date());
+
+/** The sun and the moon alone, in a picture with no mountains to match (at night, or a sky the model sees no ridge in). */
+function measureSky() {
+  const g = grab(false);
+  if (!g) return null;
+  const { img, vw, vh, focal } = g;
+  const ppd = focal * DEG * (img.width / vw), basis = app.tracker.getBasis({ smooth: false });
+  const mask = modelFor(img, { basis, focal, vw, vh, r0: 0, r1: img.height - 1 });
+  const sky = lookAtSky(img, basis, focal, vw, vh, ppd, null, mask);
+  return { ok: false, yawOk: false, reason: 'sky-only', yaw0: app.tracker.manualYaw, pitch0: app.tracker.manualPitch, img, ppd, basis, focal, vw, vh, sky };
 }
 
 /** The view's heading now (for markers). */
@@ -693,8 +769,12 @@ function finishJob(j) {
     const apart = Math.abs(wrap180(pick.yawDeg - pick.rivalYawDeg)) >= CIRCLE.apartDeg;
     const agree = apart && a.yawOk && c.yawOk && Math.abs(wrap180((a.yawDeg ?? 0) - pick.yawDeg - ((c.yawDeg ?? 0) - pick.rivalYawDeg))) <= CIRCLE.sameDeg;
     base.search.closer = { values: [Math.round(va * 1000) / 1000, Math.round(vc * 1000) / 1000], at: [pick.yawDeg, pick.rivalYawDeg], agree };
-    if (!(top > 0) || (!agree && Math.min(va, vc) / top > VERIFY.maxDistinct)) return { ok: false, yawOk: false, reason: 'ambiguous', line: j.line, fov0: j.fov0, ...base };
-    if (va >= vc) r = a;
+    // the sun, the moon or their glow, seen lately, on the side of one of the two only: that one
+    const sa = a.yawOk ? skySays(j.yaw0 + (a.yawDeg ?? 0) - pick.yawDeg) : null, sc = c.yawOk ? skySays(j.yaw0 + (c.yawDeg ?? 0) - pick.rivalYawDeg) : null;
+    const bySky = sa === 'yes' && sc !== 'yes' ? 'a' : sc === 'yes' && sa !== 'yes' ? 'c' : null;
+    if (bySky) base.search.closer.sky = bySky;
+    if (!bySky && (!(top > 0) || (!agree && Math.min(va, vc) / top > VERIFY.maxDistinct))) return { ok: false, yawOk: false, reason: 'ambiguous', line: j.line, fov0: j.fov0, ...base };
+    if (bySky ? bySky === 'a' : va >= vc) r = a;
     else { r = c; turn = pick.rivalYawDeg; s = pick.rivalS ?? pick.s; }
   }
   const b = turnBasis(j.basis, turn, 0);
@@ -708,6 +788,8 @@ function finishJob(j) {
   // turning the view far round wants what a first lock wants: most of the land on the skyline, and an answer
   // that stands out where it was found — a fit on a third of the line is no reason to swing the view
   if (j.why !== 'scale' && r.yawOk && !firstLockOk(r)) return { ...r, ...base, ok: false, yawOk: false, reason: 'unclear', yawDeg: (r.yawDeg ?? 0) - turn, fov0, s, circle: j.yawRange >= 180 };
+  // nor where the sun, the moon or their glow, seen lately, say the view cannot point
+  if (r.yawOk && skySays(j.yaw0 + (r.yawDeg ?? 0) - turn) === 'no') return { ...r, ...base, ok: false, yawOk: false, reason: 'sky', yawDeg: (r.yawDeg ?? 0) - turn, fov0, s, circle: j.yawRange >= 180 };
   return { ...r, ...base, yawDeg: (r.yawDeg ?? 0) - turn, fov0, ppd: (j.focal / s) * DEG * wpx, s, circle: j.yawRange >= 180 };
 }
 
@@ -783,6 +865,7 @@ const searchFailed = {
   weak: 'Looked all the way round: no part of the skyline fits clearly (cloud, fog or dark?) — drag to align by hand.',
   ambiguous: 'Looked all the way round: two directions fit about as well (a fjord looks alike both ways) — drag close by hand, then tap again.',
   unclear: 'Looked all the way round: a possible match, but too little of the skyline fits it to turn there — drag close by hand, then tap again.',
+  sky: 'Looked all the way round: the best match is where the sun, the moon or their glow says the view cannot point — not taken. Drag close by hand, then tap again.',
   covered: 'Trees, cloud or fog hide too much of the skyline — drag to align by hand.',
 };
 
@@ -802,7 +885,7 @@ function scaleNow() {
 lensHooks.autoOn = scaleNow;
 
 /** A look's result without its pictures and arrays (for alignHooks.last). */
-const strip = (r, at) => ({ ...r, y: undefined, conf: undefined, img: undefined, line: undefined, matched: undefined, pred: undefined, at });
+const strip = (r, at) => ({ ...r, y: undefined, conf: undefined, img: undefined, line: undefined, matched: undefined, pred: undefined, skyMask: undefined, at });
 
 /** The turn the view is corrected by, kept within ±180° (the filter's memory with it). */
 function keepYawRound() {
@@ -880,7 +963,7 @@ function showSees() {
   if (!el) return;
   const on = !!settings.showAlignSeen && app.running && app.mode === 'ar';
   el.classList.toggle('hidden', !on);
-  if (on) el.textContent = seesText(settings.aiSky ? seesNow() : null, { state: $('btnAlign').dataset.auto, last: alignHooks.last, waiting, model: !!settings.aiSky });
+  if (on) el.textContent = seesText(settings.aiSky ? seesNow() : null, { state: $('btnAlign').dataset.auto, last: alignHooks.last, waiting, model: !!settings.aiSky, sky: skyText() });
 }
 
 onMask((m) => {
@@ -960,7 +1043,14 @@ function tick() {
   waiting = !near && sees && !sees.sees ? 'no-mountains' : null;
   if (waiting !== was) showSees();
   if (waiting) {
+    // no mountains to match: the sun or the moon may still be seen (at night, the moon is all there is)
+    let rs = null;
+    busy = true;
+    try { rs = measureSky(); } catch (e) { console.warn('[SkylineAR] align: the sun and the moon', e); }
+    busy = false;
+    if (rs?.sky) useSky(rs, now);
     if (!yawF.locked) setState('searching');
+    else if (skySeen?.at === now && ['init', 'accept', 'reset', 'verified'].includes(skySeen.verdict)) setState('locked');
     return;
   }
   busy = true;
@@ -1020,7 +1110,102 @@ function tick() {
     ui.toast(big ? `Aligned to the skyline by itself — the compass was ${Math.round(Math.abs(r.yaw0 + r.yawDeg))}° off here. Held from now on.`
       : 'Aligned to the skyline by itself, and held there.', { ttl: 3500 });
   }
+  // the sun, the moon and the glow in the same picture: one more measure beside the skyline's
+  try { useSky(r, now); } catch (e) { console.warn('[SkylineAR] align: the sun and the moon', e); }
   setState(yawF.locked && now - lastLock < 12000 ? 'locked' : 'searching');
+}
+
+const KIND = { sun: 'sun', moon: 'moon' };
+
+/**
+ * The sun or the moon seen (lookAtSky) — one more measure of the compass's error, beside the skyline's fits in
+ * the same filter. Not yet held, it locks the view as skyline fits do (three pictures agreeing); held and
+ * agreeing, it sharpens the hold. Held but disagreeing, the skyline is looked at where the sun or moon puts the
+ * view: if it fits there clearly, both say so and the view goes there; if there is no skyline to say (at night),
+ * the filter weighs it as it weighs fits (three agreeing move the hold); if the skyline holds where it is, the
+ * light is left out — a lamp or a window can shine where the moon should be. Put right by hand, the view follows
+ * it only within the anchor's reach, as it follows clear fits; farther, it is only shown. The glow, plainly at right angles to the sun's line from where Align holds the
+ * view twice in a row, lets the hold go and looks all the way round (finishJob takes only what agrees with it).
+ */
+function useSky(r, now) {
+  const sky = r.sky, t = app.tracker;
+  if (!sky) return 'none';
+  if (sky.glow) {
+    const g = sky.glow;
+    glowSeen = { zYaws: g.headings.map(h => r.yaw0 - wrap180(h - g.heading)), at: now, ...g };
+    const across = yawF.locked && !g.headings.some(h => Math.abs(wrap180(g.heading - h)) <= GLOW.agreeDeg);
+    glowSeen.agrees = !across;
+    if (across && !anchor) {
+      if (now - glowOff < SKY.glowAgainMs) {
+        glowOff = 0;
+        yawF.reset(); pitchF.reset(); misses = 3; wideMisses = 0;
+        if (!job) { lastJobAt = now; job = { pending: { yawRange: 180, why: 'glow' }, touched: app.alignTouchedAt ?? null }; }
+        ui.toast(`The sun’s glow (toward ${compassWords(g.sunAz)}) says the view is turned well off where it is held — looking all the way round.`, { ttl: 4500 });
+        return 'glow-across';
+      }
+      glowOff = now;
+    } else glowOff = 0;
+  }
+  const f = sky.fix;
+  if (!f) return 'none';
+  const z = r.yaw0 - f.turnDeg, zp = r.pitch0 + f.tiltDeg, v = f.sigmaDeg ** 2;
+  const again = skySeen && now - skySeen.at < SKY.keepMs && skySeen.kind === f.kind && Math.abs(wrap180(z - skySeen.zYaw)) <= 1;
+  skySeen = { kind: f.kind, zYaw: z, zPitch: zp, varYaw: v, at: now, n: again ? skySeen.n + 1 : 1, offDeg: wrap180(z - (yawF.x ?? t.manualYaw)) };
+  let verdict, zUse = z, zpUse = zp, vUse = v;
+  if (anchor) {
+    // put right by hand: followed within the anchor's reach, as clear fits are; farther, only shown
+    const off = wrap180(z - anchor.yaw);
+    verdict = Math.abs(off) <= anchorReach(now, ANCHOR.reachDeg, ANCHOR.perMinDeg) ? yawF.update(anchor.yaw + off, v) : 'shown';
+    skySeen.verdict = verdict;
+    if (verdict === 'accept') lastLock = now;
+    return verdict;
+  }
+  if (!yawF.locked || yawF.inGate(z, v)) verdict = yawF.update(z, v);
+  else {
+    // held elsewhere: does the skyline fit where the sun or moon puts the view?
+    let there = null;
+    try { there = r.img && seeAndFit(r.img, turnBasis(r.basis, f.turnDeg, f.tiltDeg), r.focal, r.vw, r.vh, r.ppd, false, 4); } catch (e) { console.warn('[SkylineAR] align: the skyline where the sun or moon says', e); }
+    if (there?.yawOk && firstLockOk(there)) {
+      zUse = z + (there.yawDeg ?? 0); zpUse = zp + (there.pitchDeg ?? 0); vUse = yawVar(there);
+      yawF.reset(zUse, vUse);
+      verdict = 'verified';
+    } else if (!r.yawOk) verdict = yawF.update(z, v);
+    else verdict = 'held';
+  }
+  skySeen.verdict = verdict;
+  const took = ['init', 'accept', 'reset', 'verified'].includes(verdict);
+  if (verdict !== 'accept' && took) pitchF.reset(zpUse, vUse);
+  else if (verdict === 'accept') pitchF.update(zpUse, vUse);
+  if (!took) return verdict;
+  lastLock = now;
+  if (yawF.locked) keepCorrection(yawF.x, 'sky');
+  if (verdict !== 'accept') {
+    t.addMarker('auto', headingNow());
+    announced = true;
+    const off = Math.abs(wrap180(zUse)), moved = Math.abs(skySeen.offDeg).toFixed(1);
+    ui.toast(verdict === 'verified' ? `The ${KIND[f.kind]} and the skyline agree the view was ${moved}° off — aligned there.`
+      : verdict === 'reset' ? `The ${KIND[f.kind]} says the compass has moved ${moved}° — the view follows it.`
+      : `Aligned to the ${KIND[f.kind]} by itself${off >= 8 ? ` — the compass was ${Math.round(off)}° off here` : ''}. Held from now on.`, { ttl: 4000 });
+  }
+  return verdict;
+}
+
+/** What the sun, the moon and the glow seen lately say of a compass correction z: 'yes', 'no', or null (nothing seen lately). */
+function skySays(z, now = performance.now()) {
+  if (skySeen && now - skySeen.at < SKY.keepMs) return Math.abs(wrap180(z - skySeen.zYaw)) <= Math.max(3, 3 * Math.sqrt(skySeen.varYaw)) ? 'yes' : 'no';
+  if (glowSeen && now - glowSeen.at < SKY.glowKeepMs) return glowSeen.zYaws.some(g => Math.abs(wrap180(z - g)) <= GLOW.agreeDeg) ? 'yes' : 'no';
+  return null;
+}
+
+/** A line for the readout under the compass: what the sun, the moon or the glow said lately, or ''. */
+function skyText(now = performance.now()) {
+  if (skySeen && now - skySeen.at < 10000) {
+    const name = skySeen.kind === 'moon' ? 'Moon' : 'Sun', off = Math.abs(skySeen.offDeg);
+    const how = { held: ' — the skyline disagrees, left out', shown: ' — held where you put it' }[skySeen.verdict] ?? '';
+    return off < 1 ? `${name} seen where it should be (${off.toFixed(1)}°)${how}` : `${name} seen ${off.toFixed(1)}° from where the view puts it${how}`;
+  }
+  if (glowSeen && now - glowSeen.at < 10000) return `Sun’s glow toward ${compassWords(glowSeen.sunAz)}: the view ${glowSeen.agrees === false ? 'is turned across it' : 'agrees'}`;
+  return '';
 }
 
 /**
@@ -1048,6 +1233,7 @@ export function resetAutoAlign() {
   yawF.reset(); pitchF.reset();
   lastAt = 0; lastSensor = null; steadySince = 0; lastLock = 0; misses = 0;
   wideMisses = 0; job = null; lastJobAt = -1e9;
+  skySeen = null; glowSeen = null; glowOff = 0;
   fovSeen.length = 0; placeSeen.length = 0;
   setState(settings.autoAlign === false ? 'off' : 'searching');
 }
@@ -1075,6 +1261,22 @@ export function alignNow() {
     ui.hint(false);
     invalidate();
     ui.toast(`Aligned to the ridge — ${Math.round(r.coverage * 100)}% of the skyline agrees, to ${r.rmsDeg.toFixed(1)}°.`, { ttl: 3500 });
+    return;
+  }
+  // no skyline to fit, but the sun or the moon in the picture: align to it
+  const f = r.sky?.fix;
+  if (f) {
+    t.manualYaw = wrap180(r.yaw0 - f.turnDeg);
+    t.manualPitch = clamp(r.pitch0 + f.tiltDeg, -10, 10);
+    anchorView('align');
+    lastLock = performance.now();
+    t.addMarker('align', headingNow());
+    announced = true;
+    setState(settings.autoAlign === false ? 'off' : 'locked');
+    ui.setCalReadout(t.manualYaw);
+    ui.hint(false);
+    invalidate();
+    ui.toast(`Aligned to the ${KIND[f.kind]} — the skyline gave no clear fit; the ${KIND[f.kind]} is known to a hundredth of a degree, seen to about ${f.sigmaDeg.toFixed(1)}°.`, { ttl: 4500 });
     return;
   }
   if (flatFit(r)) {
@@ -1109,6 +1311,24 @@ export function alignNow() {
 }
 
 const r3 = (v) => Math.round(v * 1000) / 1000;
+
+/** The sun and the moon for a frame record: from a look if there was one, else where they are and would be drawn. */
+function skyRecord(sky, basis, focal, vw, vh) {
+  if (!app.pos) return null;
+  const now = skyNow();
+  const bodies = sky?.bodies ?? ['sun', 'moon'].map((kind) => {
+    const b = bodyNow(kind, now, app.pos.lat, app.pos.lon), p = toPicture(basis, focal, vw, vh, FRAME_W, b.az, b.el);
+    return { kind, az: b.az, el: b.el, clearDeg: b.el - (app.horizon ? horizonAngleAt(app.horizon, b.az) : 0), pred: p ? { x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 } : null };
+  });
+  const round = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v * 1000) / 1000 : v]));
+  const moon = bodyNow('moon', now, app.pos.lat, app.pos.lon);
+  return {
+    bodies: bodies.map(round), fix: sky?.fix ? round(sky.fix) : null,
+    glow: sky?.glow ? { ...round({ r2: sky.glow.r2, contrast: sky.glow.contrast, heading: sky.glow.heading, sunAz: sky.glow.sunAz }), headings: sky.glow.headings.map(h => r3(h)) } : null,
+    moon: { fraction: r3(moon.fraction), waxing: moon.waxing },
+    lately: skySeen ? { ...round(skySeen), ageS: Math.round((performance.now() - skySeen.at) / 1000), at: undefined } : null,
+  };
+}
 
 /** What the latest look concluded, for a frame record: its verdict, the turn it measured, and how it stood out. */
 function lastLook(l) {
@@ -1175,10 +1395,10 @@ export function frameRecord({ look = false } = {}) {
   });
   const t = app.tracker;
   const doc = {
-    kind: 'skylinear-align-frame', version: 5, at: new Date().toISOString(),
+    kind: 'skylinear-align-frame', version: 6, at: new Date().toISOString(),
     app: { version: APP_VERSION, autoAlign: settings.autoAlign !== false, autoScale: settings.autoScale !== false, aiSky: !!settings.aiSky,
       showAlignSeen: !!settings.showAlignSeen, outlines: settings.outlines !== false, terrainOver: !!settings.terrainOver,
-      noGps: !!settings.noGps, anchored: anchor?.src ?? null, locked: yawF.locked, waiting },
+      sunMoon: settings.sunMoon !== false, noGps: !!settings.noGps, anchored: anchor?.src ?? null, locked: yawF.locked, waiting },
     sees: seesNow() ? (({ mountains, low, high, near, unsure, none, sure, sees: yes, at }) => ({ mountains: r3(mountains), low: r3(low), high: r3(high),
       near: r3(near), unsure: r3(unsure), none: r3(none), sure: r3(sure), sees: yes, age: Math.round(performance.now() - at) }))(seesNow()) : null,
     position: app.pos, view: { width: vw, height: vh, vFovDeg: settings.vFovDeg, zoom: app.zoom || 1, focal, autoScale: settings.autoScale !== false,
@@ -1194,6 +1414,9 @@ export function frameRecord({ look = false } = {}) {
     analysis: { width: FRAME_W, height: Math.round(FRAME_W * vh / vw), ppd, ext, drawn: round(rows.y), weight: round(rows.w), outlines },
     skyModel: { setting: !!settings.aiSky, ...maskState(), info: undefined },     // switched on; its worker running, ready, how fast
     last: alignHooks.last ? lastLook(alignHooks.last) : null,
+    // the sun and the moon: where they are, and where they would be in the picture as drawn (analysis pixels);
+    // with a look, whether it saw them and what that said, and the glow; what they said lately
+    sky: skyRecord(r?.sky, basis, focal, vw, vh),
   };
   if (r) {
     // the line between sky and land Align found (rows at analysis size; 1 where taken for trees), the

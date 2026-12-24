@@ -145,5 +145,6 @@ export function seesText(s, align = {}) {
     : l.reason === 'covered' ? 'Align: too little skyline'
     : l.yawOk ? `Align: a match, checking (${(l.rmsDeg ?? 0).toFixed(2)}°)`
     : `Align: looking (${l.reason ?? 'no fit'})`;
-  return `${sees}\n${how}`;
+  // and what the sun, the moon or their glow said lately (autoalign.js), when they said anything
+  return `${sees}\n${how}${align.sky ? `\n${align.sky}` : ''}`;
 }
