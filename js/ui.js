@@ -800,6 +800,8 @@ export class UI {
     $('chkTrafficHidden').checked = !!settings.hideTrafficOutOfSight;
     $('chkAutoAlign').checked = settings.autoAlign !== false;
     $('chkAlignSeen').checked = !!settings.showAlignSeen;
+    $('chkTerrainOver').checked = !!settings.terrainOver;
+    $('chkOutlines').checked = settings.outlines !== false;
     $('chkAiSky').checked = !!settings.aiSky;
     $('chkTag').checked = !!settings.showTag;
     $('chkNameEdges').checked = !!settings.showNameEdges;
@@ -932,6 +934,16 @@ export class UI {
       settings.showAlignSeen = $('chkAlignSeen').checked;
       saveSettings();
       this.onSettingsChanged?.('showAlignSeen');
+    };
+    $('chkTerrainOver').onchange = () => {
+      settings.terrainOver = $('chkTerrainOver').checked;
+      saveSettings();
+      this.onSettingsChanged?.('terrainOver');
+    };
+    $('chkOutlines').onchange = () => {
+      settings.outlines = $('chkOutlines').checked;
+      saveSettings();
+      this.onSettingsChanged?.('outlines');
     };
     $('chkAiSky').onchange = () => {
       settings.aiSky = $('chkAiSky').checked;

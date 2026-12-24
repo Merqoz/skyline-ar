@@ -373,6 +373,7 @@ export class Renderer {
     this.ways = [];             // trails and roads on the ground, draped (ways.js)
     this.viewLayer = null;      // fn(ctx, P, w, h, mode), drawn over the contour
     this.photo = null;          // PhotoView (photoview.js), set by the app when it can draw
+    this.overTerrain = null;    // the same, over the camera (overlay), when switched on
     this.skyDate = null;        // the moment the sky shows (the sun slider's)
     this.traffic = [];            // placed aircraft and ships (traffic.js)
     this.selectedTrafficId = null;
@@ -425,6 +426,7 @@ export class Renderer {
     // lines and names. (On a GPU that cannot draw it, the lines and names
     // stand on the dark page.)
     this._drawPhoto(mode, basis, focal, w, h);
+    this._drawOverTerrain(mode === 'ar' && !!settings.terrainOver, basis, focal, w, h);
     if (mode === 'virtual' && this.atmo.stars > 0.01) this._drawStars(ctx, P, w, h, this.atmo.stars);
 
     let center = null;
@@ -437,7 +439,7 @@ export class Renderer {
       if (this.viewLayer) {
         try { this.viewLayer(ctx, P, w, h, mode); } catch (e) { console.warn('[SkylineAR] view layer', e); }
       }
-      if (mode === 'ar' && settings.showAlignSeen && (this.alignSeen || this.alignMask || this.alignSees)) this._drawAlignSeen(ctx, basis, focal, w, h);
+      if (mode === 'ar' && settings.showAlignSeen && (this.alignSeen || this.alignMask || this.alignSees || this.alignOutlines)) this._drawAlignSeen(ctx, basis, focal, w, h);
     }
 
     // Trails and roads lie on the ground, under the sun's path and every name.
@@ -657,6 +659,23 @@ export class Renderer {
     if (!pv) return false;
     let drew = false;
     if (mode === 'virtual' && pv.ready && this.horizon) {
+      pv.setHorizon(this.horizon);
+      drew = pv.draw({ basis, focal, w, h, dpr: Math.min(2, globalThis.devicePixelRatio || 1),
+        sun: this.skySun ?? this.sun?.position ?? null, atmo: this.atmo, date: this.skyDate ?? new Date() });
+    }
+    pv.canvas.classList.toggle('on', drew);
+    return drew;
+  }
+
+  /**
+   * The terrain over the camera (Settings → Experimental): the photo-like layer drawn see-through, with the
+   * same pointing and scale as the lines, on its own canvas above the camera picture. Says whether it drew.
+   */
+  _drawOverTerrain(on, basis, focal, w, h) {
+    const pv = this.overTerrain;
+    if (!pv) return false;
+    let drew = false;
+    if (on && pv.ready && this.horizon) {
       pv.setHorizon(this.horizon);
       drew = pv.draw({ basis, focal, w, h, dpr: Math.min(2, globalThis.devicePixelRatio || 1),
         sun: this.skySun ?? this.sun?.position ?? null, atmo: this.atmo, date: this.skyDate ?? new Date() });
@@ -1275,7 +1294,8 @@ export class Renderer {
   /**
    * What Align sees (Settings → Experimental): the line it found between sky
    * and land in its latest picture — green where it took it for land, amber
-   * dashes where for trees. It fades out after a few seconds (the picture
+   * dashes where for trees — and, in light blue, the terrain's inner outlines
+   * it matched there. It fades out after a few seconds (the picture
    * was taken with the phone held still; it does not follow a turn).
    */
   _drawAlignSeen(ctx, basis, focal, w, h) {
@@ -1337,6 +1357,22 @@ export class Renderer {
           line(pts.map(p => (p && p.tree === tree ? p : null)), tree ? 'rgba(255,176,64,0.92)' : 'rgba(118,232,128,0.95)', tree ? [3, 4] : [], 10 * Math.max(1, k));
         }
       }
+    }
+    // the terrain's inner outlines Align matched in its last picture (outlines.js), in light blue: one stroke
+    // along each outline's run of neighbouring columns
+    const ol = this.alignOutlines, oAge = ol ? now - ol.at : Infinity;
+    if (oAge < 3500) {
+      ctx.globalAlpha = fade(oAge, 2500, 3500);
+      const pts = [];
+      let prev = null;
+      for (const q of ol.pts) {
+        if (prev && (q.c !== prev.c || q.x - prev.x > 2)) pts.push(null);
+        const p = P(q.az, q.el);
+        pts.push(p && Number.isFinite(p.x) ? p : null);
+        prev = q;
+      }
+      ctx.lineWidth = 2.5;
+      line(pts, 'rgba(120,205,255,0.95)', [], 12);
     }
     ctx.restore();
   }

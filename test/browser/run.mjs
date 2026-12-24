@@ -882,6 +882,7 @@ try {
     const { projectSkylinePoints } = await import('./js/renderer.js');
     const { drawnRows } = await import('./js/align.js');
     const { OrientationTracker } = await import('./js/sensors.js');
+    const { outlineCurves } = await import('./js/outlines.js');
     const S = window.__skylinear, app = S.app;
     window.__truth = { yaw: 5, pitch: 0.8 };
     // (Align reads the whole picture, zoom 1; asked for a zoom, the part on screen)
@@ -894,13 +895,26 @@ try {
         manualYaw: window.__truth.yaw, manualPitch: window.__truth.pitch });
       // the camera's own field of view (__fovTrue, once set; until then the app's is right), enlarged by the pinch zoom
       const focal = (vh / 2) / Math.tan((window.__fovTrue ?? S.settings.vFovDeg) / 2 * Math.PI / 180) * zoom;
-      const { y } = drawnRows(projectSkylinePoints(app.horizon, real.getBasis(), focal, vw, vh, 1), vw, W, 0);
+      const { y, geo } = drawnRows(projectSkylinePoints(app.horizon, real.getBasis(), focal, vw, vh, 1), vw, W, 0);
+      // (__shade: the land shaded by distance, as haze does — farther paler and bluer — so each ridge in front of
+      // farther land shows its outline; far ones first, each nearer one over them)
+      const curves = window.__shade ? outlineCurves(app.horizon.ridges, real.getBasis(), focal, vw, vh, W, 0, { minDistM: 300 })
+        .map(c => ({ c, d: c.geo.d.reduce((a, v) => (Number.isFinite(v) ? Math.max(a, v) : a), 0) })).sort((a, b) => b.d - a.d) : [];
+      const hazed = (g, d) => { const h = 1 - Math.exp(-d / 9000); return [g[0] + (172 - g[0]) * h, g[1] + (182 - g[1]) * h, g[2] + (198 - g[2]) * h]; };
       const img = new ImageData(W, H);
       for (let r = 0; r < H; r++) for (let x = 0; x < W; x++) {
         const i = (r * W + x) * 4, yt = y[x];
         const land = Number.isFinite(yt) ? Math.min(1, Math.max(0, r + 1 - yt)) : 0;
         const n = ((x * 7919 + r * 104729) % 29) - 14;
-        const sky = [118 + r * 0.12, 158 + r * 0.08, 226], g = [72 + n, 84 + n, 60 + n];
+        const sky = [118 + r * 0.12, 158 + r * 0.08, 226];
+        let g = [72 + n, 84 + n, 60 + n];
+        if (curves.length) {
+          g = hazed(g, geo.d[x] || 20000);
+          for (const { c } of curves) {
+            const yc = c.y[x], f = Number.isFinite(yc) ? Math.min(1, Math.max(0, r + 1 - yc)) : 0;
+            if (f > 0) { const v = hazed([72 + n, 84 + n, 60 + n], c.geo.d[x]); for (let k = 0; k < 3; k++) g[k] = g[k] * (1 - f) + v[k] * f; }
+          }
+        }
         for (let k = 0; k < 3; k++) img.data[i + k] = sky[k] * (1 - land) + g[k] * land;
         img.data[i + 3] = 255;
       }
@@ -967,6 +981,45 @@ try {
     return Math.abs(y - 7.9) < 0.12 ? y : false;
   }, null, { timeout: 20000 }).then(h => h.jsonValue()).catch(() => null);
   ok(drifted != null, `held where the Align button put it, a drift of 0.4° is followed by clear fits within reach (${drifted?.toFixed(2)}°)`);
+  // the terrain's inner outlines: turned to where the terrain has some (west-south-west: ridges 3 and 5 km off in
+  // front of farther land), the camera's land shaded by distance — each ridge darker than the land behind it, as
+  // haze makes it. Align matches them along with the skyline, keeps them to draw in light blue, and the turn stays right
+  const facing = await inApp(arPage, () => window.__pose.alpha);
+  for (let k = 0; k < 2; k++) {
+    await inApp(arPage, (az) => {
+      const S = window.__skylinear;
+      window.__pose.alpha = (window.__pose.alpha - (((az - S.app.lastResult.heading + 540) % 360) - 180) + 720) % 360;
+    }, 252);
+    await arPage.waitForTimeout(700);
+  }
+  await inApp(arPage, () => { window.__shade = true; window.__skylinear.align.outlines = null; });
+  const outl = await arPage.waitForFunction(() => {
+    const S = window.__skylinear, l = S.align.last, o = S.align.outlines;
+    return l?.outlines?.on > 0 && o?.pts?.length ? { ...l.outlines, pts: o.pts.length, ridges: S.app.horizon.ridges.length } : false;
+  }, null, { timeout: 20000 }).then(h => h.jsonValue()).catch(() => null);
+  await arPage.waitForTimeout(1500);
+  const afterOutl = await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw);
+  ok(outl && outl.on >= 14 && outl.pts === outl.on && Math.abs(outl.turnDeg) < 0.1 && Math.abs(afterOutl - 7.9) < 0.15,
+    `turned to ridges in front of farther land, shaded by distance: Align matches ${outl?.on} columns on ${outl?.curves} of the ${outl?.of} inner outlines in view (of ${outl?.ridges} the terrain has), which agree with the skyline to ${outl?.turnDeg}°; it keeps them to draw, and the view stays right (${afterOutl.toFixed(2)}°)`);
+  // (and back as it was: facing the highest skyline, the land plain, the view settled there again)
+  await inApp(arPage, (a) => { window.__shade = false; window.__pose.alpha = a; }, facing);
+  await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 7.9) < 0.12, null, { timeout: 15000 }).catch(() => {});
+  // Settings → Experimental → 3D terrain over the camera: the terrain drawn see-through over the picture, and gone again
+  const overTerrain = async () => {
+    await arPage.click('#btnSettings');
+    await arPage.waitForSelector('#settingsPanel:not(.hidden)', { timeout: 5000 });
+    await arPage.click('#chkTerrainOver');
+    await arPage.click('#btnCloseSettings');
+    await arPage.waitForTimeout(600);
+    return inApp(arPage, () => {
+      const S = window.__skylinear, el = document.getElementById('terrainOver');
+      return { on: el.classList.contains('on'), ready: !!S.renderer.overTerrain?.ready, w: el.width, h: el.height, saved: S.settings.terrainOver,
+        opacity: getComputedStyle(el).opacity, pointer: getComputedStyle(el).pointerEvents };
+    });
+  };
+  const overOn = await overTerrain(), overOff = await overTerrain();
+  ok(overOn.on && overOn.ready && overOn.saved && overOn.w > 0 && +overOn.opacity < 1 && overOn.pointer === 'none' && !overOff.on && !overOff.saved,
+    `Settings → Experimental → 3D terrain over the camera: drawn see-through (opacity ${overOn.opacity}, ${overOn.w}×${overOn.h}) over the camera picture, taps go through it, and switched off it is gone`);
   // Reset lets go of the anchor and the hold; from there, a compass 35° out — beyond any near look — the puzzle finds by itself
   // (in one step: a look between the Reset and the move would find the old skyline, 7.9° round, and start there)
   await inApp(arPage, () => {
@@ -1236,6 +1289,7 @@ try {
     await (await caches.open('skylinear-tiles-v1')).put('/tile.png', new Response('tile'));
     const S = window.__skylinear;
     S.settings.aiSky = false; S.settings.showAlignSeen = false; S.settings.autoScale = false; S.settings.noGps = true;
+    S.settings.outlines = false; S.settings.terrainOver = false; S.settings.fovCalibrated = true; S.settings.fovFrom = 'skyline';
   });
   const keptBefore = await inApp(arPage, () => localStorage.getItem('skylinear.corrections'));
   await arPage.click('#btnSettings');
@@ -1252,11 +1306,13 @@ try {
   const afterClean = await inApp(arPage, async () => {
     const S = window.__skylinear, keys = await caches.keys();
     return { aiSky: S.settings.aiSky, seen: S.settings.showAlignSeen, scale: S.settings.autoScale, auto: S.settings.autoAlign, noGps: S.settings.noGps,
+      outlines: S.settings.outlines, over: S.settings.terrainOver, fovCal: S.settings.fovCalibrated,
       kept: localStorage.getItem('skylinear.corrections'), shell: keys.filter(k => k.startsWith('skylinear-shell-')).length, tiles: keys.includes('skylinear-tiles-v1'),
       collecting: S.collect.state().on };
   });
-  ok(clean && afterClean.aiSky && afterClean.seen && afterClean.scale && afterClean.auto && afterClean.noGps === false && afterClean.kept === keptBefore && afterClean.shell === 0 && afterClean.tiles && afterClean.collecting,
-    `tapped again, the page loads afresh: the app's saved copy gone, terrain and kept corrections stay; the sky model, Show what Align sees, Auto scale and Align by itself on, Track without GPS off, frames collected — “${clean}”`);
+  ok(clean && afterClean.aiSky && afterClean.seen && afterClean.scale && afterClean.auto && afterClean.outlines && afterClean.over && !afterClean.fovCal && afterClean.noGps === false &&
+     afterClean.kept === keptBefore && afterClean.shell === 0 && afterClean.tiles && afterClean.collecting,
+    `tapped again, the page loads afresh: the app's saved copy gone, terrain and kept corrections stay; the sky model, Show what Align sees, Auto scale, Align by itself, its inner outlines and the 3D terrain over the camera on, Track without GPS off, the lines' scale from the lens again, frames collected — “${clean}”`);
 
   ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {

@@ -117,7 +117,7 @@ export function zoomForDistance(d, bands = ZOOM_BANDS) {
 }
 
 // The app's version (= package.json), shown in Settings → Testing.
-export const APP_VERSION = '1.42.0';
+export const APP_VERSION = '1.43.0';
 
 // ---------------------------------------------------------------------------
 // User settings (persisted when the browser allows it)
@@ -144,6 +144,8 @@ export const DEFAULTS = {
   hideTrafficOutOfSight: false, // leave aircraft and ships hidden behind the terrain (drawn dotted) out of the view
   autoAlign: true,         // in the camera view, match the camera's skyline and keep the names on their summits
   showAlignSeen: false,    // draw the line between sky and land Align found (Experimental)
+  outlines: true,          // Align also matches the terrain's inner outlines, a nearer ridge in front of farther land (outlines.js)
+  terrainOver: false,      // the 3D terrain drawn see-through over the camera (Experimental)
   aiSky: false,            // the sky model (js/ai/): the line between sky and land from a small neural network (Experimental)
   compassStyle: 'tape',    // the compass at the top: tape, glass, big (large figures) or arc (a dial)
   dayStyle: 'sky',         // the timeline at the bottom: sky, ridges (the sun against the ridges), light (blue and golden hours) or slim
@@ -167,8 +169,10 @@ export const DEFAULTS = {
   lastLon: null,
 };
 
-// Settings → Testing → Start a clean test (app/testsetup.js): what a test of Align runs with.
-export const TEST_SETUP = { autoAlign: true, autoScale: true, aiSky: true, showAlignSeen: true, noGps: false };
+// Settings → Testing → Start a clean test (app/testsetup.js): what a test of Align runs with — and the lines' scale
+// back to the lens's own (a scale measured before, perhaps from a wrong match, no longer holds; Auto scale measures it again).
+export const TEST_SETUP = { autoAlign: true, autoScale: true, aiSky: true, outlines: true, showAlignSeen: true, terrainOver: true, noGps: false,
+  fovCalibrated: false, fovFrom: null };
 
 const LS_KEY = 'skylinear.settings.v1';
 

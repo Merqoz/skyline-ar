@@ -21,6 +21,11 @@
 //
 // Without WebGL2 (or after the GPU drops the context) `ready` is false and
 // the app keeps its drawn look.
+//
+// Over the camera (overlay: true) the same terrain is drawn see-through on a
+// canvas of its own above the camera picture: no sky (transparent), the far
+// ridges less hazed so their shapes stay, for the eye to set against the
+// real mountains (Settings → Experimental).
 // ---------------------------------------------------------------------------
 
 import { EFFECTIVE_EARTH_RADIUS } from './config.js';
@@ -210,6 +215,7 @@ uniform vec2 uOrigin;
 uniform float uSnow;
 uniform float uGreen;
 uniform float uShadowOn;
+uniform float uOverlay;
 out vec4 outColor;
 
 const vec3 ROCK = vec3(108.0, 104.0, 98.0) / 255.0;
@@ -267,7 +273,7 @@ void main() {
   float topMax = mix(Rr(i0, last).y, Rr(i1, last).y, t);
   // a pixel's height in degrees, to soften the skyline's edge
   float pxDeg = 1.0 / (uFocal * uScale) / DEG;
-  if (el > topMax + 0.5 * pxDeg) { outColor = vec4(sky, 1.0); return; }
+  if (el > topMax + 0.5 * pxDeg) { outColor = uOverlay > 0.5 ? vec4(0.0) : vec4(sky, 1.0); return; }
 
   // the first step at which the terrain reaches this line of sight
   int lo = 0, hi = last;
@@ -368,12 +374,12 @@ void main() {
     col += NIGHT * (0.8 + 0.4 * grain) * (1.0 - smoothstep(-10.0, -1.0, uSunEl));
   }
   // the air between: far ground fades into the haze, warmer towards the sun
-  float hz = 1.0 - exp(-d / 16000.0);
+  float hz = (1.0 - exp(-d / 16000.0)) * (uOverlay > 0.5 ? 0.45 : 1.0);
   col = mix(col, uHaze, 0.82 * hz) + glowAt(dir) * hz * 0.5;
 
   // the skyline's edge, blended over a pixel
   float edge = clamp((topMax - el) / pxDeg + 0.5, 0.0, 1.0);
-  outColor = vec4(mix(sky, col, edge), 1.0);
+  outColor = uOverlay > 0.5 ? vec4(col, edge) : vec4(mix(sky, col, edge), 1.0);
 }`;
 
 // ---- the GPU side ---------------------------------------------------------------
@@ -416,8 +422,9 @@ export class PhotoView {
     } catch { return false; }
   }
 
-  constructor(canvas) {
+  constructor(canvas, { overlay = false } = {}) {
     this.canvas = canvas;
+    this.overlay = overlay;      // drawn over the camera: no sky, see-through (the canvas's own opacity)
     this.ready = false;
     this.horizon = null;
     this.anchor = null;          // fixed point for the ground texture
@@ -432,7 +439,7 @@ export class PhotoView {
 
   init() {
     try {
-      const gl = this.canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false,
+      const gl = this.canvas.getContext('webgl2', { antialias: false, alpha: this.overlay, depth: false, stencil: false,
         premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
       if (!gl) return;
       this.gl = gl;
@@ -591,6 +598,7 @@ export class PhotoView {
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.texShadow);
     gl.uniform1i(u.uShadow, 2);
     gl.uniform1f(u.uShadowOn, sunUp && this.shadowOk ? 1 : 0);
+    gl.uniform1f(u.uOverlay, this.overlay ? 1 : 0);
     gl.uniform1f(u.uObsGround, H.obsGround);
     gl.uniform3f(u.uF, basis.f.x, basis.f.y, basis.f.z);
     gl.uniform3f(u.uU, basis.u.x, basis.u.y, basis.u.z);

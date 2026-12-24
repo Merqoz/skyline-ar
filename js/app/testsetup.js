@@ -2,8 +2,10 @@
 // Settings → Testing → Start a clean test: so a test of Align runs the
 // newest version with the settings it is meant to run with. The app's own
 // saved copy is cleared (terrain and names are kept) and the page loaded
-// again from the site; Align by itself, Auto scale, the sky model and Show
-// what Align sees go on, Track without GPS off; and once the page is back,
+// again from the site; Align by itself, Auto scale, the sky model, the inner
+// outlines, Show what Align sees and the 3D terrain over the camera go on,
+// Track without GPS off, the lines' scale back to the lens's own (Auto scale
+// measures it again from the skyline); and once the page is back,
 // frames are collected as soon as the camera view opens. A note then says
 // which version runs and what was set. (The compass corrections kept for
 // places stay: Settings → Reset forgets the one where you stand.)
@@ -47,6 +49,6 @@ export function afterCleanTest({ session: ss = session() } = {}) {
 /** The note after a clean test: the version running, and what it runs with. */
 export function cleanTestNote(was) {
   const from = was?.from && was.from !== APP_VERSION ? ` (it was ${was.from})` : '';
-  return `Clean test, version ${APP_VERSION}${from}: Align by itself, Auto scale, the sky model and Show what Align sees on; ` +
-    'Track without GPS off. Frames are collected in the camera view.';
+  return `Clean test, version ${APP_VERSION}${from}: Align by itself, Auto scale, the sky model, inner outlines, Show what Align sees ` +
+    'and the 3D terrain over the camera on; Track without GPS off; the lines’ scale from the lens again. Frames are collected in the camera view.';
 }

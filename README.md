@@ -84,7 +84,7 @@ skyline-ar/
 │   ├── islands.js          islands found as land in the view's own terrain: main ones, what is seen, what you aim at
 │   ├── ways.js             trails and roads: the open map's tiles around you, draped on the terrain, in sight
 │   ├── mvt.js              reading vector map tiles (just what the trails and roads need)
-│   ├── photoview.js        the photo-like 3D view: a WebGL2 shader over the horizon's own ray samples
+│   ├── photoview.js        the photo-like 3D view: a WebGL2 shader over the horizon's own ray samples; see-through over the camera too
 │   ├── compasstape.js      the compass at the top, in four styles: tape, glass, large figures, dial
 │   ├── daybar.js           the day at the bottom in four looks: Sky, Ridges (the sun against the mountains in its way), Light (blue and golden hours), Slim
 │   ├── sensors.js          device orientation → camera basis, the iPhone's compass, known markers (held to the gyroscope), GPS
@@ -92,6 +92,7 @@ skyline-ar/
 │   ├── device.js           the phone and its cameras as far as a page can tell: model or iPhone guess, lenses, the camera in use
 │   ├── align.js            Align: the camera frame, the drawn skyline per column, where each column looks, the filter Align by itself keeps
 │   ├── skyfinder.js        the line between sky and land in a camera picture, the puzzle fit over ±45°, the best of several scales, the precise fit
+│   ├── outlines.js         the terrain's inner outlines (a nearer ridge in front of farther land) found in the picture and fitted with the skyline
 │   ├── renderer.js         canvas: contour, 3D terrain, sky, labels, instruments
 │   ├── palette.js          the distance colours, shared by everything that draws
 │   ├── minimap.js          the toposcope: relief, range rings, viewshed, drag-to-move
@@ -155,6 +156,7 @@ skyline-ar/
     ├── daybar.test.mjs       the day at the bottom: the sky's colours, the icons on an ordinary day, in the polar night and under the midnight sun; the four looks, the photographer's light by place and season, the sun against the ridges, 34 checks
     ├── skyfinder.test.mjs    the real skyline in made-up camera pictures (clouds, snow, haze, trees, dusk, a storm, a flat sea), found and fitted the way Align does; Align by itself's filter, its first lock and its anchor; the drawn skyline per column, 32 checks
     ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord; two ranges alike at a glance, told apart close up; how much the camera's own line rises and falls, 67 checks
+    ├── outlines.test.mjs     the terrain's inner outlines: laid into the picture's columns as drawn, found on the picture's own edges, a turn put right with a nearly flat skyline (zoomed, rolled, outlines drawn too high or low, standing 8 m off), and left out among trees, where they are not there, off to the side or hidden by something near, 13 checks
     ├── device.test.mjs       the phone and its cameras: lenses, the cameras a phone lists, which iPhone a screen and its cameras point to, the lines Settings shows, 20 checks
     ├── remember.test.mjs     the compass correction kept where you stand: found again within 50 m (more on a poor fix), not further or after 30 days, one per place, forgotten on Reset, storage that fails, 15 checks
     ├── testsetup.test.mjs    the clean test: Align's test settings, the app's saved copy cleared (terrain and kept corrections kept), the page loaded again, the note after it, 9 checks
@@ -187,7 +189,8 @@ skyline-ar/
                               for tuning, switches the sky model on (its worker reads the camera picture, Align's
                               line comes from its answer, the view is tinted with it) and collects frames for
                               it, shared as one zip; keeps the compass correction where you stand (Reset forgets
-                              it, the next session there starts from it); islands on a second coast: main ones, one named where it is
+                              it, the next session there starts from it); matches the inner outlines of ridges in
+                              front of farther land; draws the 3D terrain see-through over the camera; islands on a second coast: main ones, one named where it is
                               seen, the crosshair on its slope, every island on a switch
                               (npm run test:browser). Its camera films a made-up mountain view
                               (browser/camera-picture.mjs) rather than Chromium's green test picture.
@@ -590,6 +593,45 @@ calibration state). That's why every app like this needs a nudge:
   true skyline in 35% of the columns (and none at all in 34%) to 57%, and
   62% counting the candidates; the readout sees mountains in every frame.
   The two earlier sessions, sunny and overcast, read as well as before.
+- **It matches the inner outlines too** (1.43). The skyline is not the only
+  outline the terrain has: wherever a nearer ridge stands in front of
+  farther land — an island against the mountains behind it, one range in
+  front of the next — the elevation model knows that edge, and the camera
+  sees most of them as well: the land behind is farther, hazier, paler.
+  Once Align has a sure fit of the skyline, it looks for each of these
+  outlines in the picture, within half a degree of where the fit puts it,
+  and fits turn, tilt and roll to the skyline and the outlines together.
+  An outline counts only when most of it is found on a clear edge of the
+  picture's own, in the shape the terrain gives it — trees, houses, shadows
+  and snow lines make edges too, but not in that shape — and each counts at
+  half a skyline column. Each may sit a little higher or lower than drawn (a
+  few metres of terrain height move a ridge 2 km off by a fifth of a
+  degree), so each gets its own height in the fit: an outline tells the turn
+  by its shape, never the tilt. Where you stand is known only to GPS's few
+  metres, which moves a near outline sideways more than a far one, so the
+  fit may move where you stand too, as far as GPS's accuracy allows: two
+  outlines at different distances that moved by different amounts then tell
+  where you stand, and only what they agree on turns the view. Nothing
+  nearer than 1.2 km is used. If they would move the skyline's fit more than
+  half a degree, or spoil it, they are left out and the skyline's own fit
+  stands. On made-up pictures with a nearly flat skyline, a turn 0.3° off
+  comes back to within 0.01°. Show what Align sees draws the outlines it
+  matched in light blue; Settings → Experimental → Align uses inner
+  outlines switches it off, to compare.
+- **No jump to a near twin** (1.43). By a window under overcast, 1.42 once
+  turned the view 47° the wrong way by itself: the search all the way round
+  found two candidates 5° apart, the close looks at both "agreed" — one
+  place seen twice, not two places alike — and it went there though barely
+  a third of the skyline fitted. Two close looks now agree only when their
+  candidates are 15° or more apart, and a turn found all the way round must
+  fit as clearly as a first lock does (most of the skyline, a clear score,
+  no rival close behind), or it is refused: "a possible match, but too
+  little of the skyline fits it to turn there". What that session's frames
+  recorded of the jump (candidates 5.1° apart, 37% of the skyline fitting)
+  fails both rules; replayed on the frames of both of that day's sessions,
+  every search that found the right direction before still does. The same
+  jump had also scaled the lines 12% narrower — a clean test now puts the
+  scale back (below).
 - **Zoomed in, Align still reads the whole picture the camera takes** —
   every look, near or wide. The zoom only blows the same video up: no more
   detail, only softer, and at 4× a blur in which window bars, a lamp and
@@ -607,8 +649,10 @@ calibration state). That's why every app like this needs a nudge:
   scale clearly — when two directions fit about as well at a glance, each
   is looked at closely, and the one that fits to a pixel taken if it
   clearly does (a fjord looks much alike both ways along it: that is still
-  refused), or if both close looks end on the same turn (since 1.42: one
-  place found twice, not two places alike) — and is then checked by the usual close fit before the view is
+  refused), or if both close looks end on the same turn (since 1.43 only
+  for candidates 15° or more apart: closer, they are one place found twice) —
+  and is then checked by the usual close fit, which since 1.43 must fit as
+  clearly as a first lock, before the view is
   turned there ("Found the skyline 132° round from where the compass
   pointed — aligned there") and, while Auto scale is on, the lines scaled to
   it. It reads the line with the sky model when that is on, as every other
@@ -672,7 +716,16 @@ calibration state). That's why every app like this needs a nudge:
   green where it took it for land, amber dashes where for trees (they may
   hide the land, and are never matched). With the sky model on it draws the
   model's line instead, in the colours above, with the line of text under
-  the compass. Either stays on the land as you turn.
+  the compass — and, in light blue, the terrain's inner outlines it matched
+  (above). Each stays on the land as you turn.
+- **Align uses inner outlines**: Settings → Experimental, on by default.
+  Switched off, Align fits the skyline alone, as before 1.43.
+- **3D terrain over the camera**: Settings → Experimental. Draws the terrain
+  the app knows — the photo-like 3D view, from the same heights as the
+  contour — see-through over the camera picture, sky left clear. Where its
+  mountains, islands and ridges sit on the real ones, the lines are right;
+  where they stand apart, you see by how much and which way. It is for
+  testing and costs some battery; taps go through it.
 - **Sky model (AI)**: Settings → Experimental. Through a window, Align's
   usual way — the first clear step down from the sky, column by column —
   catches a window bar, a hanging lamp or a reflection as often as the
@@ -719,8 +772,12 @@ battery-friendly render loop only redraws when the view actually moves.
 **Testing Align: Settings → Testing.** It shows the version running, and
 **Start a clean test** (tap twice) loads the newest version from the site —
 the app's saved copy is cleared, terrain and names are kept — set up the way
-Align is tested: Align by itself, Auto scale, the sky model and Show what
-Align sees on, Track without GPS off. The compass corrections kept for
+Align is tested: Align by itself, Auto scale, the sky model, the inner
+outlines, Show what Align sees and the 3D terrain over the camera on, Track
+without GPS off — and since 1.43 the lines' scale back to the lens's own,
+for Auto scale to measure again from the skyline (a scale measured before
+holds otherwise, even one a wrong match set: 1.42's wrong turn by the
+window also narrowed the lines from 74.6° to 65.8°). The compass corrections kept for
 places stay (until 1.41 they were forgotten too, which left Align starting
 from the compass alone, often 20° or more out indoors). Frames are then
 collected as soon as the camera view opens (Experimental → Collected frames
@@ -1381,7 +1438,31 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    → Experimental → **Save a camera frame for tuning Align** writes what Align
    saw (the picture, the drawn skyline, the pose and the known markers, the
    line it found and its candidates, the match and how long it took) to one
-   file.
+   file — since 1.43 with the terrain's inner outlines as drawn there too, and
+   what Align made of them.
+
+   **The inner outlines** (`outlines.js`, since 1.43). The horizon's march
+   records, along every ray, each crest that hides farther land behind it,
+   and links neighbouring crests into ridges (`horizon.ridges`) — the same
+   lines the 3D view shades by distance. After a sure fit of the skyline,
+   each ridge at least 1.2 km away is laid into the picture's columns the way
+   the drawn skyline is, and in every column where it lies clearly under the
+   skyline seen (and on land, if the sky model says so) the picture's own
+   edge within half a degree is found: the strongest step in brightness and
+   colour from three rows above to three below, to a fraction of a row. Then
+   one robust fit (Huber, then Tukey) of turn, tilt and roll takes the
+   skyline's columns and the outlines' together, each outline with a height
+   of its own (its mean misfit taken off), so it constrains the turn only by
+   the shape of its misfits along it; where you stand moves with them within
+   GPS's accuracy (the parallax of each column by its distance, as in the
+   skyline's own fuller fit), with the zoom and your height held. An outline
+   counts when eight or more of its columns, most of the edges found near it
+   and at least a third of those looked at lie within 0.15° of it after the
+   fit; all together need fourteen; the fit may move the skyline's by at most
+   half a degree and cost it no more than 3% of its columns. Inner outlines
+   as a cue for the camera's pose follow Baboud et al. (CVPR 2011) and
+   Brejcha & Čadík (3DV 2018), who matched edges from rendered terrain
+   against the photograph's.
 
    **The sky model** (Settings → Experimental; `ai/skynet.js`,
    `app/skymask.js`, made by `tools/skymodel/`). Steps in brightness and
@@ -1807,9 +1888,9 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1840 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, the clean test, integration
+npm test        # ~1860 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, the clean test, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 174 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 176 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ### Making the sky model
