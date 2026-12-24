@@ -87,9 +87,12 @@ export function minutesAt(x, width) {
 /**
  * Where the icons go along the day (minutes), from the sun's path (one
  * sample every few minutes: { minutes, apparent }) and its terrain events.
- * The moon stands in the middle of each night long enough to hold it.
+ * With the real moon (moon.js: { fraction, waxing, highest: { minutes } }),
+ * it stands where it is highest over the terrain that day, lit as it is — and
+ * not at all on a day it stays behind the terrain; without it, a moon stands
+ * in the middle of each night long enough to hold it.
  */
-export function dayMarks(path = [], events = null) {
+export function dayMarks(path = [], events = null, moon = null) {
   const marks = [];
   if (events?.rise) marks.push({ kind: 'rise', at: clockOf(events.rise), label: fmtMinutes(clockOf(events.rise)) });
   if (events?.set) marks.push({ kind: 'set', at: clockOf(events.set), label: fmtMinutes(clockOf(events.set)) });
@@ -109,7 +112,12 @@ export function dayMarks(path = [], events = null) {
     if (!dark && from !== null) { nights.push([from, p.minutes]); from = null; }
   }
   if (from !== null) nights.push([from, path.at(-1)?.minutes ?? 1440]);
-  for (const [a, b] of nights) if (b - a >= 150) marks.push({ kind: 'moon', at: (a + b) / 2 });
+  if (moon) {
+    if (moon.highest) {
+      const at = moon.highest.minutes, crowded = marks.some(m => Math.abs(m.at - at) < 45);
+      marks.push({ kind: 'moon', at, fraction: moon.fraction, waxing: moon.waxing, label: crowded ? null : `${Math.round(moon.fraction * 100)}%` });
+    }
+  } else for (const [a, b] of nights) if (b - a >= 150) marks.push({ kind: 'moon', at: (a + b) / 2 });
   return marks.sort((a, b) => a.at - b.at);
 }
 
@@ -237,6 +245,25 @@ function moon(ctx, x, y, r) {
   ctx.arc(x + r * 0.62, y - r * 0.2, r * 0.82, Math.PI * 1.5, Math.PI * 0.62, true);
   ctx.closePath();
   ctx.stroke();
+}
+/** The real moon: its outline, and lit as much as it is — on the right while waxing, the left while waning, as seen from the north. */
+function moonPhase(ctx, x, y, r, fraction, waxing) {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.stroke();
+  if (fraction < 0.02) return;
+  const rx = Math.max(0.01, r * Math.abs(1 - 2 * fraction)), s = waxing ? 1 : -1;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(s, 1);
+  ctx.beginPath();
+  ctx.arc(0, 0, r, -Math.PI / 2, Math.PI / 2, false);
+  if (fraction >= 0.5) ctx.ellipse(0, 0, rx, r, 0, Math.PI / 2, (3 * Math.PI) / 2, false);
+  else ctx.ellipse(0, 0, rx, r, 0, Math.PI / 2, -Math.PI / 2, true);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(236,240,250,0.92)';
+  ctx.fill();
+  ctx.restore();
 }
 function sun(ctx, x, y, r) {
   ctx.beginPath();
@@ -377,7 +404,7 @@ function litRuns(ctx, w, lit, tx, tw, y, h) {
 }
 
 /** Sky: the sky's colour hour by hour, stars, the moon, the sun's times, the glass track. */
-function drawSky(ctx, w, { path, events, lit, labelEvery }) {
+function drawSky(ctx, w, { path, events, lit, labelEvery, moon: realMoon }) {
   const h = STRIP_H;
   const xAt = (m) => (m / 1440) * w;
   ctx.clearRect(0, 0, w, h);
@@ -392,17 +419,18 @@ function drawSky(ctx, w, { path, events, lit, labelEvery }) {
   ctx.lineJoin = 'round';
   ctx.font = '600 8.5px "Martian Mono", ui-monospace, Menlo, monospace';
   ctx.textBaseline = 'middle';
-  for (const mk of dayMarks(path, events)) {
+  for (const mk of dayMarks(path, events, realMoon)) {
     const x = clamp(xAt(mk.at), 10, w - 10);
     ctx.strokeStyle = `rgba(255,255,255,${mk.dim ? 0.38 : 0.88})`;
-    if (mk.kind === 'moon') moon(ctx, x, ROW.icon - 1, 6.5);
+    if (mk.kind === 'moon' && mk.fraction != null) moonPhase(ctx, x, ROW.icon - 1, 6, mk.fraction, mk.waxing);
+    else if (mk.kind === 'moon') moon(ctx, x, ROW.icon - 1, 6.5);
     else if (mk.kind === 'sun') sun(ctx, x, ROW.icon - 1, 8);
     else horizonSun(ctx, x, ROW.icon - 2, 8, mk.kind === 'rise');
     if (!mk.label) continue;
     // its time beside it: after a sunrise, before a sunset; turned back at the ends
     const before = mk.kind === 'set' ? x - 13 > 40 : x + 13 + 40 > w;
     ctx.textAlign = before ? 'right' : 'left';
-    ctx.fillStyle = mk.kind === 'sun' ? 'rgba(255,255,255,0.8)' : 'rgba(255,226,160,0.95)';
+    ctx.fillStyle = mk.kind === 'sun' ? 'rgba(255,255,255,0.8)' : mk.kind === 'moon' ? 'rgba(226,232,245,0.9)' : 'rgba(255,226,160,0.95)';
     ctx.fillText(mk.label, before ? x - 13 : x + 13, ROW.icon);
   }
   ctx.textBaseline = 'alphabetic';
@@ -639,9 +667,10 @@ export function drawDayStrip(ctx, w, { path = [], events = null, lit = [], label
 }
 
 /** What a drawing of the strip depends on: redrawn only when it changes. */
-function drawKey(style, w, dpr, { path, events, lit }) {
+function drawKey(style, w, dpr, { path, events, lit, moon }) {
   const t0 = path[0]?.time?.getTime?.() ?? 0, rise = events?.rise?.getTime?.() ?? '';
-  return `${style}:${w}@${dpr}:${path.length}:${t0}:${rise}:${lit.length}`;
+  const m = moon ? `${Math.round(moon.fraction * 100)}@${moon.highest?.minutes ?? '-'}` : '';
+  return `${style}:${w}@${dpr}:${path.length}:${t0}:${rise}:${lit.length}:${m}`;
 }
 
 /**
@@ -707,8 +736,8 @@ export class DayBar {
   }
 
   /** New figures from the app: the time, and (once a day) the sun's day. */
-  set({ minutes, path, events, lit }) {
-    if (path) this.data = { path, events: events ?? null, lit: lit ?? [] };
+  set({ minutes, path, events, lit, moon }) {
+    if (path) this.data = { path, events: events ?? null, lit: lit ?? [], moon: moon ?? null };
     if (Number.isFinite(minutes)) this.minutes = minutes;
     if (this.full === null) this.layout();
     else { this._draw(); this._place(); }

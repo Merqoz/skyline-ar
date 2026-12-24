@@ -883,6 +883,7 @@ try {
     const { drawnRows } = await import('./js/align.js');
     const { OrientationTracker } = await import('./js/sensors.js');
     const { outlineCurves } = await import('./js/outlines.js');
+    const { bodyNow, toPicture } = await import('./js/celestial.js');
     const S = window.__skylinear, app = S.app;
     window.__truth = { yaw: 5, pitch: 0.8 };
     // (Align reads the whole picture, zoom 1; asked for a zoom, the part on screen)
@@ -901,6 +902,18 @@ try {
       const curves = window.__shade ? outlineCurves(app.horizon.ridges, real.getBasis(), focal, vw, vh, W, 0, { minDistM: 300 })
         .map(c => ({ c, d: c.geo.d.reduce((a, v) => (Number.isFinite(v) ? Math.max(a, v) : a), 0) })).sort((a, b) => b.d - a.d) : [];
       const hazed = (g, d) => { const h = 1 - Math.exp(-d / 9000); return [g[0] + (172 - g[0]) * h, g[1] + (182 - g[1]) * h, g[2] + (198 - g[2]) * h]; };
+      // (__night: a dark night, the land as dark as the sky, and the moon where it truly is at the app's moment for
+      // the sky — a bright disc blooming a little; lampDeg: a light as bright, that many degrees under it)
+      const night = window.__night;
+      let moonPx = null, lampPx = null;
+      if (night) {
+        const m = bodyNow('moon', S.align.now ? S.align.now() : new Date(), app.pos.lat, app.pos.lon);
+        const p = toPicture(real.getBasis(), focal, vw, vh, W, m.az, m.el);
+        if (p) moonPx = { x: p.x, y: p.y, r: Math.max(1.6, (m.diameter / 2) * focal * (Math.PI / 180) * (W / vw)) };
+        const q = night.lampDeg ? toPicture(real.getBasis(), focal, vw, vh, W, m.az + 3, m.el - night.lampDeg) : null;
+        if (q) lampPx = { x: q.x, y: q.y, r: moonPx?.r ?? 2 };
+      }
+      const blob = (b, x, y) => { if (!b) return 0; const d = Math.hypot(x + 0.5 - b.x, y + 0.5 - b.y); return d < b.r + 0.5 ? Math.min(1, b.r + 0.5 - d) : 0.55 * Math.exp(-(d - b.r) / (0.9 * b.r)); };
       const img = new ImageData(W, H);
       for (let r = 0; r < H; r++) for (let x = 0; x < W; x++) {
         const i = (r * W + x) * 4, yt = y[x];
@@ -915,7 +928,11 @@ try {
             if (f > 0) { const v = hazed([72 + n, 84 + n, 60 + n], c.geo.d[x]); for (let k = 0; k < 3; k++) g[k] = g[k] * (1 - f) + v[k] * f; }
           }
         }
-        for (let k = 0; k < 3; k++) img.data[i + k] = sky[k] * (1 - land) + g[k] * land;
+        if (night) {
+          const lit = Math.max(blob(moonPx, x, r), blob(lampPx, x, r));
+          const base = [17, 19, 32];          // the land as dark as the sky: no skyline to see
+          for (let k = 0; k < 3; k++) img.data[i + k] = base[k] + (255 - base[k]) * (land > 0.5 ? 0 : lit);
+        } else for (let k = 0; k < 3; k++) img.data[i + k] = sky[k] * (1 - land) + g[k] * land;
         img.data[i + 3] = 255;
       }
       return img;
@@ -1020,6 +1037,37 @@ try {
   const overOn = await overTerrain(), overOff = await overTerrain();
   ok(overOn.on && overOn.ready && overOn.saved && overOn.w > 0 && +overOn.opacity < 1 && overOn.pointer === 'none' && !overOff.on && !overOff.saved,
     `Settings → Experimental → 3D terrain over the camera: drawn see-through (opacity ${overOn.opacity}, ${overOn.w}×${overOn.h}) over the camera picture, taps go through it, and switched off it is gone`);
+  // The moon as a compass. Reset (no hand-put view to keep), a night — the moment for the sky set to one with the
+  // moon 19° up in the west — the phone turned to it, nothing of the skyline to see, the compass 13.9° out, and a
+  // light as bright 4.5° under the moon (a lamp in the window). Align finds the moon where it should be and aligns
+  // to it by itself; the moon is drawn in its phase where it is, and ringed where it was seen. Then the compass moves
+  // 4° more (a magnet, a recalibration): the moon, still in the picture, takes the hold along.
+  const facing2 = await inApp(arPage, () => window.__pose.alpha);
+  await inApp(arPage, () => { window.__pull = 0; window.__skylinear.resetAlignment(); window.__skylinear.align.now = () => new Date('2026-12-20T00:45:00Z'); window.__night = { lampDeg: 4.5 }; window.__truth.yaw = 13.9; });
+  for (let k = 0; k < 2; k++) {
+    await inApp(arPage, (az) => {
+      const S = window.__skylinear;
+      window.__pose.alpha = (window.__pose.alpha - (((az - S.app.lastResult.heading + 540) % 360) - 180) + 720) % 360;
+    }, 268.5 + 13.9);         // (as the compass draws it, 13.9° out: truly facing the moon)
+    await arPage.waitForTimeout(400);
+  }
+  const moonLock = async (yaw) => arPage.waitForFunction((y) => {
+    const S = window.__skylinear, t = S.app.tracker, f = S.align.sky?.fix;
+    return Math.abs(t.manualYaw - y) < 0.3 && f?.kind === 'moon' && document.getElementById('btnAlign').dataset.auto === 'locked'
+      ? { yaw: t.manualYaw, sigma: f.sigmaDeg, moon: S.renderer.moon?.position ? { fraction: S.renderer.moon.position.fraction, az: S.renderer.moon.position.azimuth } : null, ring: !!S.renderer.alignSky } : false;
+  }, yaw, { timeout: 30000 }).then(h => h.jsonValue()).catch(() => null);
+  const byMoon = await moonLock(13.9);
+  // (the moon drawn is the moon of the time the sun layer shows — now, or the time picked on the timeline; Align
+  // always reads the sky of the moment the picture is taken)
+  ok(byMoon && byMoon.ring && byMoon.moon && byMoon.moon.fraction > 0 && byMoon.moon.fraction <= 1,
+    `at night, no skyline to see, the compass 13.9° out and a lamp under the moon: Align aligns to the moon by itself (seen to ${byMoon?.sigma?.toFixed(2)}°) at ${byMoon?.yaw?.toFixed(2)}°, rings it under Show what Align sees; the moon of the time shown is drawn ${Math.round((byMoon?.moon?.fraction ?? 0) * 100)}% lit at ${byMoon?.moon?.az?.toFixed(1)}°`);
+  await inApp(arPage, () => { window.__truth.yaw = 17.9; });
+  const moved = await moonLock(17.9);
+  ok(moved, `the compass 4° further out: the moon, still in the picture, takes the hold along (${moved?.yaw?.toFixed(2)}°, truly 17.9°)`);
+  // back as it was: day, the compass as before, facing the highest skyline, the view settled there again
+  await inApp(arPage, (a) => { window.__night = null; window.__truth.yaw = 7.9; window.__skylinear.align.now = null; window.__pose.alpha = a; }, facing2);
+  await arPage.waitForFunction(() => Math.abs(window.__skylinear.app.tracker.manualYaw - 7.9) < 0.12, null, { timeout: 30000 }).catch(() => {});
+  ok(Math.abs(await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw) - 7.9) < 0.15, 'day again, the compass as before: back on the skyline at 7.9°');
   // Reset lets go of the anchor and the hold; from there, a compass 35° out — beyond any near look — the puzzle finds by itself
   // (in one step: a look between the Reset and the move would find the old skyline, 7.9° round, and start there)
   await inApp(arPage, () => {
@@ -1290,6 +1338,7 @@ try {
     const S = window.__skylinear;
     S.settings.aiSky = false; S.settings.showAlignSeen = false; S.settings.autoScale = false; S.settings.noGps = true;
     S.settings.outlines = false; S.settings.terrainOver = false; S.settings.fovCalibrated = true; S.settings.fovFrom = 'skyline';
+    S.settings.sunMoon = false;
   });
   const keptBefore = await inApp(arPage, () => localStorage.getItem('skylinear.corrections'));
   await arPage.click('#btnSettings');
@@ -1306,13 +1355,13 @@ try {
   const afterClean = await inApp(arPage, async () => {
     const S = window.__skylinear, keys = await caches.keys();
     return { aiSky: S.settings.aiSky, seen: S.settings.showAlignSeen, scale: S.settings.autoScale, auto: S.settings.autoAlign, noGps: S.settings.noGps,
-      outlines: S.settings.outlines, over: S.settings.terrainOver, fovCal: S.settings.fovCalibrated,
+      outlines: S.settings.outlines, over: S.settings.terrainOver, fovCal: S.settings.fovCalibrated, sunMoon: S.settings.sunMoon,
       kept: localStorage.getItem('skylinear.corrections'), shell: keys.filter(k => k.startsWith('skylinear-shell-')).length, tiles: keys.includes('skylinear-tiles-v1'),
       collecting: S.collect.state().on };
   });
-  ok(clean && afterClean.aiSky && afterClean.seen && afterClean.scale && afterClean.auto && afterClean.outlines && afterClean.over && !afterClean.fovCal && afterClean.noGps === false &&
+  ok(clean && afterClean.aiSky && afterClean.seen && afterClean.scale && afterClean.auto && afterClean.outlines && afterClean.over && afterClean.sunMoon && !afterClean.fovCal && afterClean.noGps === false &&
      afterClean.kept === keptBefore && afterClean.shell === 0 && afterClean.tiles && afterClean.collecting,
-    `tapped again, the page loads afresh: the app's saved copy gone, terrain and kept corrections stay; the sky model, Show what Align sees, Auto scale, Align by itself, its inner outlines and the 3D terrain over the camera on, Track without GPS off, the lines' scale from the lens again, frames collected — “${clean}”`);
+    `tapped again, the page loads afresh: the app's saved copy gone, terrain and kept corrections stay; the sky model, Show what Align sees, Auto scale, Align by itself, its inner outlines, the sun and moon and the 3D terrain over the camera on, Track without GPS off, the lines' scale from the lens again, frames collected — “${clean}”`);
 
   ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {

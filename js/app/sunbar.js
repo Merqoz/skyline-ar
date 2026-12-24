@@ -6,6 +6,7 @@
 import { saveSettings, settings } from '../config.js';
 import { DAY_STYLES, dayStyleOf } from '../daybar.js';
 import { startOfLocalDay, sunPath, sunPosition, sunlitIntervals, terrainSunEvents } from '../sun.js';
+import { moonDay, moonPosition } from '../moon.js';
 import { app, renderer, ui } from './state.js';
 import { invalidate } from './loop.js';
 
@@ -54,6 +55,7 @@ export function sunMoment() {
 export function updateSun({ full = false } = {}) {
   if (!app.pos) {
     renderer.setSun(null);
+    renderer.setMoon(null);
     renderer.skySun = null;
     ui.setSunState({ visible: false });
     return;
@@ -66,6 +68,7 @@ export function updateSun({ full = false } = {}) {
   renderer.skyDate = when;
   if (!settings.showSun) {
     renderer.setSun(null);
+    renderer.setMoon(null);
     ui.setSunState({ visible: false });
     invalidate();
     return;
@@ -77,9 +80,14 @@ export function updateSun({ full = false } = {}) {
     // the stretches the sun reaches you over the terrain: lit gold on the day bar
     const lit = sunlitIntervals(when, lat, lon, app.horizon);
     app.sun = { day: startOfLocalDay(when), path, events, lit };
+    // the moon's day too: its track, and when it clears the skyline and goes behind it
+    app.moon = { day: moonDay(when, lat, lon, app.horizon, { stepMin: 10 }) };
   }
   app.sun.position = sunPosition(when, lat, lon);
+  app.moon.position = moonPosition(when, lat, lon);
   renderer.setSun(app.sun);
+  renderer.setMoon(app.moon);
+  const mp = app.moon.position, md = app.moon.day;
 
   ui.setSunState({
     visible: true,
@@ -89,6 +97,7 @@ export function updateSun({ full = false } = {}) {
     path: app.sun.path,
     lit: app.sun.lit,
     day: app.sun.day,
+    moon: { fraction: mp.fraction, waxing: mp.waxing, highest: md.highest ? { minutes: md.highest.minutes } : null },
   });
   invalidate();
 }

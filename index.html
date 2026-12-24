@@ -433,7 +433,7 @@
       <label class="row sw"><span>Ridges in front of the skyline</span><input id="chkRidges" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Compass and pitch scale</span><input id="chkInstruments" type="checkbox" role="switch" checked /></label>
       <label class="row sw"><span>Toposcope map</span><input id="chkMap" type="checkbox" role="switch" checked /></label>
-      <label class="row sw"><span>Sun path and real sunset</span><input id="chkSun" type="checkbox" role="switch" checked /></label>
+      <label class="row sw"><span>Sun and moon: paths, real sunset, moonrise</span><input id="chkSun" type="checkbox" role="switch" checked /></label>
       <div class="row stack">
         <span class="row-top"><span>Timeline at the bottom</span></span>
         <div id="selDayStyle" class="seg seg4" role="radiogroup" aria-label="Timeline at the bottom">
@@ -522,6 +522,8 @@
       <p class="group-note">Draws the line between sky and land Align found in its latest picture: green where it took it for land, amber dashes where for trees (they may hide the land, and are not matched). With the sky model on, it draws the model’s line instead — green on mountains, amber dashes on low land and forest tops, pink dots over any terrain within reach (a cloud’s edge) — tints what the model took for land green and for something near red, and says under the compass how much mountain it sees and what Align made of it. The terrain’s inner outlines Align matched are drawn in light blue. The lines stay on the land as you turn.</p>
       <label class="row sw"><span>Align uses inner outlines</span><input id="chkOutlines" type="checkbox" role="switch" /></label>
       <p class="group-note">Once Align has matched the skyline, it also looks for the terrain’s inner outlines — a nearer ridge in front of farther land, an island against the sea behind — where the picture shows them, and lets their shapes sharpen the turn. An outline counts only when most of it is found where the terrain puts it; trees and snow lines that only look like one are left out. Show what Align sees draws the ones it matched in light blue.</p>
+      <label class="row sw"><span>Align uses the sun and the moon</span><input id="chkSunMoon" type="checkbox" role="switch" /></label>
+      <p class="group-note">Where the sun and the moon are is known to a hundredth of a degree for every moment. When the camera sees one where it should be, clear of the terrain, Align takes it as one more measure of the compass, beside the skyline: it can align the view on its own (at night, by the moon), and the skyline is checked where it says before the view moves. Around sunrise and sunset, a glow plainly in the picture tells whether the view points along the sun’s line, and a turn that puts it across is refused. Show what Align sees rings the sun or moon it saw.</p>
       <label class="row sw"><span>3D terrain over the camera</span><input id="chkTerrainOver" type="checkbox" role="switch" /></label>
       <p class="group-note">Draws the terrain the app knows — from the same heights as the contour — see-through over the camera picture. Where its mountains sit on the real ones, the lines are right; where they stand apart, you see by how much and which way. For testing; it costs some battery.</p>
       <label class="row sw"><span>Sky model (AI)</span><input id="chkAiSky" type="checkbox" role="switch" /></label>

@@ -74,6 +74,7 @@ const horizonAngleOf = (h, az) => (h ? sampleHorizon(h, az).angle : 0);
 
 const SUN_GOLD = 'rgba(255, 212, 122,';
 const SUN_DIM = 'rgba(255, 212, 122, 0.38)';
+const MOON_INK = 'rgba(226, 232, 245,';         // the moon and its track: a cool silver beside the sun's gold
 const POI = 'rgba(205, 220, 106,';     // map lichen: your own marks, not the terrain's
 const ALPEN = 'rgba(255, 143, 163,';
 const GLACIER = 'rgba(143, 198, 230,';
@@ -98,6 +99,47 @@ function setTracking(ctx, em) {
  * Text with a soft dark halo. Drawn twice so the halo builds to a useful
  * density; the glyphs themselves land on the same pixels both times.
  */
+/**
+ * The moon's disc, r px, lit as much as it is (`fraction`) on the side the sun lights: `limbDeg` from the sky's up
+ * (on screen the way `upAng` points, a canvas angle), counter-clockwise as you look (moon.js). Behind the terrain,
+ * only its dashed outline.
+ */
+function drawMoonDisc(ctx, x, y, r, fraction, upAng, limbDeg, hidden) {
+  ctx.save();
+  ctx.translate(x, y);
+  if (!hidden) {
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 3.2);
+    g.addColorStop(0, MOON_INK + (0.18 + 0.3 * fraction).toFixed(2) + ')');
+    g.addColorStop(1, MOON_INK + '0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fillStyle = hidden ? 'rgba(16,20,32,0.2)' : 'rgba(16,20,32,0.6)';
+  ctx.fill();
+  ctx.strokeStyle = MOON_INK + (hidden ? '0.4)' : '0.75)');
+  ctx.lineWidth = 1.2;
+  if (hidden) ctx.setLineDash([2, 2]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  if (!hidden && fraction > 0.01) {
+    // turned so the lit side faces +x: the lit limb a half circle, the terminator a half ellipse
+    ctx.rotate(upAng - (limbDeg * Math.PI) / 180);
+    const rx = Math.max(0.01, r * Math.abs(1 - 2 * fraction));
+    ctx.beginPath();
+    ctx.arc(0, 0, r, -Math.PI / 2, Math.PI / 2, false);
+    if (fraction >= 0.5) ctx.ellipse(0, 0, rx, r, 0, Math.PI / 2, (3 * Math.PI) / 2, false);
+    else ctx.ellipse(0, 0, rx, r, 0, Math.PI / 2, -Math.PI / 2, true);
+    ctx.closePath();
+    ctx.fillStyle = MOON_INK + '0.96)';
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function haloText(ctx, text, x, y, fill, blur = 4, halo = 'rgba(6,8,11,0.82)') {
   ctx.save();
   ctx.shadowColor = halo;
@@ -366,6 +408,7 @@ export class Renderer {
     this.peaks = [];
     this.selectedId = null;
     this.sun = null;          // { position, path, events } from main.js
+    this.moon = null;         // { position, day: { path, rise, set, … } } from app/sunbar.js (moon.js)
     this.pois = [];
     this.selectedPoiId = null;
     this.places = [];
@@ -389,6 +432,7 @@ export class Renderer {
   }
 
   setSun(sun) { this.sun = sun; }
+  setMoon(moon) { this.moon = moon; }
   setPois(list) { this.pois = list ?? []; }
 
   setHorizon(h) { this.horizon = h; }
@@ -439,11 +483,12 @@ export class Renderer {
       if (this.viewLayer) {
         try { this.viewLayer(ctx, P, w, h, mode); } catch (e) { console.warn('[SkylineAR] view layer', e); }
       }
-      if (mode === 'ar' && settings.showAlignSeen && (this.alignSeen || this.alignMask || this.alignSees || this.alignOutlines)) this._drawAlignSeen(ctx, basis, focal, w, h);
+      if (mode === 'ar' && settings.showAlignSeen && (this.alignSeen || this.alignMask || this.alignSees || this.alignOutlines || this.alignSky)) this._drawAlignSeen(ctx, basis, focal, w, h);
     }
 
     // Trails and roads lie on the ground, under the sun's path and every name.
     if (this.ways.length) this._drawWays(ctx, basis, focal, w, h);
+    if (this.moon && settings.showSun) this._drawMoon(ctx, P, w, h);
     if (this.sun && settings.showSun) this._drawSun(ctx, P, w, h);
     // Aircraft and ships out of sight behind the terrain are drawn dotted;
     // with "Hide those out of sight" on they are left out of the view
@@ -1006,6 +1051,56 @@ export class Renderer {
   }
 
   /**
+   * The moon: today's track in silver, faint where the terrain hides it, with
+   * the times it clears the skyline and goes behind it; and the disc itself
+   * where it is now, lit as much as it is and on the side the sun lights —
+   * so the real moon over the camera picture should sit on it.
+   */
+  _drawMoon(ctx, P, w, h) {
+    const { position, day } = this.moon;
+    const path = day?.path;
+    if (path?.length) {
+      ctx.lineCap = 'round';
+      for (let i = 1; i < path.length; i++) {
+        const a = path[i - 1], b = path[i];
+        const pa = P(dirFromAzEl(a.azimuth, a.apparent)), pb = P(dirFromAzEl(b.azimuth, b.apparent));
+        if (!pa || !pb || Math.hypot(pb.x - pa.x, pb.y - pa.y) > w) continue;
+        const up = a.apparent > a.terrain && b.apparent > b.terrain;
+        ctx.strokeStyle = MOON_INK + (up ? '0.55)' : '0.22)');
+        ctx.lineWidth = up ? 1.5 : 1;
+        ctx.setLineDash(up ? [1, 4] : [1, 6]);
+        ctx.beginPath();
+        ctx.moveTo(pa.x, pa.y);
+        ctx.lineTo(pb.x, pb.y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      setFont(ctx, 600, 10.5, F_MONO, 'condensed');
+      ctx.textAlign = 'center';
+      for (const [when, az, tag] of [[day.rise, day.riseAzimuth, '↑'], [day.set, day.setAzimuth, '↓']]) {
+        if (!when || az == null) continue;
+        const p = P(dirFromAzEl(az, horizonAngleOf(this.horizon, az)));
+        if (!p) continue;
+        ctx.strokeStyle = MOON_INK + '0.8)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
+        ctx.stroke();
+        haloText(ctx, `☾${tag} ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`, p.x, p.y - 10, MOON_INK + '0.95)', 4);
+      }
+    }
+    if (position) {
+      const p = P(dirFromAzEl(position.azimuth, position.apparent));
+      if (!p) return;
+      const hidden = this.horizon && position.apparent < horizonAngleOf(this.horizon, position.azimuth);
+      // the way up the sky at the moon, on screen: toward a point a little higher
+      const q = P(dirFromAzEl(position.azimuth, position.apparent + 1));
+      const upAng = q ? Math.atan2(q.y - p.y, q.x - p.x) : -Math.PI / 2;
+      drawMoonDisc(ctx, p.x, p.y, 8, position.fraction, upAng, position.limbDeg, hidden);
+    }
+  }
+
+  /**
    * Points of interest: the marks you put on the landscape yourself.
    *
    * Drawn in mint rather than the terrain's amber or the summits' white, so
@@ -1356,6 +1451,26 @@ export class Renderer {
         for (const tree of [false, true]) {
           line(pts.map(p => (p && p.tree === tree ? p : null)), tree ? 'rgba(255,176,64,0.92)' : 'rgba(118,232,128,0.95)', tree ? [3, 4] : [], 10 * Math.max(1, k));
         }
+      }
+    }
+    // the sun or the moon where Align saw it in its last picture (celestial.js): a white ring as wide as it
+    // looked, on the land's frame — on the drawn disc when the view is right
+    const sk = this.alignSky, skAge = sk ? now - sk.at : Infinity;
+    if (skAge < 3500) {
+      const p = P(sk.az, sk.el), q = P(sk.az, sk.el + Math.max(0.3, sk.r));
+      if (p && Number.isFinite(p.x)) {
+        ctx.globalAlpha = fade(skAge, 2500, 3500);
+        const rr = q ? Math.max(6, Math.hypot(q.x - p.x, q.y - p.y)) : 8;
+        ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rr + 3, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        setFont(ctx, 600, 10.5, F_MONO, 'condensed');
+        ctx.textAlign = 'center';
+        haloText(ctx, `${sk.kind} seen`, p.x, p.y + rr + 16, 'rgba(255,255,255,0.95)', 4);
       }
     }
     // the terrain's inner outlines Align matched in its last picture (outlines.js), in light blue: one stroke

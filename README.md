@@ -99,6 +99,8 @@ skyline-ar/
 │   ├── geomagnetic.js      World Magnetic Model: magnetic → true north
 │   ├── wmm2025.js          WMM2025 coefficients (public domain, NOAA/NGA)
 │   ├── sun.js              solar position, sun track, real sunset behind terrain
+│   ├── moon.js             the moon from where you stand: position, phase, which side is lit, its day over the terrain
+│   ├── celestial.js        the sun and the moon found in a camera picture, the compass's error from them; the glow
 │   ├── poi.js              your own points: storage, import/export, visibility
 │   ├── details.js          what the information cards say, in words
 │   ├── profile.js          line-of-sight cross-section + light on a summit
@@ -156,6 +158,8 @@ skyline-ar/
     ├── daybar.test.mjs       the day at the bottom: the sky's colours, the icons on an ordinary day, in the polar night and under the midnight sun; the four looks, the photographer's light by place and season, the sun against the ridges, 34 checks
     ├── skyfinder.test.mjs    the real skyline in made-up camera pictures (clouds, snow, haze, trees, dusk, a storm, a flat sea), found and fitted the way Align does; Align by itself's filter, its first lock and its anchor; the drawn skyline per column, 32 checks
     ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord; two ranges alike at a glance, told apart close up; how much the camera's own line rises and falls, 67 checks
+    ├── moon.test.mjs         the moon: Meeus's worked example, eight places and moments against an independent ephemeris (within 0.002°), its phase and lit side, its rise and set over a flat horizon and behind a ridge, up all day in the far north, 10 checks
+    ├── celestial.test.mjs    the sun and the moon in pictures: the moon found to a tenth of a pixel, a lamp at another height left out, two alike refused, under the skyline, a too-bright sky, a cut sun and a bright cloud not taken; the compass's error from where it is seen; the glow along the sun's line, 17 checks
     ├── outlines.test.mjs     the terrain's inner outlines: laid into the picture's columns as drawn, found on the picture's own edges, a turn put right with a nearly flat skyline (zoomed, rolled, outlines drawn too high or low, standing 8 m off), and left out among trees, where they are not there, off to the side or hidden by something near, 13 checks
     ├── device.test.mjs       the phone and its cameras: lenses, the cameras a phone lists, which iPhone a screen and its cameras point to, the lines Settings shows, 20 checks
     ├── remember.test.mjs     the compass correction kept where you stand: found again within 50 m (more on a poor fix), not further or after 30 days, one per place, forgotten on Reset, storage that fails, 15 checks
@@ -190,7 +194,9 @@ skyline-ar/
                               line comes from its answer, the view is tinted with it) and collects frames for
                               it, shared as one zip; keeps the compass correction where you stand (Reset forgets
                               it, the next session there starts from it); matches the inner outlines of ridges in
-                              front of farther land; draws the 3D terrain see-through over the camera; islands on a second coast: main ones, one named where it is
+                              front of farther land; draws the 3D terrain see-through over the camera; at night, with
+                              no skyline to see and a lamp under it, aligns to the moon and follows it when the compass
+                              moves; islands on a second coast: main ones, one named where it is
                               seen, the crosshair on its slope, every island on a switch
                               (npm run test:browser). Its camera films a made-up mountain view
                               (browser/camera-picture.mjs) rather than Chromium's green test picture.
@@ -632,6 +638,46 @@ calibration state). That's why every app like this needs a nudge:
   every search that found the right direction before still does. The same
   jump had also scaled the lines 12% narrower — a clean test now puts the
   scale back (below).
+- **The sun and the moon count too** (1.44). Where they are is known to a
+  hundredth of a degree for every moment and place, so one seen in the
+  camera picture is a compass with no terrain needed. In every picture Align
+  reads, it looks for each that stands clear of the terrain: a bright,
+  round, compact blob at its height (within the phone's sense of level),
+  above the camera's skyline, standing out from the sky round it, and the
+  only one there — anywhere up to a quarter turn from where the view puts
+  it until Align holds the view, a little either way once it does. Its
+  middle, to a fraction of a pixel, against where it truly is, is one more
+  measurement in the same filter the skyline fits go into, counted by how
+  surely it is seen (a fifth of a degree for the moon at night, a quarter
+  for the blooming sun, less sure toward the picture's corners). Not yet
+  held, three pictures that agree lock the view as skyline fits do — at
+  night the moon alone aligns it. Held and agreeing, it sharpens the hold.
+  Held and disagreeing, the skyline is looked at where the sun or moon puts
+  the view: if it fits there clearly, the two agree and the view goes there;
+  if there is no skyline to say, the filter weighs it like a fit (three that
+  agree move the hold); if the skyline holds where it is, the light is left
+  out — a lamp or a window can shine where the moon should be. A lamp at
+  another height is never looked at, one as bright at the same height makes
+  it doubtful and nothing is taken. Put right by hand, the view follows the
+  sun or moon only within reach, as it follows clear fits. The search all
+  the way round takes nothing they contradict, and between two far-apart
+  look-alikes takes the one they agree with. The Align button aligns to the
+  sun or moon when the skyline gives no fit. Show what Align sees rings the
+  one it saw, and the readout under the compass says what it made of it.
+- **The glow as a direction check** (1.44). With the sun low or just under
+  the horizon — on the coast of northern Norway in late December, all the light day — the sky over
+  the horizon is brightest toward it: south at midday, south-east in the
+  morning, south-west in the afternoon. Where the picture plainly shows the
+  brightest part of that glow — the brightness changing by an eighth across
+  the picture, the glow's shape explaining 80% of it, its brightest part
+  inside the picture — the view points along the sun's line, toward the sun
+  or away from it (a narrow picture cannot tell those apart: the pink band
+  opposite a setting sun looks alike). A hold that puts the view across
+  that line (more than 40° off it) twice in a row is let go and Align looks
+  all the way round; and the search takes nothing that puts the glow across
+  the view. It speaks rarely, on purpose: on the 117 frames saved on the
+  23rd and 24th it spoke once — on a frame the compass had 60° wrong,
+  disagreeing with that and agreeing with the truth.
 - **Zoomed in, Align still reads the whole picture the camera takes** —
   every look, near or wide. The zoom only blows the same video up: no more
   detail, only softer, and at 4× a blur in which window bars, a lamp and
@@ -720,6 +766,9 @@ calibration state). That's why every app like this needs a nudge:
   (above). Each stays on the land as you turn.
 - **Align uses inner outlines**: Settings → Experimental, on by default.
   Switched off, Align fits the skyline alone, as before 1.43.
+- **Align uses the sun and the moon**: Settings → Experimental, on by
+  default. Switched off, they and their glow are left out of Align (the sun
+  and moon are still drawn, with Settings → On screen → Sun and moon).
 - **3D terrain over the camera**: Settings → Experimental. Draws the terrain
   the app knows — the photo-like 3D view, from the same heights as the
   contour — see-through over the camera picture, sky left clear. Where its
@@ -773,8 +822,8 @@ battery-friendly render loop only redraws when the view actually moves.
 **Start a clean test** (tap twice) loads the newest version from the site —
 the app's saved copy is cleared, terrain and names are kept — set up the way
 Align is tested: Align by itself, Auto scale, the sky model, the inner
-outlines, Show what Align sees and the 3D terrain over the camera on, Track
-without GPS off — and since 1.43 the lines' scale back to the lens's own,
+outlines, the sun and the moon, Show what Align sees and the 3D terrain over
+the camera on, Track without GPS off — and since 1.43 the lines' scale back to the lens's own,
 for Auto scale to measure again from the skyline (a scale measured before
 holds otherwise, even one a wrong match set: 1.42's wrong turn by the
 window also narrowed the lines from 74.6° to 65.8°). The compass corrections kept for
@@ -783,7 +832,7 @@ from the compass alone, often 20° or more out indoors). Frames are then
 collected as soon as the camera view opens (Experimental → Collected frames
 → Share sends them), and a note says which version runs and what was set.
 
-### The sun
+### The sun and the moon
 
 A printed sunset time assumes a flat sea horizon. Under a mountain wall the
 sun can go an hour and a half early; on a summit it hangs on long after the
@@ -799,12 +848,24 @@ every direction, so it gives you the real answer:
 - in the virtual panorama the terrain is lit from the sun's real direction,
   so the slopes that are bright on screen are the slopes that are bright
   outside
+- **the moon** (since 1.44): where it is now, drawn lit as much as it is and
+  on the side the sun lights, so the real moon over the camera picture
+  should sit on it; its track for the day as a dotted silver line, faint
+  where the terrain hides it; and a ring with a time where it clears the
+  skyline and goes behind it — moonrise and moonset over the real terrain.
+  It is worked out from where you stand on the earth's surface rather than
+  from the earth's centre (the moon is near enough that this moves it by
+  up to a degree, twice its own width), and agrees with an independent
+  ephemeris to a few thousandths of a degree. In a northern winter it is
+  the light that matters: around full moon near the solstice it stays up
+  through the whole long night.
 
 **The day** sits at the bottom, beside the compass map: a strip of the
 whole local day coloured like the sky hour by hour, from the sun's real
 height where you stand — deep blue night with stars, violet twilight, the
-warm colours of dawn and dusk, blue day. The moon marks the nights; the
-sunrise and sunset icons stand at the times the sun clears and leaves the
+warm colours of dawn and dusk, blue day. The moon stands at the hour it is
+highest over the terrain that day, lit as it is, with how much of it is lit
+(none on a day it stays behind the mountains); the sunrise and sunset icons stand at the times the sun clears and leaves the
 real skyline, with those times beside them, and the sun stands at its
 highest. The glass track under them is lit **gold where the sun reaches
 you** over the terrain — in the mountains that can be twice a day, or not
@@ -1381,6 +1442,41 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    that anyway). Rise and set times come from scanning the sun's track for
    where it crosses the horizon engine's own terrain angles, refined by
    bisection.
+
+   **The moon** (`moon.js`, since 1.44) — Meeus's *Astronomical Algorithms*
+   ch. 47: the 60 periodic terms of the ELP-2000/82 theory in longitude and
+   distance and 60 in latitude, the main terms of nutation, and terrestrial
+   time 69 s ahead of the clock. From the earth's centre to your place on its
+   surface as vectors (ch. 40: the moon's horizontal parallax is about a
+   degree), then azimuth and elevation, and refraction as for the sun. The lit
+   fraction from the phase angle (ch. 48); which way the lit side faces from
+   the bright limb's position angle less the parallactic angle. Against
+   astronomy-engine 2.1 (MIT; Don Cross), an independent implementation, over
+   4000 moments in 2024–2030 at five places from 78°N to 34°S: within 0.003°
+   on the sky, 20 km in distance, 0.0001 of the lit fraction; the lit side's
+   direction within 2.5°. Rise and set over the terrain as for the sun.
+
+   **The sun and the moon in the picture** (`celestial.js`). A blob is the
+   pixels at least as bright as the body's threshold (the sun 245, clipped;
+   the moon 140, and 60 over the sky round where it should be), seeded in the
+   window and grown as far as it goes; it counts when it is 0.25–8° wide for
+   the sun with its bloom (0.2–3.5° for the moon), round (sides at most 2:1,
+   filling at least 45% of its box), clear of the picture's edge, above the
+   camera's skyline as the line runs either side of it (in a dark sky the line
+   finder may take the blob's own edge for the skyline), and standing out from
+   the ring round it. Its middle is brightness-weighted. The bearing it is
+   seen at (through the same pinhole camera the terrain is drawn with) against
+   the bearing it truly has is the compass's error, exactly — a turn about the
+   vertical moves every pixel's bearing alike. The sun is looked for only a
+   degree or more clear of the terrain, the moon 0.6°.
+
+   **The glow**: the sky's brightness and warmth in a band 0.8–6° over the
+   camera's skyline, column by column, fitted by a + b·exp(−½(Δ/50°)²), Δ each
+   column's bearing from the sun's, over every turn of the view in 2° steps
+   (then ½°); kept only with b > 0, at least 80% of the brightness explained,
+   a 12% change across the picture and the best turn putting the brightest
+   part inside the picture. Then the view points along the sun's line, toward
+   or away, within 40°.
 9. **Picking a point** — a tap is turned into a world direction through the
    same pinhole camera the terrain is drawn with, and that direction is
    looked up in the ray's visible profile to get the distance to the ground.
@@ -1888,9 +1984,9 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1860 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, the clean test, integration
+npm test        # ~1880 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, the clean test, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 176 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 179 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ### Making the sky model

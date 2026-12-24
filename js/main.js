@@ -109,6 +109,7 @@ ui.onSettingsChanged = (what) => {
   if (what === 'aiSky') aiSettingChanged();
   if (what === 'showAlignSeen' && !settings.showAlignSeen) renderer.alignMask = null;
   if (what === 'outlines' && !settings.outlines) renderer.alignOutlines = null;
+  if (what === 'sunMoon' && !settings.sunMoon) renderer.alignSky = null;
   if (what === 'showAlignSeen' || what === 'aiSky' || what === 'autoAlign') seesChanged();
   ui.syncFov();
   syncSideNotes();
