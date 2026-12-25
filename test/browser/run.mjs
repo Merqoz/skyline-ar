@@ -859,6 +859,9 @@ try {
       window.dispatchEvent(new DeviceOrientationEvent('deviceorientationabsolute', { ...p, alpha: (p.alpha + window.__pull + 360) % 360, absolute: true }));
       window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { ...p, alpha: (p.alpha + 40) % 360, absolute: false }));
     }, 50);
+    // The checks up to the kept correction test Align's own reach and the hold: Follow the phone's compass off (the
+    // way before 1.46). Following the compass — the default — is checked after them.
+    window.__skylinear.settings.compassLeads = false;
   });
   await arPage.click('#btnAR');
   await hudUp(arPage);
@@ -1385,6 +1388,67 @@ try {
   }, null, { timeout: 5000 }).then(h => h.jsonValue()).catch(() => null);
   ok(recalled, `a session that starts 22 m from where a correction was kept yesterday starts from it: “${recalled}”`);
 
+  // Follow the phone's compass — the default since 1.46. Switched on (Align by itself on again), after a Reset: the
+  // view turns with the compass all the time, as the iPhone's Compass app, and nothing is held.
+  await inApp(arPage, () => {
+    // (the switches as Settings shows them: switched on, each tells the app)
+    for (const id of ['chkAutoAlign', 'chkCompassLeads']) {
+      const c = document.getElementById(id);
+      c.checked = true;
+      c.dispatchEvent(new Event('change'));
+    }
+    // (the camera's scale as drawn, the compass right: nothing for Align to put right but what it finds itself)
+    window.__pull = 0; window.__truth.yaw = 0; window.__fovTrue = window.__skylinear.settings.vFovDeg;
+    window.__skylinear.resetAlignment();
+  });
+  const leadsOn = await inApp(arPage, () => {
+    const S = window.__skylinear, t = S.app.tracker;
+    return { leads: S.settings.compassLeads, follows: t.followCompass, held: t.held, yaw: t.manualYaw };
+  });
+  // a correction kept here yesterday is not brought back: the view starts from the compass
+  await inApp(arPage, () => {
+    const S = window.__skylinear, fix = S.app.gpsFix;
+    localStorage.setItem('skylinear.corrections', JSON.stringify([{ lat: fix.lat + 0.0002, lon: fix.lon, yaw: 20, at: Date.now() - 864e5 - 60000, src: 'hand' }]));
+    S.align.newSession();
+  });
+  const settled0 = await arPage.waitForFunction(() => document.getElementById('btnAlign').dataset.auto === 'locked' ? { y: window.__skylinear.app.tracker.manualYaw } : false,
+    null, { timeout: 20000 }).then(h => h.jsonValue()).catch(() => null);
+  await arPage.waitForTimeout(1500);
+  const y0 = await inApp(arPage, () => window.__skylinear.app.tracker.manualYaw);
+  ok(leadsOn.leads && leadsOn.follows && !leadsOn.held && settled0 != null && Math.abs(y0 - 20) > 10 && Math.abs(y0) < 3,
+    `Settings → Follow the phone’s compass, on: the view turns with the phone’s compass, nothing held; a correction kept here yesterday (20°) is not brought back — the view starts from the compass, and Align fine-tunes it (${y0.toFixed(1)}°)${settled0 == null ? ' — not locked' : ''}`);
+  // the compass 6° out: within the band (the phone gives no accuracy here: ±10°), Align fine-tunes it by itself
+  await inApp(arPage, () => { window.__truth.yaw = 6; });
+  const fine6 = await arPage.waitForFunction((b) => {
+    const y = window.__skylinear.app.tracker.manualYaw;
+    return Math.abs(y - (b + 6)) < 0.4 ? { y } : false;
+  }, y0, { timeout: 25000 }).then(h => h.jsonValue()).then(v => v.y).catch(() => null);
+  ok(fine6 != null, `the compass 6° out: within the ±10° Align moves by itself, it fits the lines to the mountains (${fine6?.toFixed(2)}°, truly ${(y0 + 6).toFixed(2)}°)`);
+  // 25° out: not taken by itself — it says where it sees the skyline; ⌖ aligns there
+  await inApp(arPage, () => { window.__truth.yaw = 25; });
+  const toldFar = await arPage.waitForFunction(() => {
+    const t = [...document.querySelectorAll('#toasts .toast')].map(x => x.textContent).find(x => /^Align sees the skyline \d+° from where the compass points/.test(x));
+    return t ? { t, yaw: window.__skylinear.app.tracker.manualYaw } : false;
+  }, null, { timeout: 45000 }).then(h => h.jsonValue()).catch(() => null);
+  await arPage.click('#btnAlign');
+  const tapped25 = await arPage.waitForFunction((b) => {
+    const y = window.__skylinear.app.tracker.manualYaw;
+    return Math.abs(y - (b + 25)) < 0.5 ? { y } : false;
+  }, y0, { timeout: 8000 }).then(h => h.jsonValue()).then(v => v.y).catch(() => null);
+  ok(toldFar && Math.abs(toldFar.yaw - (y0 + 6)) < 1 && tapped25 != null,
+    `25° out, beyond the band: the view is left with the compass (${toldFar ? toldFar.yaw.toFixed(1) : '?'}°), and Align says so — “${toldFar?.t ?? 'not told'}”; ⌖ aligns there (${tapped25?.toFixed(2)}°)`);
+  // the compass moving 6° (a magnet, a recalibration): nothing held, the view turns with it, as the Compass app would
+  await arPage.waitForTimeout(1000);          // (the drawing caught up with ⌖'s turn)
+  const snap = () => inApp(arPage, () => { const S = window.__skylinear, t = S.app.tracker; return { heading: S.app.lastResult.heading, held: t.held, follows: t.followCompass, yaw: t.manualYaw, alpha: t.alpha }; });
+  const viewBefore = await snap(), headingBefore = viewBefore.heading;
+  await inApp(arPage, () => { window.__pull = 6; });
+  await arPage.waitForTimeout(1500);
+  const pulledView = await snap();
+  const turnedBy = ((pulledView.heading - headingBefore + 540) % 360) - 180;
+  ok(!pulledView.held && Math.abs(Math.abs(turnedBy) - 6) < 1,
+    `the compass pulled 6° by a magnet: nothing is held, the view turns with the compass (${turnedBy.toFixed(1)}°) — as the iPhone’s Compass app would show it${Math.abs(Math.abs(turnedBy) - 6) < 1 ? '' : ` ${JSON.stringify({ viewBefore, pulledView })}`}`);
+  await inApp(arPage, () => { window.__pull = 0; window.__truth.yaw = 0; window.__skylinear.resetAlignment(); });
+
   // Settings → Testing: the version running, and a clean test — the app's saved copy cleared (terrain kept), the
   // page loaded again, Align's test settings on, kept corrections forgotten, frames collected
   const version = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')).version;
@@ -1394,7 +1458,7 @@ try {
     const S = window.__skylinear;
     S.settings.aiSky = false; S.settings.showAlignSeen = false; S.settings.autoScale = false; S.settings.noGps = true;
     S.settings.outlines = false; S.settings.terrainOver = false; S.settings.fovCalibrated = true; S.settings.fovFrom = 'skyline';
-    S.settings.sunMoon = false;
+    S.settings.sunMoon = false; S.settings.compassLeads = false;
   });
   const keptBefore = await inApp(arPage, () => localStorage.getItem('skylinear.corrections'));
   await arPage.click('#btnSettings');
@@ -1411,13 +1475,13 @@ try {
   const afterClean = await inApp(arPage, async () => {
     const S = window.__skylinear, keys = await caches.keys();
     return { aiSky: S.settings.aiSky, seen: S.settings.showAlignSeen, scale: S.settings.autoScale, auto: S.settings.autoAlign, noGps: S.settings.noGps,
-      outlines: S.settings.outlines, over: S.settings.terrainOver, fovCal: S.settings.fovCalibrated, sunMoon: S.settings.sunMoon,
+      outlines: S.settings.outlines, over: S.settings.terrainOver, fovCal: S.settings.fovCalibrated, sunMoon: S.settings.sunMoon, leads: S.settings.compassLeads,
       kept: localStorage.getItem('skylinear.corrections'), shell: keys.filter(k => k.startsWith('skylinear-shell-')).length, tiles: keys.includes('skylinear-tiles-v1'),
       collecting: S.collect.state().on };
   });
-  ok(clean && afterClean.aiSky && afterClean.seen && afterClean.scale && afterClean.auto && afterClean.outlines && afterClean.over && afterClean.sunMoon && !afterClean.fovCal && afterClean.noGps === false &&
+  ok(clean && afterClean.aiSky && afterClean.seen && afterClean.scale && afterClean.auto && afterClean.outlines && afterClean.over && afterClean.sunMoon && afterClean.leads && !afterClean.fovCal && afterClean.noGps === false &&
      afterClean.kept === keptBefore && afterClean.shell === 0 && afterClean.tiles && afterClean.collecting,
-    `tapped again, the page loads afresh: the app's saved copy gone, terrain and kept corrections stay; the sky model, Show what Align sees, Auto scale, Align by itself, its inner outlines, the sun and moon and the 3D terrain over the camera on, Track without GPS off, the lines' scale from the lens again, frames collected — “${clean}”`);
+    `tapped again, the page loads afresh: the app's saved copy gone, terrain and kept corrections stay; the sky model, Show what Align sees, Auto scale, Align by itself, its inner outlines, the sun and moon, the 3D terrain over the camera and Follow the phone’s compass on, Track without GPS off, the lines' scale from the lens again, frames collected — “${clean}”`);
 
   ok(errors.length === 0, `no errors on the page${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {

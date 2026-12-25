@@ -117,7 +117,7 @@ export function zoomForDistance(d, bands = ZOOM_BANDS) {
 }
 
 // The app's version (= package.json), shown in Settings → Testing.
-export const APP_VERSION = '1.45.0';
+export const APP_VERSION = '1.46.0';
 
 // ---------------------------------------------------------------------------
 // User settings (persisted when the browser allows it)
@@ -133,6 +133,7 @@ export const DEFAULTS = {
   showInstruments: true,   // compass ribbon + pitch ladder
   showMap: true,           // plan view at the bottom of the screen
   trueNorth: true,         // correct the compass from magnetic to true north
+  compassLeads: true,      // follow the phone's compass all the time, as the iPhone's Compass app (no hold, no drift); Align fine-tunes round it
   showSun: true,           // sun track, disc and real sunset times
   showPois: true,          // your own marks on the landscape
   showHiddenPois: false,   // also show ones behind terrain
@@ -173,7 +174,7 @@ export const DEFAULTS = {
 // Settings → Testing → Start a clean test (app/testsetup.js): what a test of Align runs with — and the lines' scale
 // back to the lens's own (a scale measured before, perhaps from a wrong match, no longer holds; Auto scale measures it again).
 export const TEST_SETUP = { autoAlign: true, autoScale: true, aiSky: true, outlines: true, sunMoon: true, showAlignSeen: true, terrainOver: true, noGps: false,
-  fovCalibrated: false, fovFrom: null };
+  compassLeads: true, fovCalibrated: false, fovFrom: null };
 
 const LS_KEY = 'skylinear.settings.v1';
 

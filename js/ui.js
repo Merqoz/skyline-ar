@@ -253,7 +253,7 @@ export class UI {
    * The instrument readout, top left: where you are aiming in large figures,
    * and the circumstances underneath.
    */
-  readout({ heading, pitch, ground, altitude, gps, busy, marks = 0 }) {
+  readout({ heading, pitch, ground, altitude, gps, busy, marks = 0, compassAcc = null }) {
     if (heading != null) {
       this.el.roHeading.textContent = `${String(Math.round(heading) % 360).padStart(3, '0')}°`;
       this.el.roCard.textContent = cardinal(heading);
@@ -263,10 +263,13 @@ export class UI {
     if (ground != null) bits.push(`ground <b>${fmtElev(ground)}</b>`);
     if (altitude > 5) bits.push(`up <b>${Math.round(altitude)} m</b>`);
     if (pitch != null) bits.push(`tilt <b>${pitch >= 0 ? '+' : '−'}${Math.abs(pitch).toFixed(0)}°</b>`);
-    // held to known markers (the compass no longer moves the view): how many, in place of a
-    // good GPS fix's accuracy (there is room for one of them on a phone; a poor fix still shows)
-    if (gps != null && !(marks > 0 && gps <= 15)) bits.push(`gps ±${Math.round(gps)} m`);
+    // held to known markers (the compass no longer moves the view): how many — or, following the compass, how far
+    // off the phone says its compass may be — in place of a good GPS fix's accuracy (there is room for one of them
+    // on a phone; a poor fix still shows)
+    const acc = Number.isFinite(compassAcc) && compassAcc > 0 ? compassAcc : null;
+    if (gps != null && !((marks > 0 || acc != null) && gps <= 15)) bits.push(`gps ±${Math.round(gps)} m`);
     if (marks > 0) bits.push(`<b>${marks}</b> mark${marks > 1 ? 's' : ''}`);
+    else if (acc != null) bits.push(`compass ±<b>${Math.round(acc)}°</b>`);
     this.el.roSub.innerHTML = bits.join(' · ');
   }
 
@@ -799,6 +802,7 @@ export class UI {
     $('chkTrafficEdges').checked = !!settings.showTrafficEdges;
     $('chkTrafficHidden').checked = !!settings.hideTrafficOutOfSight;
     $('chkAutoAlign').checked = settings.autoAlign !== false;
+    $('chkCompassLeads').checked = settings.compassLeads !== false;
     $('chkAlignSeen').checked = !!settings.showAlignSeen;
     $('chkTerrainOver').checked = !!settings.terrainOver;
     $('chkOutlines').checked = settings.outlines !== false;
@@ -930,6 +934,11 @@ export class UI {
       settings.autoAlign = $('chkAutoAlign').checked;
       saveSettings();
       this.onSettingsChanged?.('autoAlign');
+    };
+    $('chkCompassLeads').onchange = () => {
+      settings.compassLeads = $('chkCompassLeads').checked;
+      saveSettings();
+      this.onSettingsChanged?.('compassLeads');
     };
     $('chkAlignSeen').onchange = () => {
       settings.showAlignSeen = $('chkAlignSeen').checked;
