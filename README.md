@@ -50,6 +50,7 @@ skyline-ar/
 │   │   ├── cardactions.js  what a card can do: turn to it, extras, stand there, share
 │   │   ├── points.js       your own points
 │   │   ├── sunbar.js       the sun: where it is, its path, when it reaches you
+│   │   ├── aurora.js       the northern lights in the 3D view: NOAA's forecast fetched (or through the relay), the sky worked out
 │   │   ├── compassui.js    the compass at the top: its canvas, its style, a tap for the next
 │   │   ├── autoalign.js    Align by itself, the Align button, known markers, the search all the way round and over the scale, saving a frame for tuning
 │   │   ├── skymask.js      the sky model in the app: pictures to its worker, its latest answer laid onto the picture Align reads
@@ -100,6 +101,7 @@ skyline-ar/
 │   ├── wmm2025.js          WMM2025 coefficients (public domain, NOAA/NGA)
 │   ├── sun.js              solar position, sun track, real sunset behind terrain
 │   ├── moon.js             the moon from where you stand: position, phase, which side is lit, its day over the terrain
+│   ├── aurora.js           the northern lights from NOAA's OVATION forecast: the glow along every line of sight, where to name it
 │   ├── celestial.js        the sun and the moon found in a camera picture, the compass's error from them; the glow
 │   ├── poi.js              your own points: storage, import/export, visibility
 │   ├── details.js          what the information cards say, in words
@@ -152,13 +154,14 @@ skyline-ar/
     ├── cards.test.mjs        every word and figure on the cards and the tag beside the crosshair, an island found by its land, 184 checks
     ├── status.test.mjs       the Settings status lines for names, trails and roads, and live traffic, and what Test found, word for word, 63 checks
     ├── traffic.test.mjs      traffic feed, trails and where each one was before the view opened, the whole path, motion and visibility, 173 checks
-    ├── relay.test.mjs        the relay against fake upstreams, ship and aircraft tracks and whole paths too, 96 checks
+    ├── relay.test.mjs        the relay against fake upstreams, ship and aircraft tracks and whole paths too, NOAA's aurora forecast cropped round a point, 104 checks
     ├── render.test.mjs       headless draw test, every name straight over its summit or place, side notes for traffic and names (clear of the crosshair and the tag), traffic out of sight hidden on a switch, trails and roads too, 77 scenarios
     ├── compass.test.mjs      the compass at the top: four styles at every heading, names where their directions are, through north, 23 checks
     ├── daybar.test.mjs       the day at the bottom: the sky's colours, the icons on an ordinary day, in the polar night and under the midnight sun; the four looks, the photographer's light by place and season, the sun against the ridges, 34 checks
     ├── skyfinder.test.mjs    the real skyline in made-up camera pictures (clouds, snow, haze, trees, dusk, a storm, a flat sea), found and fitted the way Align does; Align by itself's filter, its first lock, its anchor and the band round the compass it follows; the drawn skyline per column, 36 checks
     ├── puzzle.test.mjs       the line between sky and land and its candidates under clouds, trees told from land, a sky model plugged in; the puzzle over ±45° with trees, cloud, haze, a flat sea and a skyline that repeats; a near hill drawn out against a far ridge; the precise fit; the fuller fit (zoom and where you stand, and when the zoom cannot be told from a turn and a tilt); the angles each column looks at; the skyline haze leaves; the search all the way round and over the scale on a made-up fjord; two ranges alike at a glance, told apart close up; how much the camera's own line rises and falls, 67 checks
     ├── moon.test.mjs         the moon: Meeus's worked example, eight places and moments against an independent ephemeris (within 0.002°), its phase and lit side, its rise and set over a flat horizon and behind a ridge, up all day in the far north, 10 checks
+    ├── aurora.test.mjs       the northern lights: NOAA's forecast and the relay's crop read, the grid wrapped and turned with the Earth, a glow 100–400 km up seen from the ground, a band north of Trondheim low in the north, higher from Bodø, overhead under it, red only in a strong display, behind a ridge, none at 2 %, when and how dark, 24 checks
     ├── celestial.test.mjs    the sun and the moon in pictures: the moon found to a tenth of a pixel, a lamp at another height left out (also searched across the whole picture), two alike not taken but handed back to choose from, under the skyline, a too-bright sky, a cut sun and a bright cloud not taken; the compass's error from where it is seen; the glow along the sun's line, 18 checks
     ├── outlines.test.mjs     the terrain's inner outlines: laid into the picture's columns as drawn, found on the picture's own edges, a turn put right with a nearly flat skyline (zoomed, rolled, outlines drawn too high or low, standing 8 m off), and left out among trees, where they are not there, off to the side or hidden by something near, 13 checks
     ├── device.test.mjs       the phone and its cameras: lenses, the cameras a phone lists, which iPhone a screen and its cameras point to, the lines Settings shows, 20 checks
@@ -201,7 +204,9 @@ skyline-ar/
                               away and aligns to it again after the gyroscope drifted; then following the phone's compass (the
                               default): nothing held, no kept correction brought back, a compass 6° out fine-tuned by
                               itself, 25° out left with the compass and told about (⌖ aligns there), a magnet's pull
-                              shown as the Compass app would; islands on a second coast: main ones, one named where it is
+                              shown as the Compass app would; the northern lights in the 3D view from a stand-in NOAA
+                              forecast — a band low in the north, named and pointed to from the edge, green in the sky
+                              behind the terrain, nothing at noon, nothing over the camera; islands on a second coast: main ones, one named where it is
                               seen, the crosshair on its slope, every island on a switch
                               (npm run test:browser). Its camera films a made-up mountain view
                               (browser/camera-picture.mjs) rather than Chromium's green test picture.
@@ -961,6 +966,34 @@ Timeline at the bottom** picks one:
 - **Slim**: a lower bar the view shows through. It has one thin ribbon of
   the day's sky, gold where the sun reaches you, and the hours.
 
+### The northern lights
+
+In the 3D view (1.47; Settings → On screen → Northern lights, on by
+default) the aurora stands in the sky where **NOAA's 30-minute aurora
+forecast** puts it — as it would look from where you stand: a band low over
+the northern horizon when the oval is several hundred kilometres north,
+higher up the nearer it is, overhead when it is over you, behind the
+mountains where they are in the way. It is drawn as bright as the
+forecast's chance and the dark allow (nothing in daylight; half as bright
+with the sun 6° down, in full once it is 10° down), green with folds and
+rays, and red high up only in a strong display. It is named where it is
+strongest — **"Aurora 45 %"**, with the forecast's time — and when you look
+another way a note at the edge of the screen points to it ("Aurora 45 %").
+Settings says it in words too: "NOAA's forecast for 22:10: northern lights
+45 % to the north, about 12° up (450 km off)."
+
+The forecast is NOAA's OVATION model, made every five minutes from the solar
+wind measured on its way to the Earth: for every degree of the globe, the
+chance of seeing aurora overhead there in about half an hour. The app asks
+for it every 10 minutes while the 3D view is open — about 0.9 MB straight
+from NOAA, or a few tens of kilobytes through your traffic relay (below),
+which sends only the stretch round you. It covers about the next half hour:
+on the timeline it is shown within an hour of the forecast's time, turned
+with the Earth (the oval keeps its place towards the sun, so it moves 15° of
+longitude an hour), and fades out two hours off. It is not in the camera
+view, and it is a forecast of the chance, not a photograph: clouds are not
+taken into account.
+
 ### Your own points
 
 Tap **✚**, aim at a spot on the mountain, and tap it. The app works out
@@ -1370,6 +1403,12 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
   Paid plan lifts the limit.
 - **It is not for navigation.** Positions can be late, missing or wrong.
   Never use this to keep clear of anything.
+- **The northern lights** (since 1.47, relay version 4): with a relay set,
+  the app asks it for NOAA's aurora forecast — the relay fetches NOAA's
+  whole-Earth file at most every four minutes and sends each phone only the
+  stretch round it (`/aurora?lat=…&lon=…`, about 40 kB instead of 0.9 MB).
+  An older relay, or one that fails (reading NOAA's file is close to the
+  free plan's 10 ms of CPU time), and the app asks NOAA itself.
 
 ## How it works
 
@@ -1475,6 +1514,16 @@ npx wrangler secret put OPENSKY_CLIENT_SECRET --name skyline-traffic   # aircraf
    default), the offset between them is solved afresh all the time, so the
    drift never shows; with that switch off, a known marker freezes it and
    the view turns with the gyroscope alone.
+   The northern lights (`aurora.js`) are a picture of the sky worked out
+   once per forecast, place and time shown: for every degree of azimuth and
+   of elevation, the glow along the line of sight through the layer 90–400
+   km up — oxygen's green strongest near 115 km with a sharp foot near
+   100 km, its red near 230 km by the chance cubed — with the forecast's
+   chance at the point beneath each step as its brightness (from a profile
+   of the forecast along the ground every 20 km out to 2600 km in each
+   direction), so a far oval is a bright low band (long slant paths) and a
+   near one stands high. The photo-like view's shader lays it into the sky
+   behind the terrain, with folds and rays fixed to the sky.
 5. **3D terrain** — the march keeps the height it found at every step of
    every ray. The photo-like view (`photoview.js`) uploads them to the GPU
    as one texture — a ray per row, with each step's height and the highest
@@ -2060,9 +2109,9 @@ No build step — edit and reload. The pure math (geodesy, ray-marcher,
 orientation matrices, the auto-align solver) has a test suite:
 
 ```bash
-npm test        # ~1890 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, magnetic model, render and map smoke, the sky model, the kept correction, the clean test, integration
+npm test        # ~1930 checks: maths, the iPhone's compass, summit and place names, false peaks, Kartverket's names and Norway's border, trails and roads, the polite name-server client, the summit and place packs, the photo-like view, the compass and the day strip, tracking without GPS, cards, status lines, traffic + trails + relay, big map + search, sun, the northern lights, magnetic model, render and map smoke, the sky model, the kept correction, the clean test, integration
 npm run test:pack   # the pack builders (needs Python with pyosmium: pip install osmium)
-npm run test:browser   # the app itself in a headless browser, 186 checks (once: npm install, then npx playwright install chromium)
+npm run test:browser   # the app itself in a headless browser, 191 checks (once: npm install, then npx playwright install chromium)
 ```
 
 ### Making the sky model
@@ -2170,6 +2219,7 @@ that go in with the photos.
 | Live traffic: "BarentsWatch refused the client id or secret" | The client must be an **AIS** client, not an API client, and the id is the whole `email:name` string. |
 | "Ships: the relay works for aircraft but failed on the ship list" | It most likely ran out of CPU time reading the ship list — see "Free-plan limits" under [Live aircraft and ships](#live-aircraft-and-ships). If so, the Worker's logs in the Cloudflare dashboard show requests ending in a CPU-limit error. |
 | Live traffic: "Paste the new relay code into it for trails that start where each one was before you opened the view" | The Worker runs an older `relay/worker.js`. Open it → **Edit code**, paste in the new file, **Deploy**, then tap **Test**. Everything else works meanwhile. |
+| No northern lights in the 3D view | Settings → On screen → Northern lights says why: too light (they show once the sun is a few degrees down), too far from the forecast's time on the timeline (tap **now**), nothing within reach in NOAA's forecast ("at most 3 % within reach"), or NOAA could not be reached (it tries again within minutes). They are never drawn over the camera. With a relay set, paste in the newest `relay/worker.js` to get the forecast as a small crop; an older relay just means the app asks NOAA itself. |
 | Aircraft trails start when the view opens, ships' don't | Aircraft tracks need an OpenSky client on the relay (`OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET`); without one, **Test** says so. With one, OpenSky may have no track for a low flyer, or the day's credits may be spent. |
 | "Whole path": "The relay's code is older than the app" | The Worker runs a relay from before 1.28. Paste the new `relay/worker.js` into it (**Edit code** → **Deploy**). |
 | An island I can see is not named | Only the main islands (2 km² of land in reach and more) are named unless **Every island and islet** is on. Far out, an island separated from the mainland by a very narrow sound can run together with it, and the mainland is never named. |
@@ -2194,6 +2244,11 @@ that go in with the photos.
 - Magnetic declination: **World Magnetic Model 2025**, NOAA NCEI / NGA /
   British Geological Survey. A work of the US Government, in the public
   domain; the coefficients are used unmodified.
+- The northern lights: **NOAA Space Weather Prediction Center**, the OVATION
+  aurora forecast (services.swpc.noaa.gov) — a work of the US Government,
+  free to use. The app turns it into a picture of the sky (and the relay
+  crops it); what is drawn is not NOAA's own product, and NOAA does not
+  endorse this app.
 - Aircraft (optional, through your relay): **airplanes.live**, **adsb.fi**
   and **adsb.lol** — community networks of volunteer ADS-B receivers. Their
   APIs are free for personal, non-commercial use; every card names the

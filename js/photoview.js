@@ -26,6 +26,11 @@
 // canvas of its own above the camera picture: no sky (transparent), the far
 // ridges less hazed so their shapes stay, for the eye to set against the
 // real mountains (Settings → Experimental).
+//
+// The northern lights (aurora.js) come as a picture of the sky — azimuth by
+// elevation, green and red — laid into the sky behind the terrain, with
+// faint rays along it, as bright as the dark allows (never over the camera:
+// that view has no sky).
 // ---------------------------------------------------------------------------
 
 import { EFFECTIVE_EARTH_RADIUS } from './config.js';
@@ -216,6 +221,8 @@ uniform float uSnow;
 uniform float uGreen;
 uniform float uShadowOn;
 uniform float uOverlay;
+uniform sampler2D uAurora;   // the northern lights: azimuth × elevation (R green, G red)
+uniform float uAuroraGain;   // 0: none; as bright as the dark and the forecast's time allow
 out vec4 outColor;
 
 const vec3 ROCK = vec3(108.0, 104.0, 98.0) / 255.0;
@@ -243,6 +250,17 @@ float vnoise(vec2 p, float cell, int seed) {
   return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 float angOf(float h, float d) { return atan(h - uObsElev - d * d / uR2, d) / DEG; }
+// The northern lights at this direction of the sky: oxygen's green low in the curtain, its red above — with folds
+// along the oval every few degrees and rays across them, fixed to the sky so they keep their place as you turn.
+vec3 auroraAt(float az, float el) {
+  if (uAuroraGain <= 0.0 || el < 0.0) return vec3(0.0);
+  vec2 a = texture(uAurora, vec2(az / 360.0, (el + 0.5) / 91.0)).rg;
+  float folds = 0.45 + 0.55 * vnoise(vec2(az * 0.3, 0.0), 1.0, 3);
+  float rays = 0.6 + 0.4 * vnoise(vec2(az * 1.6, el * 0.07), 1.0, 11);
+  float g = pow(a.r, 1.5) * folds * rays;
+  float r = a.g * (0.6 + 0.4 * folds);
+  return uAuroraGain * (g * vec3(0.20, 0.92, 0.48) * 0.85 + r * vec3(0.85, 0.16, 0.36) * 0.6);
+}
 vec3 skyAt(float el) {
   float e = clamp(el / 60.0, 0.0, 1.0);
   return e < 0.38 ? mix(uHor, uMid, e / 0.38) : mix(uMid, uTop, (e - 0.38) / 0.62);
@@ -263,7 +281,7 @@ void main() {
   float az = atan(dir.x, dir.y) / DEG;
   if (az < 0.0) az += 360.0;
   float el = asin(clamp(dir.z, -1.0, 1.0)) / DEG;
-  vec3 sky = skyAt(el) + glowAt(dir);
+  vec3 sky = skyAt(el) + glowAt(dir) + auroraAt(az, el);
 
   float fi = az / uAzStep;
   float fl = floor(fi);
@@ -457,6 +475,15 @@ export class PhotoView {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       }
+      // the northern lights: smooth between degrees, round the full circle of azimuth; none until set
+      this.texAurora = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.texAurora);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      this.auroraShown = null;     // the version of the northern lights on the GPU
       this.uploaded = null;
       this.ready = true;
     } catch (e) {
@@ -475,6 +502,16 @@ export class PhotoView {
 
   /** Does this horizon carry what the view needs? */
   static usable(h) { return !!h?.rayH && !!h?.rayD && h.nd > 1 && h.n > 1; }
+
+  /**
+   * The northern lights to lay into the sky (aurora.js auroraSky: { tex, w, h, version }), or null for none.
+   * How bright: draw()'s auroraGain.
+   */
+  setAurora(a) {
+    if ((a?.version ?? null) === (this.aurora?.version ?? null)) return;
+    this.aurora = a ?? null;
+    this.lastSig = '';
+  }
 
   _upload(H) {
     const gl = this.gl;
@@ -533,9 +570,10 @@ export class PhotoView {
    * canvas keeps the last picture). Returns false when it cannot draw.
    *
    * o: { basis, focal, w, h (CSS px), dpr, sun ({azimuth, elevation,
-   *      refraction} or null), atmo (renderer.atmosphereFor), date }
+   *      refraction} or null), atmo (renderer.atmosphereFor), date,
+   *      auroraGain (0–1: the northern lights set with setAurora, how bright) }
    */
-  draw({ basis, focal, w, h, dpr = 1, sun, atmo, date = new Date() }) {
+  draw({ basis, focal, w, h, dpr = 1, sun, atmo, date = new Date(), auroraGain = 0 }) {
     const H = this.horizon;
     if (!this.ready || !PhotoView.usable(H)) return false;
     const gl = this.gl;
@@ -564,8 +602,10 @@ export class PhotoView {
     const lines = snowLine(H.lat, date);
 
     const r4 = (v) => Math.round(v * 1e4) / 1e4;
+    const gain = this.aurora && !this.overlay ? Math.max(0, Math.min(1, auroraGain)) : 0;
     const sig = [basis.f.x, basis.f.y, basis.f.z, basis.u.x, basis.u.y, basis.u.z].map(r4).join(',') +
-      `|${focal.toFixed(2)}|${bw}x${bh}|${sAz.toFixed(2)},${sEl.toFixed(2)}|${atmo.light.toFixed(3)}|${lines.snow.toFixed(0)}`;
+      `|${focal.toFixed(2)}|${bw}x${bh}|${sAz.toFixed(2)},${sEl.toFixed(2)}|${atmo.light.toFixed(3)}|${lines.snow.toFixed(0)}` +
+      `|${gain > 0 ? `${this.aurora.version},${gain.toFixed(2)}` : '-'}`;
     if (sig === this.lastSig) return true;
     this.lastSig = sig;
 
@@ -597,6 +637,15 @@ export class PhotoView {
     this._common(u, H, sunDir);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.texShadow);
     gl.uniform1i(u.uShadow, 2);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.texAurora);
+    if (gain > 0 && this.auroraShown !== this.aurora.version) {
+      const A = this.aurora;
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, A.w, A.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, A.tex);
+      this.auroraShown = A.version;
+    }
+    gl.uniform1i(u.uAurora, 3);
+    gl.uniform1f(u.uAuroraGain, gain);
     gl.uniform1f(u.uShadowOn, sunUp && this.shadowOk ? 1 : 0);
     gl.uniform1f(u.uOverlay, this.overlay ? 1 : 0);
     gl.uniform1f(u.uObsGround, H.obsGround);
@@ -637,7 +686,7 @@ export class PhotoView {
   dispose() {
     const gl = this.gl;
     if (!gl) return;
-    for (const t of [this.texRays, this.texDist, this.texShadow]) gl.deleteTexture(t);
+    for (const t of [this.texRays, this.texDist, this.texShadow, this.texAurora]) gl.deleteTexture(t);
     gl.deleteFramebuffer(this.fbo);
     gl.deleteProgram(this.view?.p);
     gl.deleteProgram(this.shadow?.p);

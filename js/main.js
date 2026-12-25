@@ -25,6 +25,7 @@ import { backToGps, devMap, syncMapChrome, syncMapWays } from './app/bigmap.js';
 import { refreshWays, showWaysStatus } from './app/waysflow.js';
 import { resetAlignment } from './app/controls.js';
 import { alignHooks, alignNow, compassLeadsChanged, saveAlignFrame, seesChanged, startAutoAlign } from './app/autoalign.js';
+import { auroraHooks, updateAurora } from './app/aurora.js';
 import { bindLens, deviceRows } from './app/lens.js';
 import { aiSettingChanged, bindAiPanel } from './app/aipanel.js';
 import { afterCleanTest, cleanTestNote } from './app/testsetup.js';
@@ -36,7 +37,8 @@ import { phoneModel } from './device.js';
 // ?debug exposes the internals to the console (and to automated tours).
 if (new URLSearchParams(window.location.search).has('debug')) {
   window.__skylinear = { app, renderer, ui, settings, traffic, noGps, pois, align: alignHooks, focalPx, resetAlignment,
-    skyMask: { maskState, latestMask }, collect: { state: collectState, step: collectStep, framesZip } };
+    skyMask: { maskState, latestMask }, collect: { state: collectState, step: collectStep, framesZip },
+    aurora: { hooks: auroraHooks, update: updateAurora } };
   Object.defineProperty(window.__skylinear, 'devMap', { get: () => devMap });   // whichever map is in use
 }
 
@@ -112,6 +114,7 @@ ui.onSettingsChanged = (what) => {
   if (what === 'sunMoon' && !settings.sunMoon) renderer.alignSky = null;
   if (what === 'showAlignSeen' || what === 'aiSky' || what === 'autoAlign') seesChanged();
   if (what === 'compassLeads') compassLeadsChanged();
+  if (what === 'showAurora') updateAurora({ force: settings.showAurora !== false });
   ui.syncFov();
   syncSideNotes();
   syncOnScreen();

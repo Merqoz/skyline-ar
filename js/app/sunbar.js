@@ -9,6 +9,7 @@ import { startOfLocalDay, sunPath, sunPosition, sunlitIntervals, terrainSunEvent
 import { moonDay, moonPosition } from '../moon.js';
 import { app, renderer, ui } from './state.js';
 import { invalidate } from './loop.js';
+import { updateAurora } from './aurora.js';
 
 ui.onSunToggled = () => updateSun({ full: true });
 ui.onSunNow = () => { app.sunTime = null; updateSun(); };
@@ -53,6 +54,12 @@ export function sunMoment() {
  * two are refreshed on different schedules.
  */
 export function updateSun({ full = false } = {}) {
+  sunLayer(full);
+  // the northern lights follow the same time and place (and need the sky's sun for how dark it is)
+  updateAurora();
+}
+
+function sunLayer(full) {
   if (!app.pos) {
     renderer.setSun(null);
     renderer.setMoon(null);

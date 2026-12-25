@@ -346,4 +346,36 @@ console.log('relay — where an aircraft has been (OpenSky Network)');
   ok(r.status === 502 && /OpenSky refused/.test(b.error) && !JSON.stringify(b).includes('wrong-secret'), `a wrong OpenSky client is explained: “${b.error}”`);
 }
 
+console.log('relay — the northern lights (NOAA’s aurora forecast, cropped)');
+{
+  reset();
+  const w = await load();
+  // NOAA's whole Earth: the chance is the latitude's last two digits at 0–9° E, 0 elsewhere
+  const coordinates = [];
+  for (let lon = 0; lon < 360; lon++) for (let lat = -90; lat <= 90; lat++) coordinates.push([lon, lat, lon < 10 ? Math.abs(lat) % 100 : 0]);
+  let asked = 0;
+  on((u) => u === 'https://services.swpc.noaa.gov/json/ovation_aurora_latest.json',
+    () => { asked++; return jsonRes({ 'Observation Time': '2026-12-25T20:00:00Z', 'Forecast Time': '2026-12-25T20:35:00Z', coordinates }); });
+  let r = await get(w, '/aurora?lat=63.43&lon=10.40');
+  let b = await r.json();
+  const at = (lat, lon) => b.p[(lat - b.lat0) * b.nLon + ((((lon - b.lon0) % 360) + 360) % 360)];
+  ok(r.status === 200 && b.ovation === 1 && b.forecast === '2026-12-25T20:35:00Z' && b.lat0 === 38 && b.nLat === 52 && b.nLon === 360,
+    `Trondheim: 25° of latitude either way, all the way round (the 2600 km the app draws reach the pole) — ${b.nLat} × ${b.nLon}`);
+  ok(at(70, 5) === 70 && at(63, 9) === 63 && at(70, 20) === 0 && b.p.length === b.nLat * b.nLon, 'the chances, where NOAA put them');
+  ok(JSON.stringify(b).length < 60000 && r.headers.get('Access-Control-Allow-Origin') === '*', `a fraction of NOAA’s size (${(JSON.stringify(b).length / 1000).toFixed(0)} kB), readable by any page`);
+  r = await get(w, '/aurora?lat=40.42&lon=-3.70');
+  b = await r.json();
+  ok(b.nLon < 360 && b.lon0 < -3 && b.lon0 + b.nLon > -3 && b.lat0 === 15, `Madrid: a narrower stretch (${b.nLon}° of longitude from ${b.lon0}°)`);
+  eq(asked, 1, 'NOAA asked once for both: its forecast is reused for four minutes');
+  eq((await get(w, '/aurora?lat=63')).status, 400, 'a missing longitude is refused');
+  b = await (await get(w, '/')).json();
+  ok(b.aurora === true && b.version >= 4, 'the root says it serves the northern lights');
+  reset();
+  const w2 = await load();
+  on((u) => u.startsWith('https://services.swpc.noaa.gov/'), () => new Response('down', { status: 503 }));
+  r = await get(w2, '/aurora?lat=63.43&lon=10.40');
+  b = await r.json();
+  ok(r.status === 502 && /NOAA answered HTTP 503/.test(b.error), `NOAA down: said so (“${b.error}”)`);
+}
+
 console.log(`\nRELAY: ${pass} checks passed`);

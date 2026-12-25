@@ -18,6 +18,11 @@
 //   GET /aircraft/track?hex=4ac9e1           where one aircraft has been,
 //                                            the last minutes (OpenSky);
 //       &whole=1                             or its whole flight
+//   GET /aurora?lat=67.28&lon=14.40          NOAA's 30-minute aurora forecast
+//                                            (OVATION), the stretch round a
+//                                            point the app can see the
+//                                            northern lights over (~30 kB
+//                                            rather than NOAA's 0.9 MB)
 //
 // Settings → Variables and Secrets (all optional):
 //   BW_CLIENT_ID, BW_CLIENT_SECRET   a BarentsWatch *AIS* client, for ships
@@ -39,7 +44,7 @@
 // and Deploy again. Step by step: "Live aircraft and ships" in the README.
 // ---------------------------------------------------------------------------
 
-const VERSION = 3;
+const VERSION = 4;
 
 // Tried in order; the first that answers wins. All three speak the same
 // "ADSBExchange v2" dialect, and all are free for non-commercial use.
@@ -85,6 +90,10 @@ const SPAN_POINTS = 360;         // …thinned to about this many points (one a 
 const HISTORY_DAYS = 14;         // BarentsWatch keeps this much
 const WHOLE_MAX = 2000;          // waypoints of a whole flight, at most
 const UPSTREAM_TIMEOUT_MS = 7000;
+// NOAA SWPC's aurora forecast for the whole Earth (US government work, free to use), every five minutes.
+const NOAA_OVATION_URL = 'https://services.swpc.noaa.gov/json/ovation_aurora_latest.json';
+const AURORA_TTL_S = 240;
+const AURORA_UPSTREAM_TIMEOUT_MS = 15000;
 const MAX_KM = 150;
 const MAX_ITEMS = 400;
 const UA = { 'User-Agent': 'SkylineAR-traffic-relay/1', Accept: 'application/json' };
@@ -107,7 +116,7 @@ export default {
       if (route === '/' || route === '/status') {
         return json({
           ok: true, relay: 'skylinear-traffic', version: VERSION,
-          aircraft: true, vessels: hasBarentsWatch(env),
+          aircraft: true, vessels: hasBarentsWatch(env), aurora: true,
           // Where each kind's trail can start from before the view opened.
           tracks: { aircraft: hasOpenSky(env), vessels: hasBarentsWatch(env) },
         }, 200, allow, 60);
@@ -116,6 +125,11 @@ export default {
         const q = readArea(url);
         if (!q) return json({ error: `Give lat, lon and km (1–${MAX_KM}).` }, 400, allow);
         return route === '/aircraft' ? await aircraft(q, allow) : await vessels(q, env, allow);
+      }
+      if (route === '/aurora') {
+        const q = readPoint(url);
+        if (!q) return json({ error: 'Give lat and lon.' }, 400, allow);
+        return await aurora(q, allow);
       }
       if (route === '/aircraft/track') {
         const hex = (url.searchParams.get('hex') ?? '').trim().toLowerCase();
@@ -468,6 +482,48 @@ async function readJson(res) {
   }
 }
 
+// ---- the northern lights --------------------------------------------------------
+
+/**
+ * NOAA's OVATION forecast, the stretch round a point: 25° of latitude either way, and as far east and west as
+ * 2600 km reaches there (the app draws the glow that far off). As { ovation: 1, source, observed, forecast,
+ * lat0, lon0, nLat, nLon, p }: the chance (%) in rows from lat0 up, columns from lon0 east.
+ */
+async function aurora(q, allow) {
+  let all = recall('aurora', AURORA_TTL_S);
+  if (!all) {
+    let res;
+    try {
+      res = await fetch(NOAA_OVATION_URL, { headers: UA, signal: AbortSignal.timeout(AURORA_UPSTREAM_TIMEOUT_MS) });
+    } catch (e) {
+      throw new RelayError(e?.name === 'TimeoutError' ? 'NOAA took too long to answer.' : 'NOAA could not be reached.');
+    }
+    if (!res.ok) throw new RelayError(`NOAA answered HTTP ${res.status}.`);
+    let data;
+    try { data = await res.json(); } catch { throw new RelayError('NOAA’s forecast came back unreadable.'); }
+    if (!Array.isArray(data?.coordinates)) throw new RelayError('NOAA’s forecast came back unreadable.');
+    const grid = new Uint8Array(181 * 360);
+    for (const c of data.coordinates) {
+      if (!Array.isArray(c) || c.length < 3) continue;
+      const x = ((Math.round(+c[0]) % 360) + 360) % 360, y = Math.round(+c[1]) + 90;
+      if (y >= 0 && y < 181 && Number.isFinite(+c[2])) grid[y * 360 + x] = Math.max(0, Math.min(100, Math.round(+c[2])));
+    }
+    all = { observed: data['Observation Time'] ?? null, forecast: data['Forecast Time'] ?? null, grid };
+    remember('aurora', all);
+  }
+  const lat0 = Math.max(-90, Math.floor(q.lat) - 25), lat1 = Math.min(90, Math.floor(q.lat) + 26);
+  const far = Math.min(Math.abs(q.lat) + 23, 89);
+  const half = Math.min(180, Math.ceil(2700 / (111.32 * Math.cos(far * Math.PI / 180))));
+  const nLon = Math.min(360, 2 * half + 1), lon0 = Math.floor(q.lon) - (nLon === 360 ? 180 : half);
+  const nLat = lat1 - lat0 + 1, p = new Array(nLat * nLon);
+  for (let i = 0; i < nLat; i++) {
+    const row = (lat0 + i + 90) * 360;
+    for (let j = 0; j < nLon; j++) p[i * nLon + j] = all.grid[row + ((((lon0 + j) % 360) + 360) % 360)];
+  }
+  return json({ ovation: 1, source: 'NOAA SWPC OVATION (services.swpc.noaa.gov), cropped', observed: all.observed,
+    forecast: all.forecast, lat0, lon0, nLat, nLon, p }, 200, allow, 120);
+}
+
 // ---- plumbing -------------------------------------------------------------------
 
 const memo = new Map();
@@ -510,6 +566,14 @@ function readArea(url) {
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(km)) return null;
   if (Math.abs(lat) > 90 || Math.abs(lon) > 180 || km < 1 || km > MAX_KM) return null;
   return { lat, lon, km };
+}
+
+function readPoint(url) {
+  const p = url.searchParams;
+  const num = (k) => (p.get(k)?.trim() ? Number(p.get(k)) : NaN);
+  const lat = num('lat'), lon = num('lon');
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return { lat, lon };
 }
 
 function distKm(lat1, lon1, lat2, lon2) {
