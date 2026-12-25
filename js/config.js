@@ -117,7 +117,7 @@ export function zoomForDistance(d, bands = ZOOM_BANDS) {
 }
 
 // The app's version (= package.json), shown in Settings → Testing.
-export const APP_VERSION = '1.46.0';
+export const APP_VERSION = '1.47.0';
 
 // ---------------------------------------------------------------------------
 // User settings (persisted when the browser allows it)
@@ -135,6 +135,7 @@ export const DEFAULTS = {
   trueNorth: true,         // correct the compass from magnetic to true north
   compassLeads: true,      // follow the phone's compass all the time, as the iPhone's Compass app (no hold, no drift); Align fine-tunes round it
   showSun: true,           // sun track, disc and real sunset times
+  showAurora: true,        // the northern lights in the 3D view, where NOAA's 30-minute forecast puts them (app/aurora.js)
   showPois: true,          // your own marks on the landscape
   showHiddenPois: false,   // also show ones behind terrain
   eyeOffset: 0,            // metres above the ground: fly up for an overview

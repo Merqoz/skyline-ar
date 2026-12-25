@@ -25,6 +25,7 @@ import { apparentAngle, sampleHorizon } from './horizon.js';
 import { kindOf } from './poi.js';
 import { PLACE_KINDS, placeShown } from './placenames.js';
 import { trafficTitle } from './traffic.js';
+import { darkFor } from './aurora.js';
 import { mixRGB, distColor } from './palette.js';
 import { strokeTrail, trafficRGB } from './mapmarks.js';
 
@@ -79,6 +80,7 @@ const POI = 'rgba(205, 220, 106,';     // map lichen: your own marks, not the te
 const ALPEN = 'rgba(255, 143, 163,';
 const GLACIER = 'rgba(143, 198, 230,';
 const LAMP = 'rgba(252, 226, 190,';     // towns: the warm white of lit windows
+const AURORA_INK = 'rgba(122, 240, 170,';  // the northern lights' green
 
 const SNOW = 'rgba(244,241,234,';
 const INK = 'rgba(8,10,13,';
@@ -409,6 +411,9 @@ export class Renderer {
     this.selectedId = null;
     this.sun = null;          // { position, path, events } from main.js
     this.moon = null;         // { position, day: { path, rise, set, … } } from app/sunbar.js (moon.js)
+    this.aurora = null;       // the northern lights for the 3D view (app/aurora.js)
+    this.auroraSpot = null;   // where they were named, and the side note pointing to them, in the last frame
+    this.auroraEdge = null;
     this.pois = [];
     this.selectedPoiId = null;
     this.places = [];
@@ -433,6 +438,17 @@ export class Renderer {
 
   setSun(sun) { this.sun = sun; }
   setMoon(moon) { this.moon = moon; }
+  /**
+   * The northern lights for the 3D view (app/aurora.js): aurora.js auroraSky's { tex, w, h, summary } with
+   * { version, forecast, from, fade (0–1: how near the time shown is to the forecast's) } — or null.
+   */
+  setAurora(a) { this.aurora = a ?? null; }
+
+  /** How bright the northern lights show now: as near as the forecast is and as dark as it is (0–1). */
+  auroraGain() {
+    const a = this.aurora, sun = this.skySun ?? this.sun?.position ?? null;
+    return a ? a.fade * (sun ? darkFor(sun.elevation) : 1) : 0;
+  }
   setPois(list) { this.pois = list ?? []; }
 
   setHorizon(h) { this.horizon = h; }
@@ -502,6 +518,8 @@ export class Renderer {
     // Trails lie under every label and instrument; the icons go on top later.
     this._drawTrails(ctx, P, w, traffic);
     const placed = [];
+    // the northern lights, named where they are brightest (the 3D view only)
+    this.auroraSpot = mode === 'virtual' ? this._drawAuroraName(ctx, P, w, h, placed) : null;
     const peakHits = settings.showLabels ? this._drawPeaks(ctx, P, w, h, placed) : [];
     const poiHits = this._drawPois(ctx, P, w, h, placed);
     // Towns and water names give way to the summits and to your own points.
@@ -522,6 +540,8 @@ export class Renderer {
     // drop out when there is no room. Each kind is switched on with its own
     // button; they share the edges.
     const taken = [aimZone(w, h, !!settings.showTag)];
+    // out of the frame, a side note points the way to them
+    this.auroraEdge = mode === 'virtual' ? this._drawAuroraEdge(ctx, basis, focal, w, h, placed, taken) : null;
     const trafficEdgeHits = settings.showTrafficEdges ? this._drawTrafficEdges(ctx, basis, focal, w, h, placed, taken, traffic) : [];
     const nameEdgeHits = settings.showNameEdges ? this._drawNameEdges(ctx, basis, focal, w, h, placed, taken, settings) : [];
     this._drawCrosshair(ctx, w, h);
@@ -707,8 +727,9 @@ export class Renderer {
     let drew = false;
     if (mode === 'virtual' && pv.ready && this.horizon) {
       pv.setHorizon(this.horizon);
+      pv.setAurora(this.aurora);
       drew = pv.draw({ basis, focal, w, h, dpr: Math.min(2, globalThis.devicePixelRatio || 1),
-        sun: this.skySun ?? this.sun?.position ?? null, atmo: this.atmo, date: this.skyDate ?? new Date() });
+        sun: this.skySun ?? this.sun?.position ?? null, atmo: this.atmo, date: this.skyDate ?? new Date(), auroraGain: this.auroraGain() });
     }
     pv.canvas.classList.toggle('on', drew);
     return drew;
@@ -729,6 +750,70 @@ export class Renderer {
     }
     pv.canvas.classList.toggle('on', drew);
     return drew;
+  }
+
+  /** The northern lights' summary, while they show: what to name and where (null when nothing is to see). */
+  _auroraShown() {
+    const a = this.aurora, p = a?.summary?.peak;
+    if (!p || !a.summary.shown) return null;
+    const gain = this.auroraGain();
+    if (gain < 0.12) return null;                // daylight, or far from the forecast's time
+    const over = a.summary.overhead >= 10 && a.summary.overhead >= 0.6 * a.summary.maxP;
+    return { p, gain, over, pct: over ? Math.round(a.summary.overhead) : p.p, word: 'Aurora' };
+  }
+
+  /**
+   * In the 3D view, a name on the northern lights where the forecast puts them (the middle of the oval's
+   * strongest stretch in reach): "Aurora 45 %", with NOAA's forecast time under it. Placed before the summits'
+   * names, which give way to it. Returns where it was drawn, or null.
+   */
+  _drawAuroraName(ctx, P, w, h, placed) {
+    const s = this._auroraShown();
+    if (!s) return null;
+    const el = s.over ? 62 : Math.max(s.p.el + 3, (this.horizon ? sampleHorizon(this.horizon, s.p.az).angle : 0) + 4);
+    const q = P(dirFromAzEl(s.p.az, el));
+    if (!q || q.x < 40 || q.x > w - 40 || q.y < 90 || q.y > h - 120) return null;
+    const t1 = `${s.word} ${s.pct} %`, t2 = `NOAA ${this.aurora.forecast.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, 0.45 + s.gain);
+    ctx.textAlign = 'center';
+    setFont(ctx, 650, 13, F_UI);
+    const tw = Math.max(ctx.measureText(t1).width, 60);
+    // white on the glow, over a dark halo, with a green tick before it
+    haloText(ctx, t1, q.x + 5, q.y, `${SNOW}0.98)`, 6, 'rgba(4,14,10,0.95)');
+    ctx.fillStyle = `${AURORA_INK}1)`;
+    ctx.beginPath();
+    ctx.arc(q.x - tw / 2 - 3, q.y - 4.5, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    setFont(ctx, 500, 9.5, F_MONO);
+    haloText(ctx, t2, q.x, q.y + 13, `${SNOW}0.8)`, 5, 'rgba(4,14,10,0.95)');
+    ctx.restore();
+    const rect = { x: q.x - tw / 2 - 4, y: q.y - 14, w: tw + 8, h: 32 };
+    placed.push(rect);
+    return { x: q.x, y: q.y, az: s.p.az, el, rect };
+  }
+
+  /** Out of the frame: a side note pointing the way to the northern lights. Returns its tap target, or null. */
+  _drawAuroraEdge(ctx, basis, focal, w, h, placed, taken) {
+    const s = this._auroraShown();
+    if (!s) return null;
+    const note = {
+      kind: 'aurora', az: s.p.az, angle: s.over ? 62 : s.p.el, title: s.word, distText: `${s.pct} %`, dist: s.p.dKm * 1000,
+      tone: AURORA_INK,
+      icon: (c, spot, tone) => {
+        // a little curtain: three rays rising from a glowing foot
+        c.strokeStyle = `${tone}0.95)`;
+        c.lineWidth = 1.6;
+        c.lineCap = 'round';
+        for (const dx of [-4, 0, 4]) {
+          c.beginPath();
+          c.moveTo(dx, 5);
+          c.quadraticCurveTo(dx + 2, 0, dx, -5 + Math.abs(dx) * 0.4);
+          c.stroke();
+        }
+      },
+    };
+    return this._drawEdgeNotes(ctx, basis, focal, w, h, placed, [note], { max: 1, taken })[0] ?? null;
   }
 
   _drawStars(ctx, P, w, h, strength) {
@@ -1581,7 +1666,7 @@ export class Renderer {
       mine = isSel;
       const spot = edgeSpot(o.cx, o.cy, o.cz, box, w, h);
       const name = n.title.length > 11 ? `${n.title.slice(0, 10)}…` : n.title;
-      const dist = fmtDist(n.dist);
+      const dist = n.distText ?? fmtDist(n.dist);
       ctx.font = `600 11.5px ${F_UI}`;
       const nameW = ctx.measureText(name).width;
       ctx.font = `500 10px ${F_MONO}`;

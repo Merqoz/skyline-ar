@@ -31,7 +31,7 @@ export class UI {
       chkLabels: $('chkLabels'), chkRidges: $('chkRidges'),
       chkInstruments: $('chkInstruments'), chkMap: $('chkMap'),
       chkTrueNorth: $('chkTrueNorth'), declVal: $('declVal'),
-      chkSun: $('chkSun'), rngTime: $('rngTime'), sunTimes: $('sunTimes'),
+      chkSun: $('chkSun'), chkAurora: $('chkAurora'), rngTime: $('rngTime'), sunTimes: $('sunTimes'),
       chkPois: $('chkPois'), chkPoiHidden: $('chkPoiHidden'), poiCount: $('poiCount'),
       poiSheet: $('poiSheet'), poiTitle: $('poiTitle'), poiNote: $('poiNote'),
       poiKinds: $('poiKinds'), poiWhere: $('poiWhere'),
@@ -781,6 +781,7 @@ export class UI {
     e.chkMap.checked = settings.showMap;
     e.chkTrueNorth.checked = settings.trueNorth;
     e.chkSun.checked = settings.showSun;
+    e.chkAurora.checked = settings.showAurora !== false;
     e.chkPois.checked = settings.showPois;
     e.chkPoiHidden.checked = settings.showHiddenPois;
     e.rngEye.value = settings.eyeOffset;
@@ -887,6 +888,11 @@ export class UI {
       settings.showSun = e.chkSun.checked;
       saveSettings();
       this.onSunToggled?.();
+    };
+    e.chkAurora.onchange = () => {
+      settings.showAurora = e.chkAurora.checked;
+      saveSettings();
+      this.onSettingsChanged?.('showAurora');
     };
     e.rngTime.oninput = () => this.onTimeScrubbed?.(Number(e.rngTime.value));
     e.chkPois.onchange = () => {

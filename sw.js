@@ -21,7 +21,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v44';  // bumped for following the phone's compass, Align fine-tuning round it (1.46.0)
+const SHELL_CACHE = 'skylinear-shell-v45';  // bumped for the northern lights in the 3D view (1.47.0)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 

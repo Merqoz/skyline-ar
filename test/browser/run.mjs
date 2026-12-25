@@ -14,6 +14,7 @@ import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { serve } from './server.mjs';
 import { terrariumTile, height, COAST, coastAt, coastTile } from './terrain.mjs';
@@ -34,6 +35,38 @@ const eq = (a, b, what) => ok(a === b, `${what} (got ${JSON.stringify(a)})`);
 
 // Where the tests stand: on the synthetic fjord, at sea level.
 const VIEW = { lat: 62.5660, lon: 7.9500 };
+
+// NOAA's aurora forecast, standing in: a band of 70 % between 66° and 70° N, all the way round, for a January night
+// (21:10 UTC) long past — so it shows only where a check sets the time shown to then.
+const OVATION = (() => {
+  const coordinates = [];
+  for (let lon = 0; lon < 360; lon++) for (let lat = -90; lat <= 90; lat++) coordinates.push([lon, lat, lat >= 66 && lat <= 70 ? 70 : lat >= 65 && lat <= 71 ? 25 : 0]);
+  return { 'Observation Time': '2025-01-15T20:35:00Z', 'Forecast Time': '2025-01-15T21:10:00Z', 'Data Format': '[Longitude, Latitude, Aurora]', coordinates };
+})();
+
+/** The pixels of a PNG screenshot (8-bit RGB or RGBA): { w, h, at(x, y) → [r, g, b] }. */
+function pngPixels(buf) {
+  let p = 8, w = 0, h = 0, type = 0;
+  const idat = [];
+  while (p < buf.length) {
+    const len = buf.readUInt32BE(p), kind = buf.toString('ascii', p + 4, p + 8), data = buf.subarray(p + 8, p + 8 + len);
+    if (kind === 'IHDR') { w = data.readUInt32BE(0); h = data.readUInt32BE(4); type = data[9]; }
+    else if (kind === 'IDAT') idat.push(data);
+    else if (kind === 'IEND') break;
+    p += 12 + len;
+  }
+  const bpp = type === 6 ? 4 : 3, stride = w * bpp, raw = zlib.inflateSync(Buffer.concat(idat)), out = Buffer.alloc(h * stride);
+  for (let y = 0; y < h; y++) {
+    const f = raw[y * (stride + 1)], src = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)), row = y * stride;
+    for (let x = 0; x < stride; x++) {
+      const a = x >= bpp ? out[row + x - bpp] : 0, b = y > 0 ? out[row - stride + x] : 0, c = x >= bpp && y > 0 ? out[row - stride + x - bpp] : 0;
+      const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+      const pred = f === 0 ? 0 : f === 1 ? a : f === 2 ? b : f === 3 ? (a + b) >> 1 : (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+      out[row + x] = (src[x] + pred) & 255;
+    }
+  }
+  return { w, h, at: (x, y) => [out[y * stride + x * bpp], out[y * stride + x * bpp + 1], out[y * stride + x * bpp + 2]] };
+}
 
 // The point of the skyline seen from VIEW in a direction: a summit put there
 // is in plain view, whatever the roughness of the terrain in between.
@@ -113,7 +146,7 @@ const json = (body) => ({ status: 200, contentType: 'application/json', headers:
  * what the name server says there.
  */
 async function openApp({ names = 'ok', kv = 'ok', terrain = terrariumTile, view = VIEW, overpass = NAMES, camera = false } = {}) {
-  const asked = { overpass: 0, kommuner: 0, sted: 0, tilejson: 0, tiles: 0 };
+  const asked = { overpass: 0, kommuner: 0, sted: 0, tilejson: 0, tiles: 0, aurora: 0 };
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', timezoneId: 'Europe/Oslo',
     ...(camera ? { permissions: ['camera', 'geolocation', 'accelerometer', 'gyroscope', 'magnetometer'], geolocation: { latitude: view.lat, longitude: view.lon, accuracy: 8 } } : {}) });
   // Nothing leaves the machine (routes added later are tried first).
@@ -140,6 +173,10 @@ async function openApp({ names = 'ok', kv = 'ok', terrain = terrariumTile, view 
     const kinds = new Set(u.searchParams.getAll('navneobjekttype'));
     const hits = KV_PLACES.filter(p => kinds.has(p.code) && boxes.some(b => inBox(p.item, b))).map(p => p.item);
     return r.fulfill(json({ metadata: { totaltAntallTreff: hits.length, side: 1, treffPerSide: 500 }, navn: hits }));
+  });
+  await ctx.route('https://services.swpc.noaa.gov/json/ovation_aurora_latest.json', (r) => {
+    asked.aurora++;
+    return r.fulfill(json(OVATION));
   });
   await ctx.route('https://tiles.openfreemap.org/planet', (r) => {
     asked.tilejson++;
@@ -231,6 +268,51 @@ try {
   const status = await inApp(page, () => document.getElementById('peakStatus').textContent);
   ok(/named summits/.test(status) && /could not be asked \(.+\), so the names are OpenStreetMap’s/.test(status),
     `Settings → Names says where they came from, and why ("${status.slice(0, 60)}…")`);
+
+  console.log('the northern lights in the 3D view');
+  // NOAA's forecast (above: a band 400–800 km north): the time shown set to its January night, the view north
+  await setView(page, 0, 7);
+  await inApp(page, () => {
+    const S = window.__skylinear;
+    S.app.sunTime = new Date('2025-01-15T12:00:00Z');
+    S.ui.onTimeScrubbed(22 * 60 + 10);          // 22:10 in Oslo, 21:10 UTC
+  });
+  const aur = await page.waitForFunction(() => {
+    const S = window.__skylinear, a = S.renderer.aurora, sp = S.renderer.auroraSpot;
+    return a?.summary?.shown && sp ? { az: a.summary.peak.az, el: a.summary.peak.el, p: a.summary.peak.p, dKm: a.summary.peak.dKm, spot: sp, gain: S.renderer.auroraGain(),
+      status: document.getElementById('auroraStatus').textContent, from: S.aurora.hooks.state.data?.from } : false;
+  }, null, { timeout: 25000 }).then(h => h.jsonValue()).catch(() => null);
+  ok(aur && Math.abs(((aur.az + 540) % 360) - 180) <= 2 && aur.el > 2 && aur.el < 20 && aur.p === 70 && aur.gain > 0.9 && aur.from === 'noaa' && page.asked.aurora >= 1,
+    `NOAA’s forecast fetched: the band stands low in the northern sky, named “Aurora 70 %” due north (${aur?.az}°), ${aur?.el}° up, ${aur?.dKm} km off — and Settings says “${aur?.status}”`);
+  // the glow itself, in the photo-like sky: the same view with the layer on and off, beside its name (clear of it)
+  const box = aur ? { x: Math.round(aur.spot.x + 62), y: Math.max(0, Math.round(aur.spot.y - 60)), width: 56, height: 66 } : null;
+  const greenIn = async () => {
+    const px = pngPixels(await page.screenshot({ clip: box }));
+    let g = 0, r = 0, n = 0;
+    for (let y = 0; y < px.h; y += 2) for (let x = 0; x < px.w; x += 2) { const c = px.at(x, y); r += c[0]; g += c[1]; n++; }
+    return { g: g / n, r: r / n };
+  };
+  const lit = aur ? await greenIn() : null;
+  await inApp(page, () => { const S = window.__skylinear; S.settings.showAurora = false; S.aurora.update(); });
+  await page.waitForTimeout(500);
+  const unlit = aur ? await greenIn() : null;
+  const offState = await inApp(page, () => ({ a: window.__skylinear.renderer.aurora, spot: window.__skylinear.renderer.auroraSpot }));
+  ok(lit && unlit && lit.g - unlit.g > 6 && lit.g - unlit.g > 2 * (lit.r - unlit.r) && offState.a === null && offState.spot === null,
+    `drawn in the sky behind the terrain, green: the sky round it ${lit?.g.toFixed(0)} green with it, ${unlit?.g.toFixed(0)} without (red ${lit?.r.toFixed(0)}/${unlit?.r.toFixed(0)}); switched off, gone`);
+  await inApp(page, () => { const S = window.__skylinear; S.settings.showAurora = true; S.aurora.update({ force: true }); });
+  // looking south, a note at the edge points the way
+  await setView(page, 180, 7);
+  const edge = await page.waitForFunction(() => {
+    const S = window.__skylinear;
+    return S.renderer.auroraEdge && !S.renderer.auroraSpot ? { x: S.renderer.auroraEdge.x, y: S.renderer.auroraEdge.y, t: S.renderer.auroraEdge.title, d: S.renderer.auroraEdge.distText } : false;
+  }, null, { timeout: 10000 }).then(h => h.jsonValue()).catch(() => null);
+  ok(edge && edge.t === 'Aurora' && edge.d === '70 %', `looking south, a note at the edge points the way: “${edge?.t} ${edge?.d}” (at ${edge?.x?.toFixed(0)}, ${edge?.y?.toFixed(0)})`);
+  // daylight: none (the same forecast, the time shown at noon of that day)
+  await inApp(page, () => window.__skylinear.ui.onTimeScrubbed(12 * 60));
+  await page.waitForTimeout(400);
+  const noon = await inApp(page, () => ({ gain: window.__skylinear.renderer.auroraGain(), edge: window.__skylinear.renderer.auroraEdge }));
+  ok(noon.gain === 0 && !noon.edge, 'at noon — ten hours from the forecast, and light — nothing is drawn or named');
+  await inApp(page, () => window.__skylinear.ui.onSunNow());
 
   console.log('the crosshair on the skyline');
   // The tag waits until the view has settled after the start.
@@ -866,6 +948,17 @@ try {
   await arPage.click('#btnAR');
   await hudUp(arPage);
   await arPage.waitForFunction(() => window.__skylinear.app.mode === 'ar' && window.__skylinear.app.horizon && window.__skylinear.app.lastResult, null, { timeout: 60000 });
+  // the northern lights are the 3D view's: at the forecast's night, the camera view neither asks for them nor draws them
+  await inApp(arPage, () => {
+    const S = window.__skylinear;
+    S.app.sunTime = new Date('2025-01-15T12:00:00Z');
+    S.ui.onTimeScrubbed(22 * 60 + 10);
+  });
+  await arPage.waitForTimeout(800);
+  const arAurora = await inApp(arPage, () => ({ a: window.__skylinear.renderer.aurora, spot: window.__skylinear.renderer.auroraSpot, edge: window.__skylinear.renderer.auroraEdge }));
+  ok(arAurora.a == null && !arAurora.spot && !arAurora.edge && arPage.asked.aurora === 0,
+    `the northern lights are not drawn in the camera view (nor asked for there: ${arPage.asked.aurora} asks)`);
+  await inApp(arPage, () => window.__skylinear.ui.onSunNow());
   // face the highest stretch of the skyline (the heading runs opposite to alpha)
   const aim = await inApp(arPage, () => {
     const h = window.__skylinear.app.horizon;
