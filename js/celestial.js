@@ -83,11 +83,15 @@ const lumAt = (d, i) => 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
  * where there is no line), and standing out from the ring round it. The nearest strong one is taken if no other
  * is near as strong.
  *
- * Returns { found: true, x, y, r, dDeg, peak, bg, thr, n } (x, y: its middle, to a fraction of a pixel; r: its
+ * `accept(x, y)`, if given, says whether a blob's middle is at the body's height (the window is a pixel band;
+ * with the phone held at a slant, the height is checked blob by blob).
+ *
+ * Returns { found: true, x, y, r, dDeg, peak, bg, thr, n, cands } (x, y: its middle, to a fraction of a pixel; r: its
  * radius in pixels) or { found: false, why } — why: 'outside' (not in the picture), 'bright' (the sky round it
- * as bright as the body: day, haze), 'none', 'ambiguous' (two alike), with `cands` the blobs looked at.
+ * as bright as the body: day, haze), 'none', 'ambiguous' (two alike: `alts`, the likeliest few, to choose from),
+ * with `cands` the blobs looked at.
  */
-export function findDisc(img, { kind = 'sun', pred, winX, winY, ppd, line = null, mask = null } = {}) {
+export function findDisc(img, { kind = 'sun', pred, winX, winY, ppd, line = null, mask = null, accept = null } = {}) {
   const P = BODY[kind], { width: W, height: H, data } = img;
   const x0 = Math.max(0, Math.floor(pred.x - winX)), x1 = Math.min(W - 1, Math.ceil(pred.x + winX));
   const y0 = Math.max(0, Math.floor(pred.y - winY)), y1 = Math.min(H - 1, Math.ceil(pred.y + winY));
@@ -153,6 +157,7 @@ export function findDisc(img, { kind = 'sun', pred, winX, winY, ppd, line = null
       }
       c.ring = rn ? rs / rn : 0;
       if (kind === 'moon' ? c.ring > thr - P.ringDark : rc / Math.max(1, rn) > P.ringMax) { c.why = 'ring'; cands.push(c); continue; }
+      if (accept && !accept(cx, cy)) { c.why = 'height'; cands.push(c); continue; }
       // how strongly it is the body: bright and big within the window, nearer where it should be
       const near = Math.exp(-0.5 * (((cx - pred.x) / Math.max(1, winX)) ** 2 + ((cy - pred.y) / Math.max(1, winY)) ** 2));
       c.score = Math.sqrt(n) * (peak - bg) * (0.5 + near);
@@ -163,8 +168,11 @@ export function findDisc(img, { kind = 'sun', pred, winX, winY, ppd, line = null
   const good = cands.filter(c => c.ok).sort((a, b) => b.score - a.score);
   if (!good.length) return { found: false, why: 'none', bg, thr, cands };
   const [best, next] = good;
-  if (next && next.score >= 0.6 * best.score && Math.hypot(next.x - best.x, next.y - best.y) > ppd) return { found: false, why: 'ambiguous', bg, thr, cands };
-  return { found: true, x: best.x, y: best.y, r: best.r, dDeg: best.dDeg, peak: best.peak, bg, thr, n: best.n, ring: best.ring };
+  if (next && next.score >= 0.6 * best.score && Math.hypot(next.x - best.x, next.y - best.y) > ppd) {
+    const alts = good.slice(0, 3).map(({ x, y, r, dDeg, peak, n }) => ({ x, y, r, dDeg, peak, n }));
+    return { found: false, why: 'ambiguous', bg, thr, cands, alts };
+  }
+  return { found: true, x: best.x, y: best.y, r: best.r, dDeg: best.dDeg, peak: best.peak, bg, thr, n: best.n, ring: best.ring, cands };
 }
 
 /**
