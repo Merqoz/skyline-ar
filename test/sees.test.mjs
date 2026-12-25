@@ -90,6 +90,9 @@ console.log('sees.js — mountains, low land, clouds’ edges');
   ok(seesText(s, { state: 'locked', last: { yawOk: true, rmsDeg: 0.134 } }).endsWith('Align: aligned, fits to 0.13°') &&
      seesText(null, { model: false, state: 'off' }) === 'Sky model off (Settings → Experimental)\nAlign by itself: off',
     'locked, it says how closely it fits; with the model off, it says so');
+  const far = seesText(s, { state: 'searching', last: { yawOk: true, rmsDeg: 0.12, outsideDeg: -24.6, bandDeg: 10 } });
+  ok(far.endsWith('Align: the skyline fits 25° from the compass — more than it moves by itself (±10°): tap ⌖'),
+    `following the compass, a fit beyond the band is told, not taken: “${far.split('\n')[1]}”`);
 }
 
 console.log(`\nSEES: ${pass} checks passed`);

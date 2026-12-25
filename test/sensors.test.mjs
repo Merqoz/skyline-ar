@@ -233,6 +233,39 @@ console.log('sensors.js — known markers: the view held to the gyroscope');
   ok(!t.held && t.markers.length === 0 && t.releasedBecause === 'reset' && Math.abs(angDiff(h, 190)) < 1,
     `after Reset the compass leads again, magnet and all (${h.toFixed(1)}°)`);
 }
+console.log('sensors.js — following the compass, as the iPhone’s Compass app');
+{
+  // The gyroscope's reckoning (alpha) drifts from its own zero; the compass (the Compass app's heading) does not.
+  const run = (follow) => {
+    const t = new OrientationTracker();
+    t.followCompass = follow;
+    let now = 0, zero = 123;
+    t._now = () => now;
+    const step = (P, magnet = 0) => {
+      now += 50;
+      const ev = iosEvent(P, { zero });
+      ev.webkitCompassHeading = wrap360(ev.webkitCompassHeading + magnet);
+      return look(t, ev).heading;
+    };
+    for (let k = 0; k < 40; k++) step(pose(100, -35));
+    const marks = t.addMarker('hand', 100);
+    let h = null;
+    // ten minutes: the gyroscope drifts 3° from its zero, a little at a time
+    for (let k = 0; k < 600; k++) { zero += 0.005; h = step(pose(100, -35)); }
+    const drifted = h;
+    for (let k = 0; k < 80; k++) h = step(pose(100, -35), 30);
+    return { t, marks, drifted, pulled: h };
+  };
+  const held = run(false), follows = run(true);
+  ok(held.t.held && Math.abs(Math.abs(angDiff(held.drifted, 100)) - 3) < 0.3,
+    `held to a marker (the old way), the view drifts with the gyroscope: 3° in ten minutes (${angDiff(held.drifted, 100).toFixed(2)}°)`);
+  ok(follows.marks === 1 && !follows.t.held && Math.abs(angDiff(follows.drifted, 100)) < 0.3,
+    `following the compass, a drag is noted but nothing is held, and the gyroscope's drift does not show (${angDiff(follows.drifted, 100).toFixed(2)}°)`);
+  ok(Math.abs(angDiff(follows.pulled, 130)) < 1, `and the view turns with the compass, as the Compass app would — pulled 30° by a magnet, it shows that too (${follows.pulled.toFixed(1)}°)`);
+  ok(follows.t.compassRaw != null && follows.t.compassAccuracy === 10, `the phone's own heading and how far off iOS says it may be are kept (±${follows.t.compassAccuracy}°)`);
+  held.t.setFollowCompass(true);
+  ok(!held.t.held && held.t.releasedBecause === 'compass' && held.t.followCompass, 'switched to following the compass while held: let go');
+}
 {
   // a gap in the readings, or markers half an hour old, let go
   const t = new OrientationTracker();

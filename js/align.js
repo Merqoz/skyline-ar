@@ -124,7 +124,17 @@ export class AlignFilter {
   constructor({ q = 0.02, gate = 3, agree = 0.8, initCount = 2 } = {}) {
     this.q = q; this.gate = gate; this.agree = agree; this.initCount = initCount;
     this.allowReset = true;
+    // { center, half } (degrees): measurements farther than half from center are not taken at all — 'outside'
+    // (following the phone's compass, Align by itself only fine-tunes round it); null: no limit
+    this.limit = null;
     this.reset();
+  }
+
+  /** Is z within the limit (or is there none)? Angles: the nearest way round. */
+  within(z) {
+    if (!this.limit) return true;
+    const d = ((((z - this.limit.center) % 360) + 540) % 360) - 180;
+    return Math.abs(d) <= this.limit.half;
   }
 
   /** Forget (value null), or start sure-ish of a value (after a hand drag or a snap). */
@@ -141,9 +151,10 @@ export class AlignFilter {
     if (this.locked) this.P = Math.min(25, this.P + this.q * Math.max(0, dt));
   }
 
-  /** A measurement: 'init' | 'wait' | 'accept' | 'reject' | 'reset'. */
+  /** A measurement: 'init' | 'wait' | 'accept' | 'reject' | 'reset' — or 'outside' the limit (not taken, not counted). */
   update(z, r) {
     if (!Number.isFinite(z)) return 'reject';
+    if (!this.within(z)) return 'outside';
     r = Math.max(1e-4, r);
     const agreeing = (list) => list.length >= 2 && Math.max(...list) - Math.min(...list) <= this.agree;
     const mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
@@ -170,7 +181,7 @@ export class AlignFilter {
 
   /** Would z (variance r) be taken, rather than set aside? */
   inGate(z, r) {
-    if (!this.locked || !Number.isFinite(z)) return false;
+    if (!this.locked || !Number.isFinite(z) || !this.within(z)) return false;
     const nu = z - this.x;
     return nu * nu <= this.gate * this.gate * (this.P + Math.max(1e-4, r));
   }

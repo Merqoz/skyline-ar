@@ -123,6 +123,7 @@ export function startLoop() {
         gps: app.mode === 'ar' ? app.gpsAccuracy : null,
         busy: app.busy,
         marks: app.mode === 'ar' && app.tracker?.held ? app.tracker.markers.length : 0,
+        compassAcc: app.mode === 'ar' && app.tracker?.followCompass ? app.tracker.compassAccuracy : null,
       });
     }
     app.raf = requestAnimationFrame(frame);

@@ -15,11 +15,21 @@
 //
 // Compass reality check: on iOS, alpha has an arbitrary zero, so we
 // continuously solve for the offset that makes it agree with
-// webkitCompassHeading (compassOffset, below). On Android we prefer
-// `deviceorientationabsolute`. Either way magnetic compasses drift near
-// metal — a manual yaw offset (drag to align) is always applied on top.
+// webkitCompassHeading (compassOffset, below). That is the very heading the
+// iPhone's Compass app shows: WebKit passes on Core Location's
+// CLHeading.magneticHeading (and its headingAccuracy as
+// webkitCompassAccuracy), while alpha comes from Core Motion's gyroscope
+// alone (CMAttitudeReferenceFrameXArbitraryZVertical) — smooth, but with its
+// own slow drift. On Android we prefer `deviceorientationabsolute`. Either
+// way magnetic compasses can be pulled near metal — a manual yaw offset
+// (drag to align) is always applied on top.
 //
-// Known markers. Beside a car or a crash barrier the compass is out by a
+// Following the compass (followCompass, the app's default — Settings →
+// Camera and compass → Follow the phone's compass): the compass leads all
+// the time, as in the Compass app; the gyroscope only carries the view
+// between its readings. Nothing is held, so nothing drifts.
+//
+// Known markers (with followCompass off). Beside a car or a crash barrier the compass is out by a
 // different amount in every direction, so a drag that lines the view up
 // facing north-west is wrong again facing south-east. Once the drawn world
 // has been put on the real one — a drag, or Align sure of a match — that
@@ -170,6 +180,11 @@ export class OrientationTracker {
     this._compass = { offset: null, miss: 0 };
     this.manualYaw = 0;      // user drag calibration, degrees
     this.manualPitch = 0;
+    // true: never held — the compass leads all the time, as in the iPhone's Compass app (no gyroscope drift);
+    // markers are still noted. The app sets it from Settings (on by default).
+    this.followCompass = false;
+    this.compassRaw = null;      // the latest webkitCompassHeading (degrees from magnetic north, the top edge's)
+    this.compassAccuracy = null; // and how far off iOS says it may be (degrees; −1: no good), as the Compass app has them
     // Degrees east of true north at the observer's position. Compasses read
     // magnetic north; adding this turns the reading into a true bearing,
     // which is the frame the terrain is computed in.
@@ -232,6 +247,8 @@ export class OrientationTracker {
 
     const compass = e.webkitCompassHeading;
     if (compass != null && !Number.isNaN(compass)) {
+      this.compassRaw = compass;
+      this.compassAccuracy = e.webkitCompassAccuracy ?? null;
       // A reading iOS itself marks as no good (accuracy −1) is passed over.
       if (e.webkitCompassAccuracy == null || e.webkitCompassAccuracy >= 0) {
         // the compass keeps its own count; while held it does not move the view
@@ -256,9 +273,10 @@ export class OrientationTracker {
 
   /**
    * Keep where the view stands now: from here, turning follows the
-   * gyroscope, and the compass waits.
+   * gyroscope, and the compass waits. Not while following the compass.
    */
   hold() {
+    if (this.followCompass) return;
     const view = this._alphaView();
     const relFresh = !!this._rel && this._now() - this._rel.at < REL_FRESH_MS;
     this._heldBase = relFresh ? 'rel' : 'main';
@@ -270,7 +288,8 @@ export class OrientationTracker {
   /**
    * A known marker: the drawn world was just put on the real one — by hand
    * ('hand'), by the Align button ('align') or by Align by itself ('auto').
-   * Holds the view if it was not held. Returns how many markers there are.
+   * Holds the view if it was not held (unless following the compass).
+   * Returns how many markers there are.
    */
   addMarker(src, heading = null) {
     if (!this.hasEvent) return 0;
@@ -285,6 +304,12 @@ export class OrientationTracker {
     this.held = false;
     this.markers = [];
     this.releasedBecause = reason;
+  }
+
+  /** Follow the compass all the time (true), or hold to markers (false). Turned on while held: let go. */
+  setFollowCompass(on) {
+    this.followCompass = !!on;
+    if (this.followCompass && this.held) this.release('compass');
   }
 
   /**

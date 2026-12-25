@@ -153,6 +153,17 @@ console.log('align.js — Align by itself’s filter');
   a.reset(1, 0.04); a.allowReset = false;
   for (let i = 0; i < 6; i++) a.update(4, 0.04);
   ok(a.locked && Math.abs(a.x - 1) < 1e-9, 'anchored, six wild ones that agree are set aside, not started again from');
+  // following the phone's compass: nothing outside the band round it is taken — not to lock, not to start again from
+  const b = new AlignFilter({ initCount: 3 });
+  b.limit = { center: 0, half: 10 };
+  const outs = [27, 27.2, 27.1].map(z => b.update(z, 0.04));
+  ok(outs.every(v => v === 'outside') && !b.locked, `three agreeing fits 27° from the compass, beyond the band's ±10°: none taken (${outs.join(', ')})`);
+  ok(b.update(6, 0.04) === 'wait' && b.update(6.2, 0.04) === 'wait' && b.update(6.1, 0.04) === 'init' && Math.abs(b.x - 6.1) < 1e-9,
+    'three within the band lock it as before');
+  for (const z of [-25, -25.1, -24.9]) b.update(z, 0.04);
+  ok(b.locked && Math.abs(b.x - 6.1) < 1e-9 && !b.inGate(-25, 0.04), 'locked, three agreeing ones outside the band do not start it again from there');
+  b.limit = { center: 175, half: 10 };
+  ok(b.within(-178) && !b.within(150), 'the band is measured the short way round (175° ± 10° holds −178°, not 150°)');
 }
 
 console.log('align.js — the drawn skyline per column, wider than the picture');

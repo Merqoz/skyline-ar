@@ -72,6 +72,8 @@ export async function startSession(mode) {
     // --- orientation + camera (AR only; both need the user-gesture chain) ---
     if (mode === 'ar') {
       const tracker = new OrientationTracker();
+      // as the iPhone's Compass app: the compass leads all the time (Settings → Camera and compass)
+      tracker.followCompass = settings.compassLeads !== false;
       try {
         await tracker.requestPermission();
         tracker.start();

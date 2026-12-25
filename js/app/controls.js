@@ -229,6 +229,8 @@ export function startGestures() {
     if (pointers.size < 2) pinchStartDist = 0;
     // The drag put the drawn world where it belongs: a known marker — the
     // view is held there, and turning follows the gyroscope, not the compass.
+    // Following the compass (the default), nothing is held: the correction
+    // rides on top of the compass, which keeps leading.
     if (calDragged && dragMoved >= 8 && pointers.size === 0 && app.tracker instanceof OrientationTracker) {
       calDragged = false;
       const first = !app.tracker.held;
@@ -236,7 +238,9 @@ export function startGestures() {
       anchorView('hand');          // Align by itself keeps it there: only small, clear corrections from now
       if (first && !handHoldTold) {
         handHoldTold = true;
-        ui.toast('Held where you put it: turning now follows the phone’s gyroscope, not the compass. Double-tap to let the compass lead again.', { ttl: 5000 });
+        ui.toast(app.tracker.followCompass
+          ? 'Kept where you put it, on top of the compass — the compass still leads. Double-tap to go back to the compass alone.'
+          : 'Held where you put it: turning now follows the phone’s gyroscope, not the compass. Double-tap to let the compass lead again.', { ttl: 5000 });
       }
     }
 

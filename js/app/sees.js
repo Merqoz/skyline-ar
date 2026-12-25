@@ -143,6 +143,7 @@ export function seesText(s, align = {}) {
     : l.reason === 'ambiguous' ? `Align: two places fit alike (${(l.verified?.distinct ?? l.puzzle?.distinct ?? 1).toFixed(2)})`
     : l.reason === 'weak' ? `Align: no good match (${(l.puzzle?.score ?? 0).toFixed(2)})`
     : l.reason === 'covered' ? 'Align: too little skyline'
+    : l.yawOk && Number.isFinite(l.outsideDeg) ? `Align: the skyline fits ${Math.abs(l.outsideDeg).toFixed(0)}° from the compass — more than it moves by itself (±${Math.round(l.bandDeg ?? 10)}°): tap ⌖`
     : l.yawOk ? `Align: a match, checking (${(l.rmsDeg ?? 0).toFixed(2)}°)`
     : `Align: looking (${l.reason ?? 'no fit'})`;
   // and what the sun, the moon or their glow said lately (autoalign.js), when they said anything
