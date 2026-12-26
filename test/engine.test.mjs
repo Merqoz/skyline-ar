@@ -110,14 +110,15 @@ console.log('sensors.js — orientation basis');
 
 console.log('sensors.js — iOS compass offset: snap then low-pass');
 {
-  // The phone tipped 30° forward from upright (camera 30° down): the
-  // compass (its top edge's heading) is beyond doubt there. More about the
-  // compass, upright and across the horizon: sensors.test.mjs.
+  // The phone tipped 5° forward from upright (the camera 5° below the
+  // horizon): the compass (the camera's heading, on iOS) leads there in full.
+  // More about the compass — upright, tilted, across the horizon:
+  // sensors.test.mjs.
   const t = new OrientationTracker();
-  const ev = (compass) => ({ alpha: 100, beta: 60, gamma: 0, webkitCompassHeading: compass });
+  const ev = (compass) => ({ alpha: 100, beta: 85, gamma: 0, webkitCompassHeading: compass });
   // First compass fix must snap immediately (no slow easing from zero).
   t._onEvent(ev(30));
-  near(geo.angDiff(t.alphaOffset, 0), -130, 0.001, 'first fix snaps the offset');      // top edge 260°, compass 30°
+  near(geo.angDiff(t.alphaOffset, 0), -130, 0.001, 'first fix snaps the offset');      // the camera 260°, compass 30°
   // Small compass drift → low-pass, not a jump.
   t._onEvent(ev(32));
   near(geo.angDiff(t.alphaOffset, 0), -130 + (-2) * 0.04, 0.01, 'small drift is smoothed (4%)');

@@ -25,9 +25,11 @@
 // (drag to align) is always applied on top.
 //
 // Following the compass (followCompass, the app's default — Settings →
-// Camera and compass → Follow the phone's compass): the compass leads all
-// the time, as in the Compass app; the gyroscope only carries the view
-// between its readings. Nothing is held, so nothing drifts.
+// Camera and compass → Follow the phone's compass): the compass leads
+// whenever the phone is about level, as in the Compass app, and the
+// gyroscope carries the view between its readings — and while the phone is
+// tilted up or down, where the compass is out (below). Nothing is held, so
+// nothing drifts.
 //
 // Known markers (with followCompass off). Beside a car or a crash barrier the compass is out by a
 // different amount in every direction, so a drag that lines the view up
@@ -86,38 +88,49 @@ const headingOf = (v) => wrap360(Math.atan2(v.x, v.y) / DEG);
 
 // ----- the iOS compass ----------------------------------------------------------
 //
-// iOS gives alpha from an arbitrary zero, and the compass separately:
-// webkitCompassHeading, the heading of the phone's TOP EDGE. Held upright
-// to look through the camera, that edge points almost straight up — and as
-// the camera tips from below the horizon to above it, the edge passes the
-// vertical and its heading swaps to the opposite side, while the camera
-// turns only a degree or two. Taking the compass for the camera's heading
-// (alpha = 360 − compass, as the spec's flat-phone example has it) then
-// turns the whole world round by 180° at the horizon.
+// iOS gives alpha from an arbitrary zero (Core Motion's gyroscope and
+// accelerometer, no magnet), and the compass separately: webkitCompassHeading.
+// Held up to look through the camera — upright, sideways, tilted up at the
+// moon — that is the heading of the direction the CAMERA looks (the back of
+// the phone), not of its top edge: checked against the moon one December
+// night in 2026 (iPhone 14, iOS 26), the camera's heading kept one offset to the
+// gyroscope's frame in every pose, upright and sideways, while the top edge's
+// swung by a hundred degrees and more. So the offset is the camera's heading
+// in alpha's own frame (from all three angles, so whichever of the equivalent
+// Euler forms the browser reports, it is the same direction) minus the
+// compass. (Flatter than upright — lying on a table, or held up overhead —
+// iOS reads the top edge instead, as the Compass app does; the compass never
+// leads there, below, but a first reading taken there starts from the top
+// edge's.)
 //
-// So the offset is solved from the edge the compass actually measures: the
-// heading of the top edge in alpha's own frame (from all three angles, so
-// whichever of the equivalent Euler forms the browser reports, it is the
-// same edge) minus the compass. Looking below the horizon that is beyond
-// doubt — the top edge and the camera lean the same way. Elsewhere two
-// things are kept from it:
-//   - within a few degrees of upright the compass (from the phone's own
-//     motion fusion) and alpha may pass the vertical a moment apart, and
-//     some iPhones may give the camera's heading while the phone stands
-//     upright; so there, and whenever the camera looks above the horizon,
-//     an answer 180° from the offset in hand is that same offset seen from
-//     the other side, not a new one;
-//   - a real change (the compass recalibrated after a figure-8) must hold
-//     for a moment before the offset jumps to it — for longer where one
-//     reading is easily wrong.
-// The nearer upright, the less one reading moves the offset: the edge's
-// heading hangs on a sliver of its length there.
-const STEEP_HZ = 0.5;          // top edge within 30° of vertical: trusted less the steeper it stands
-const NEAR_HZ = 0.1;           // within 6° of vertical: which side it leans is in doubt
-const DEAD_HZ = 0.05;          // within 3° of vertical: it says nothing
-const SNAP_AFTER = 8;          // readings in a row that disagree before the offset jumps (about 0.15 s)…
-const SNAP_AFTER_TOUCHY = 60;  // …and near upright or looking up (about a second)
+// And the compass is good only near level. Far north the field dips steeply
+// (76° on the coast of Helgeland), the horizontal part a compass reads is a
+// quarter of it, and tilting the phone turns small errors into large ones:
+// that night it was within 2° held level, 2.5–3° low already 5° up, and 4–14°
+// low tilted 30–42° up at the moon, wandering. So the compass leads while the
+// camera is within LEVEL_DEG of the horizon, fading out by TILT_DEG; tilted
+// further — up at the sky, down at your feet — the gyroscope carries the
+// heading from the last level moment and the compass waits (that night the
+// view would have stayed within 4° of the moon for the whole minute, Align
+// doing nothing; it was up to 30° off). A first reading taken
+// tilted is only a start, put right at the first level one. A real change
+// (the compass recalibrated after a figure-8, a car beside you) must hold for
+// a moment before the offset jumps to it — and while Align holds the view to
+// what the camera saw (keepView), the view does not jump with it: the jump
+// is the compass's own, the gyroscope says the phone did not turn.
+const LEVEL_DEG = 5;           // the camera within this of the horizon: the compass leads in full
+const TILT_DEG = 15;           // tilted this far up or down: the compass waits, the gyroscope carries
+const SNAP_AFTER = 8;          // readings in a row that disagree before the offset jumps (about 0.15 s)
 const SNAP_DEG = 25;
+
+/** How much the compass counts with the camera `camEl` degrees above (or below) the horizon: 1 level, 0 tilted. */
+export function compassTrust(camEl) {
+  const a = Math.abs(camEl);
+  if (a <= LEVEL_DEG) return 1;
+  if (a >= TILT_DEG) return 0;
+  const t = (TILT_DEG - a) / (TILT_DEG - LEVEL_DEG);
+  return t * t * (3 - 2 * t);
+}
 
 const HOLD_GAP_MS = 2500;          // no reading for this long: let go (the reckoning may have restarted)
 const HOLD_MAX_MS = 30 * 60e3;     // the newest marker this old: let go (the gyroscope drifts)
@@ -125,40 +138,43 @@ const REL_FRESH_MS = 600;          // a gyroscope-only reading this recent is cu
 const MARKERS_KEPT = 12;
 
 /**
- * One compass reading folded into the offset (`state`: { offset, miss }).
- * alpha, beta, gamma in degrees as the event gives them; compass as
- * webkitCompassHeading. Returns the new offset, or the old one when the
- * reading says nothing.
+ * One compass reading folded into the offset (`state`: { offset, miss, trust,
+ * firm, jump }). alpha, beta, gamma in degrees as the event gives them;
+ * compass as webkitCompassHeading. Returns the new offset — the old one while
+ * the phone is tilted. state.trust: how much this reading counted (0–1);
+ * state.firm: the offset is from a level reading (not only a tilted start);
+ * state.jump: how far the offset jumped with this reading (0 mostly).
  */
 export function compassOffset(state, alpha, beta, gamma, compass) {
   const M = eulerToMat(alpha * DEG, beta * DEG, gamma * DEG);
-  const top = matVec(M, v3(0, 1, 0));
-  const hz = Math.hypot(top.x, top.y);                 // how far the top edge leans: 0 upright, 1 flat
-  const camUp = matVec(M, v3(0, 0, -1)).z > 0;         // the camera looks above the horizon
-  if (hz < DEAD_HZ && state.offset != null) return state.offset;
-  let off = angDiff(headingOf(top), compass);
+  const cam = matVec(M, v3(0, 0, -1));
+  const camEl = Math.atan2(cam.z, Math.hypot(cam.x, cam.y)) / DEG;
+  const trust = compassTrust(camEl);
+  state.trust = trust;
+  state.jump = 0;
   if (state.offset == null) {
-    state.offset = off;
+    // the first reading, however the phone is held: something to start from — tilted, put right at the first
+    // level reading (flatter than upright, iOS reads the top edge)
+    const ref = Math.abs(camEl) <= 45 ? headingOf(cam) : headingOf(matVec(M, v3(0, 1, 0)));
+    state.offset = wrap360(angDiff(ref, compass));
     state.miss = 0;
-    return off;
+    state.firm = trust >= 0.5;
+    return state.offset;
   }
-  let err = angDiff(off, state.offset);
-  const touchy = hz < NEAR_HZ || camUp;
-  if (touchy && Math.abs(err) > 90) {
-    off = wrap360(off + 180);                           // the same offset, from the other side of upright
-    err = angDiff(off, state.offset);
-  }
-  if (Math.abs(err) > SNAP_DEG) {
-    // A big change counts only once it holds — for longer where one reading is easily wrong.
-    state.miss = (state.miss ?? 0) + 1;
-    if (state.miss >= (touchy ? SNAP_AFTER_TOUCHY : SNAP_AFTER)) {
-      state.offset = off;
-      state.miss = 0;
-    }
+  if (trust <= 0) { state.miss = 0; return state.offset; }   // tilted: the gyroscope carries, the compass waits
+  const off = angDiff(headingOf(cam), compass);
+  const err = angDiff(off, state.offset);
+  if (!state.firm || Math.abs(err) > SNAP_DEG) {
+    // A start taken tilted gives way to the first level reading; a big change counts only once it holds.
+    const take = state.firm ? ++state.miss >= SNAP_AFTER : trust >= 0.5;
+    if (!take) return state.offset;
+    state.offset = wrap360(off);
+    state.miss = 0;
+    state.firm = true;
+    state.jump = err;
     return state.offset;
   }
   state.miss = 0;
-  const trust = Math.min(1, hz / STEEP_HZ);
   state.offset = wrap360(state.offset + err * 0.04 * trust * trust);
   return state.offset;
 }
@@ -177,13 +193,17 @@ export class OrientationTracker {
     this.absolute = false;   // heading trusted (compass-backed)
     this.alpha = 0; this.beta = 0; this.gamma = 0;
     this.alphaOffset = null; // iOS compass correction (compassOffset)
-    this._compass = { offset: null, miss: 0 };
+    this._compass = { offset: null, miss: 0, trust: 0, firm: false, jump: 0 };
+    // Following the compass while Align holds the view to what the camera saw (set by Align): a jump of the compass's
+    // own is not followed — kept here, the compass's jumps the view did not take (cleared on Reset, or a gap)
+    this.keepView = false;
+    this.jumpBias = 0;
     this.manualYaw = 0;      // user drag calibration, degrees
     this.manualPitch = 0;
-    // true: never held — the compass leads all the time, as in the iPhone's Compass app (no gyroscope drift);
-    // markers are still noted. The app sets it from Settings (on by default).
+    // true: never held — the compass leads (held about level) all the time, as in the iPhone's Compass app (no
+    // gyroscope drift); markers are still noted. The app sets it from Settings (on by default).
     this.followCompass = false;
-    this.compassRaw = null;      // the latest webkitCompassHeading (degrees from magnetic north, the top edge's)
+    this.compassRaw = null;      // the latest webkitCompassHeading (degrees from magnetic north, the camera's direction)
     this.compassAccuracy = null; // and how far off iOS says it may be (degrees; −1: no good), as the Compass app has them
     // Degrees east of true north at the observer's position. Compasses read
     // magnetic north; adding this turns the reading into a true bearing,
@@ -235,10 +255,12 @@ export class OrientationTracker {
   _onEvent(e) {
     if (e.alpha == null || e.beta == null || e.gamma == null) return;
     const now = this._now();
+    const gap = this._lastAt != null && now - this._lastAt > HOLD_GAP_MS;
+    if (gap) this.jumpBias = 0;                // the reckoning may have restarted: the compass's jumps are its zero's
     if (this.held) {
       const newest = this.markers[this.markers.length - 1];
       const relGone = this._heldBase === 'rel' && (!this._rel || now - this._rel.at > HOLD_GAP_MS);
-      if ((this._lastAt != null && now - this._lastAt > HOLD_GAP_MS) || relGone) this.release('gap');
+      if (gap || relGone) this.release('gap');
       else if (newest && now - newest.at > HOLD_MAX_MS) this.release('old');
     }
     this._lastAt = now;
@@ -253,7 +275,9 @@ export class OrientationTracker {
       if (e.webkitCompassAccuracy == null || e.webkitCompassAccuracy >= 0) {
         // the compass keeps its own count; while held it does not move the view
         const off = compassOffset(this._compass, e.alpha, e.beta, e.gamma, compass);
-        if (!this.held || this.alphaOffset == null) this.alphaOffset = off;
+        // a jump of the compass's own, while Align holds the view to what the camera saw: the view stays
+        if (this._compass.jump && this.keepView && this.alphaOffset != null) this.jumpBias = angDiff(this.jumpBias - this._compass.jump, 0);
+        if (!this.held || this.alphaOffset == null) this.alphaOffset = off + this.jumpBias;
         this.absolute = true;
       }
     } else if (this._eventName === 'deviceorientationabsolute' || e.absolute === true) {
@@ -299,15 +323,25 @@ export class OrientationTracker {
     return this.markers.length;
   }
 
+  /**
+   * Is the compass leading now (iOS: the phone near level), or waiting while the gyroscope carries the heading
+   * (tilted up or down)? 0–1; 1 where there is no separate compass (Android's absolute stream).
+   */
+  compassWeight() {
+    return this._compass.offset == null ? 1 : this._compass.trust;
+  }
+
   /** Let go: the compass leads again (Reset, a gap in the readings, or old markers). */
   release(reason = 'reset') {
     this.held = false;
     this.markers = [];
     this.releasedBecause = reason;
+    if (reason === 'reset') this.jumpBias = 0;   // the compass leads as it is
   }
 
   /** Follow the compass all the time (true), or hold to markers (false). Turned on while held: let go. */
   setFollowCompass(on) {
+    if (this.followCompass !== !!on) this.jumpBias = 0;
     this.followCompass = !!on;
     if (this.followCompass && this.held) this.release('compass');
   }

@@ -1542,6 +1542,56 @@ try {
     `the compass pulled 6° by a magnet: nothing is held, the view turns with the compass (${turnedBy.toFixed(1)}°) — as the iPhone’s Compass app would show it${Math.abs(Math.abs(turnedBy) - 6) < 1 ? '' : ` ${JSON.stringify({ viewBefore, pulledView })}`}`);
   await inApp(arPage, () => { window.__pull = 0; window.__truth.yaw = 0; window.__skylinear.resetAlignment(); });
 
+  // Following the compass at night, the moon in the picture. The sky model calls the whole sky land, as it nearly did
+  // one dark night (just under the moon in 9 of 11 pictures): a moon well over the terrain is taken all the same.
+  // Align aligns to it by itself — 4° from the compass, within the band — looks for it several times a second while
+  // it is followed, and the readout says the moon leads. The compass then wandering 3° (a magnet; tilted, the
+  // compass's own error) does not take the view off the moon: Align takes the wander out at once.
+  const facing3 = await inApp(arPage, () => window.__pose.alpha);
+  await inApp(arPage, () => {
+    const S = window.__skylinear;
+    S.align.now = () => new Date('2026-12-20T00:45:00Z');
+    window.__night = { lampDeg: 0 };
+    window.__truth.yaw = 4;
+    S.align.skyModel = (img) => new Float32Array(img.width * img.height).fill(0.08);   // land, surely, everywhere
+    S.resetAlignment();
+  });
+  await faceMoon(4);
+  const moonLed = await arPage.waitForFunction(() => {
+    const S = window.__skylinear, t = S.app.tracker, f = S.align.sky?.fix, sub = document.getElementById('roSub').textContent;
+    return Math.abs(t.manualYaw - 4) < 0.3 && f?.kind === 'moon' && /moon leads/.test(sub) ? { yaw: t.manualYaw, by: S.align.held.by, sub } : false;
+  }, null, { timeout: 30000 }).then(h => h.jsonValue()).catch(() => null);
+  const looks0 = await inApp(arPage, () => window.__skylinear.align.skyLooks ?? 0);
+  await arPage.waitForTimeout(2000);
+  const looksPerS = ((await inApp(arPage, () => window.__skylinear.align.skyLooks ?? 0)) - looks0) / 2;
+  ok(moonLed && !moonLed.by && looksPerS >= 3,
+    `at night, following the compass, the sky model calling the sky land: Align aligns to the moon by itself (${moonLed?.yaw?.toFixed(2)}°, truly 4°), looks for it ${looksPerS.toFixed(1)} times a second, and the readout says so — “${moonLed?.sub?.split('·').pop().trim() ?? 'not aligned'}”`);
+  await arPage.waitForTimeout(800);
+  const onMoon = await inApp(arPage, () => ({ heading: window.__skylinear.app.lastResult.heading, yaw: window.__skylinear.app.tracker.manualYaw }));
+  const pulledAt = Date.now();
+  await inApp(arPage, () => { window.__pull = 3; });
+  const keptOn = await arPage.waitForFunction((v) => {
+    const S = window.__skylinear, d = ((S.app.lastResult.heading - v.heading + 540) % 360) - 180, dy = S.app.tracker.manualYaw - v.yaw;
+    return Math.abs(d) < 0.25 && Math.abs(Math.abs(dy) - 3) < 0.3 ? { d, dy } : false;
+  }, onMoon, { polling: 50, timeout: 8000 }).then(h => h.jsonValue()).catch(() => null);
+  const keptMs = Date.now() - pulledAt;
+  if (!keptOn) {
+    console.log(await inApp(arPage, () => {
+      const S = window.__skylinear, t = S.app.tracker;
+      return JSON.stringify({ heading: S.app.lastResult.heading, yaw: t.manualYaw, held: S.align.held, fix: S.align.sky?.fix ? { turn: S.align.sky.fix.turnDeg, sigma: S.align.sky.fix.sigmaDeg } : null,
+        bodies: S.align.sky?.bodies?.map(b => ({ kind: b.kind, why: b.why, clear: b.clearDeg })), ask: !!S.align.skyAsk, last: S.align.last?.reason, wide: S.align.last?.wide,
+        auto: document.getElementById('btnAlign').dataset.auto, sub: document.getElementById('roSub').textContent,
+        toasts: [...document.querySelectorAll('#toasts .toast')].map(x => x.textContent) });
+    }));
+  }
+  ok(keptOn, `the compass wandering 3° then: the moon leads — Align takes the wander out (${keptOn ? keptOn.dy.toFixed(2) : '?'}°) and the view is back on the moon within ${(keptMs / 1000).toFixed(1)} s (${keptOn ? keptOn.d.toFixed(2) : '?'}° from where it was)`);
+  await inApp(arPage, (a) => {
+    const S = window.__skylinear;
+    window.__pull = 0; window.__night = null; window.__truth.yaw = 0; window.__pose.alpha = a;
+    S.align.skyModel = null; S.align.now = null;
+    S.resetAlignment();
+  }, facing3);
+
   // Settings → Testing: the version running, and a clean test — the app's saved copy cleared (terrain kept), the
   // page loaded again, Align's test settings on, kept corrections forgotten, frames collected
   const version = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')).version;

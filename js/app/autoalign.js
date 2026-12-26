@@ -122,7 +122,14 @@ const CIRCLE = { scales: [1, 0.92, 1.08, 0.85, 1.17], afterMisses: 3, everyMs: 1
 // said counts; how long a "possible moon" stays offered, and after how long it is said in a toast too.
 // Aligned to the sun or moon, the view is held on it while it is in the picture; not seen for holdMs (turned away,
 // behind a cloud), the contour lines are trusted again (the gyroscope drifts), and it is used again once back.
-const SKY = { lockedYawDeg: 1.5, unlockedTiltDeg: 2.5, lockedTiltDeg: 1.2, nearDeg: 30, sureMs: 10000, keepMs: 30000, glowKeepMs: 60000, glowAgainMs: 20000, askMs: 8000, tellMs: 4000, holdMs: 6000 };
+// Followed — in the picture, and aligned to or moving the view within keepMs — it leads: it is looked for every
+// trackMs, between the looks at the skyline, with the phone only roughly still (turning less than trackRate °/s; a
+// sighting weighed less the faster the phone turns, the picture lagging the motion sensors by about lagS). At night
+// (the sun darkSunEl under the horizon or more), a moon darkClearDeg or more over the terrain is taken without the
+// camera's line or the sky model saying there is sky under it: in the dark neither sees the sky round the moon (one
+// night the model took the sky just under the moon for land in 9 of 11 pictures, and Align saw the moon in 3).
+const SKY = { lockedYawDeg: 1.5, unlockedTiltDeg: 2.5, lockedTiltDeg: 1.2, nearDeg: 30, sureMs: 10000, keepMs: 30000, glowKeepMs: 60000, glowAgainMs: 20000, askMs: 8000, tellMs: 4000, holdMs: 6000,
+  trackMs: 250, trackRate: 20, lagS: 0.08, darkSunEl: -6, darkClearDeg: 5 };
 // Following the phone's compass (Settings → Camera and compass → Follow the phone's compass, on by default): the
 // view turns with the compass all the time, as the iPhone's Compass app does — nothing is held, nothing drifts, no
 // correction from an earlier session is brought back. Align by itself then only fine-tunes it, within a band round
@@ -147,6 +154,9 @@ const yawF = new AlignFilter({ q: 0.02, agree: 0.8, initCount: 3 });
 const pitchF = new AlignFilter({ q: 0.01, agree: 0.6 });
 let anchor = null;               // { yaw, pitch, at, src, disagree, told }: where the hand (or the Align button) put the view
 let timer = 0, lastAt = 0, lastSensor = null, steadySince = 0, lastLock = 0, announced = false, busy = false;
+let rateNow = 0;                 // how fast the phone turns now (°/s, steady())
+let predictAt = 0;               // when the filters were last brought up to date (predictTo)
+let lastSkyAt = 0;               // when the sun or moon followed was last looked for between the looks (tick)
 let misses = 0;                  // pictures in a row the near look could not match: three, and it looks wide again
 let wideMisses = 0;              // wide looks in a row that saw the skyline but fitted it nowhere: three, and it looks all the way round
 let job = null, lastJobAt = -1e9;   // the search all the way round under way (one scale a look), and when the last began
@@ -154,6 +164,7 @@ let skySeen = null;              // the sun or moon seen lately, as a compass co
 let skyAsk = null;               // a sun or moon not taken by itself, offered to tap: { kind, at, since, told, items: [{ az, el, r, zYaw, zPitch }] }
 let skyHeld = null;              // the view was aligned to this sun or moon ('sun' | 'moon'), held on it until it left the picture
 const skyFoundAt = { sun: 0, moon: 0 };   // when each was last found in the picture
+const skyTookAt = { sun: -1e9, moon: -1e9 };   // and when a sighting of it last moved the view
 let skyAskToldAt = -1e9;          // when a "possible moon" was last said in a toast
 let glowSeen = null, glowOff = 0;   // the glow seen plainly lately (its two corrections), and when it last disagreed with the hold
 let recalled = false, keptAt = -1e9;  // the correction kept for where you stand: looked up once a session; last saved
@@ -437,9 +448,11 @@ function measure(wide, { near = 4, reach = null } = {}) {
 function lookAtSky(img, basis, focal, vw, vh, ppd, line, mask) {
   if (!app.pos || settings.sunMoon === false) return null;
   const now = skyNow(), W = img.width, out = { bodies: [], fix: null, glow: null };
+  alignHooks.skyLooks = (alignHooks.skyLooks ?? 0) + 1;      // (how often the sky is looked at: for the tests)
   // (put by hand, the view is yours, not Align's: the sky is looked for everywhere, to offer what disagrees)
   const sure = yawF.locked && anchor?.src !== 'hand' && performance.now() - lastLock < SKY.sureMs;
-  const yawWin = Math.max(SKY.lockedYawDeg, 4 * yawF.sigma + 1);
+  // (following the compass, the view moves with the compass's own wander between looks: a few degrees either way)
+  const yawWin = Math.max(SKY.lockedYawDeg, 4 * yawF.sigma + 1, leads() ? ANCHOR.compassReachDeg + 1 : 0);
   const tiltWin = sure && pitchF.locked ? SKY.lockedTiltDeg : SKY.unlockedTiltDeg;
   for (const kind of ['sun', 'moon']) {
     const body = bodyNow(kind, now, app.pos.lat, app.pos.lon);
@@ -458,7 +471,9 @@ function lookAtSky(img, basis, focal, vw, vh, ppd, line, mask) {
     if (!pred) { rec.why = 'behind'; continue; }
     rec.pred = { x: Math.round(pred.x * 10) / 10, y: Math.round(pred.y * 10) / 10 };
     const atHeight = (x, y) => Math.abs(fromPicture(basis, focal, vw, vh, W, x, y).el - body.el) <= tiltWin;
-    const det = findDisc(img, { kind, pred, winX, winY, ppd, line, mask, accept: atHeight });
+    // at night, a moon well over the terrain: neither the camera's line nor the sky model can say it is on land
+    const free = kind === 'moon' && out.bodies[0].el <= SKY.darkSunEl && rec.clearDeg >= SKY.darkClearDeg;
+    const det = findDisc(img, { kind, pred, winX, winY, ppd, line: free ? null : line, mask: free ? null : mask, accept: atHeight });
     rec.why = det.found ? null : det.why;
     // two alike at its height (the moon and a lamp): which one is for you to say
     if (det.why === 'ambiguous') {
@@ -997,9 +1012,60 @@ function steady(now) {
   const dt = Math.max(0.05, (now - prev.at) / 1000);
   const ang = (a, b) => Math.acos(clamp(a.x * b.x + a.y * b.y + a.z * b.z, -1, 1)) / DEG;
   const rate = (ang(cur.f, prev.f) + ang(cur.u, prev.u)) / dt;
+  rateNow = rate;
   if (rate > 12) { steadySince = 0; return false; }
   if (!steadySince) steadySince = now;
   return now - steadySince > 300;
+}
+
+/** The filters brought up to now (the compass's error may have wandered since the last look). */
+function predictTo(now) {
+  const dt = Math.max(0, (now - predictAt) / 1000);
+  predictAt = now;
+  yawF.predict(dt); pitchF.predict(dt);
+}
+
+/** Verdicts by which a sighting of the sun or moon moved the view. */
+const TOOK = ['init', 'accept', 'reset', 'verified', 'again'];
+
+/**
+ * The sun or moon followed now — in the picture (seen within holdMs), and the view aligned to it or moved by a
+ * sighting of it within keepMs: 'sun' | 'moon', or null. It leads while followed: looked for several times a second
+ * (tick), also while a few sightings are set aside (the compass moved: three alike, and the view follows them).
+ */
+function skyLive(now = performance.now()) {
+  for (const kind of ['moon', 'sun']) {
+    if (now - skyFoundAt[kind] < SKY.holdMs && (anchor?.src === kind || now - skyTookAt[kind] < SKY.keepMs)) return kind;
+  }
+  return null;
+}
+
+/**
+ * The sun or moon followed (skyLive): looked for between the looks at the skyline, every trackMs, the phone only
+ * roughly still — so the view stays on it while the hand wobbles and the gyroscope drifts. True if it looked.
+ */
+function followSky(now) {
+  if (!skyLive(now) || rateNow > SKY.trackRate || now - lastSkyAt < SKY.trackMs) return false;
+  lastSkyAt = now;
+  busy = true;
+  let rs = null;
+  try { predictTo(now); rs = measureSky(); } catch (e) { console.warn('[SkylineAR] align: the sun and the moon', e); }
+  busy = false;
+  let verdict = 'none';
+  try { if (rs?.sky) verdict = useSky(rs, now); } catch (e) { console.warn('[SkylineAR] align: the sun and the moon', e); }
+  if (yawF.locked && TOOK.includes(verdict)) { lastLock = now; setState('locked'); }
+  return true;
+}
+
+/**
+ * What leads the view now, following the compass (for the readout): 'moon' or 'sun' (followed by Align), 'gyro' (the
+ * phone tilted: the gyroscope carries it, the compass waits), or 'compass'. Null when the compass does not lead.
+ */
+export function viewLead() {
+  const t = app.tracker;
+  if (!leads() || !(t instanceof OrientationTracker)) return null;
+  const sky = settings.autoAlign !== false && usable() ? skyLive() : null;
+  return sky ?? (t.compassWeight() <= 0 ? 'gyro' : 'compass');
 }
 
 /** The sky model on or off as Settings say; when on, the whole camera picture for it now and then. */
@@ -1062,6 +1128,9 @@ onMask((m) => {
 
 function tick() {
   const now = performance.now();
+  // following the compass while the view is aligned to what the camera saw: a jump of the compass's own (a magnet
+  // passed, a tilted start put right) does not move it (sensors.js)
+  if (app.tracker instanceof OrientationTracker) app.tracker.keepView = leads() && (!!anchor || yawF.locked);
   // the sky model reads the camera whenever the camera view is up — for the Align button too, Align by itself off;
   // and the view starts from the correction kept for where you stand
   if (usable()) {
@@ -1119,13 +1188,15 @@ function tick() {
   }
   const isSteady = steady(now);
   const every = yawF.locked && yawF.out.length === 0 ? 1000 : 500;
-  if (!isSteady || busy || now - lastAt < every) {
+  const due = isSteady && !busy && now - lastAt >= every;
+  // the sun or moon followed: looked for several times a second between the looks (the moon leads while it is seen)
+  if (!due && !busy && followSky(now)) return;
+  if (!due) {
     if (!yawF.locked) setState('searching');
     return;
   }
-  const dt = (now - lastAt) / 1000;
   lastAt = now;
-  yawF.predict(dt); pitchF.predict(dt);
+  predictTo(now);
   // put right by hand: near, a little either way — and now and then wide, only to tell whether the camera sees
   // the skyline clearly elsewhere; locked and agreeing: near; otherwise — or after three misses near — wide (the puzzle)
   const peek = !!anchor && now - (anchor.peekAt ?? anchor.at) >= ANCHOR.peekEveryMs;
@@ -1246,7 +1317,8 @@ function useSky(r, now) {
   if (!sky.fix && twin) offerSky(twin.kind, twin.alts.map(a => ({ az: a.seenAz, el: a.seenEl, r: a.dDeg / 2, zYaw: r.yaw0 - a.turnDeg, zPitch: r.pitch0 + a.tiltDeg })), now, true);
   const f = sky.fix;
   if (!f) return 'none';
-  const z = r.yaw0 - f.turnDeg, zp = r.pitch0 + f.tiltDeg, v = f.sigmaDeg ** 2;
+  // (the picture lags the motion sensors a little: turning, where it was seen is that much less sure)
+  const z = r.yaw0 - f.turnDeg, zp = r.pitch0 + f.tiltDeg, v = f.sigmaDeg ** 2 + (rateNow * SKY.lagS) ** 2;
   skyFoundAt[f.kind] = now;
   const again = skySeen && now - skySeen.at < SKY.keepMs && skySeen.kind === f.kind && Math.abs(wrap180(z - skySeen.zYaw)) <= 1;
   skySeen = { kind: f.kind, zYaw: z, zPitch: zp, varYaw: v, at: now, n: again ? skySeen.n + 1 : 1, offDeg: wrap180(z - (yawF.x ?? app.tracker.manualYaw)) };
@@ -1257,15 +1329,17 @@ function useSky(r, now) {
     // Farther, it may be a lamp or a reflection at its height: only if the skyline agrees with it there (and,
     // following the compass, only within the band); else it is offered — "possible moon found", yours to say.
     near: Math.abs(f.turnDeg) <= SKY.nearDeg && inBand(z) };
-  if (anchor) return skySeen.verdict = skyHeldBy(fx);
-  if (skyHeld === f.kind && fx.near && yawF.locked && !yawF.inGate(z, v)) {
+  let verdict;
+  if (anchor) verdict = skyHeldBy(fx);
+  else if (skyHeld === f.kind && fx.near && yawF.locked && !yawF.inGate(z, v)) {
     // aligned to it before, and back in the picture away from where the view drifted to (the contour lines led
     // meanwhile): aligned to it again, once seen twice alike
-    skySeen.verdict = fx.again ? 'again' : 'wait';
+    verdict = fx.again ? 'again' : 'wait';
     if (fx.again) takeSky(f.kind, z, zp, 'again');
-    return skySeen.verdict;
-  }
-  return skySeen.verdict = skyFree(r, fx);
+  } else verdict = skyFree(r, fx);
+  skySeen.verdict = verdict;
+  if (TOOK.includes(verdict)) skyTookAt[f.kind] = now;
+  return verdict;
 }
 
 /** The glow seen plainly (glowCue): noted; held across it twice in a while (no anchor), the view is looked for all round. True then. */
@@ -1466,9 +1540,9 @@ export function resetAutoAlign() {
   // following the compass: the band round what the view is corrected by now (after Reset, the compass itself)
   bandBase = app.tracker?.manualYaw ?? 0; outside.length = 0; bandToldAt = -1e9;
   syncBand();
-  lastAt = 0; lastSensor = null; steadySince = 0; lastLock = 0; misses = 0;
+  lastAt = 0; lastSensor = null; steadySince = 0; lastLock = 0; misses = 0; lastSkyAt = 0; predictAt = 0; rateNow = 0;
   wideMisses = 0; job = null; lastJobAt = -1e9;
-  skySeen = null; glowSeen = null; glowOff = 0; skyHeld = null; skyAskToldAt = -1e9;
+  skySeen = null; glowSeen = null; glowOff = 0; skyHeld = null; skyAskToldAt = -1e9; skyTookAt.sun = skyTookAt.moon = -1e9;
   clearSkyAsk();
   fovSeen.length = 0; placeSeen.length = 0;
   setState(settings.autoAlign === false ? 'off' : 'searching');
@@ -1631,10 +1705,11 @@ export function frameRecord({ look = false } = {}) {
   });
   const t = app.tracker;
   const doc = {
-    kind: 'skylinear-align-frame', version: 7, at: new Date().toISOString(),
+    kind: 'skylinear-align-frame', version: 8, at: new Date().toISOString(),
     app: { version: APP_VERSION, autoAlign: settings.autoAlign !== false, autoScale: settings.autoScale !== false, aiSky: !!settings.aiSky,
       showAlignSeen: !!settings.showAlignSeen, outlines: settings.outlines !== false, terrainOver: !!settings.terrainOver,
-      sunMoon: settings.sunMoon !== false, noGps: !!settings.noGps, compassLeads: leads(), band: band(), anchored: anchor?.src ?? null, locked: yawF.locked, waiting },
+      sunMoon: settings.sunMoon !== false, noGps: !!settings.noGps, compassLeads: leads(), band: band(), anchored: anchor?.src ?? null, locked: yawF.locked, waiting,
+      lead: viewLead(), skyLive: skyLive() },
     sees: seesNow() ? (({ mountains, low, high, near, unsure, none, sure, sees: yes, at }) => ({ mountains: r3(mountains), low: r3(low), high: r3(high),
       near: r3(near), unsure: r3(unsure), none: r3(none), sure: r3(sure), sees: yes, age: Math.round(performance.now() - at) }))(seesNow()) : null,
     position: app.pos, view: { width: vw, height: vh, vFovDeg: settings.vFovDeg, zoom: app.zoom || 1, focal, autoScale: settings.autoScale !== false,
@@ -1646,6 +1721,9 @@ export function frameRecord({ look = false } = {}) {
       // the phone's own compass as it came (iOS: the Compass app's heading, from magnetic north, and how far off iOS
       // says it may be)
       compass: t.compassRaw, compassAccuracy: t.compassAccuracy, followCompass: !!t.followCompass,
+      // how much the compass counts now (1 about level, 0 tilted: the gyroscope carries), whether its offset is from a
+      // level reading, and the jumps of its own the view did not take while Align held it to what the camera saw
+      compassWeight: t.compassWeight(), compassFirm: !!t._compass?.firm, jumpBias: t.jumpBias, keepView: !!t.keepView,
       held: t.held, markers: t.markers.map(m => ({ src: m.src, heading: m.heading, ageS: Math.round((performance.now() - m.at) / 1000) })),
       compassDisagreeDeg: t.compassDisagreement(),
       gpsFix: app.gpsFix ?? null, gpsAccuracy: app.gpsAccuracy ?? null, eyeNudgeM: app.eyeNudge ?? 0,

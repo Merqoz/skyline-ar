@@ -16,6 +16,16 @@ const WATER_SWITCHES = [
 
 const $ = (id) => document.getElementById(id);
 
+/**
+ * Following the compass, what leads the view, for the readout: the moon or the sun Align follows, the gyroscope while
+ * the phone is tilted ('gyro': the compass waits), or the compass and how far off the phone says it may be. Or null.
+ */
+function leadText(lead, compassAcc) {
+  if (lead === 'moon' || lead === 'sun') return `<b>${lead}</b> leads`;
+  if (lead === 'gyro') return 'compass <b>waits</b>';
+  return Number.isFinite(compassAcc) && compassAcc > 0 ? `compass ±<b>${Math.round(compassAcc)}°</b>` : null;
+}
+
 export class UI {
   constructor() {
     this.el = {
@@ -253,7 +263,7 @@ export class UI {
    * The instrument readout, top left: where you are aiming in large figures,
    * and the circumstances underneath.
    */
-  readout({ heading, pitch, ground, altitude, gps, busy, marks = 0, compassAcc = null }) {
+  readout({ heading, pitch, ground, altitude, gps, busy, marks = 0, compassAcc = null, lead = null }) {
     if (heading != null) {
       this.el.roHeading.textContent = `${String(Math.round(heading) % 360).padStart(3, '0')}°`;
       this.el.roCard.textContent = cardinal(heading);
@@ -263,13 +273,13 @@ export class UI {
     if (ground != null) bits.push(`ground <b>${fmtElev(ground)}</b>`);
     if (altitude > 5) bits.push(`up <b>${Math.round(altitude)} m</b>`);
     if (pitch != null) bits.push(`tilt <b>${pitch >= 0 ? '+' : '−'}${Math.abs(pitch).toFixed(0)}°</b>`);
-    // held to known markers (the compass no longer moves the view): how many — or, following the compass, how far
-    // off the phone says its compass may be — in place of a good GPS fix's accuracy (there is room for one of them
-    // on a phone; a poor fix still shows)
-    const acc = Number.isFinite(compassAcc) && compassAcc > 0 ? compassAcc : null;
-    if (gps != null && !((marks > 0 || acc != null) && gps <= 15)) bits.push(`gps ±${Math.round(gps)} m`);
+    // held to known markers (the compass no longer moves the view): how many — or, following the compass, what leads
+    // the view (leadText) — in place of a good GPS fix's accuracy (there is room for one of them on a phone; a poor
+    // fix still shows)
+    const led = leadText(lead, compassAcc);
+    if (gps != null && !((marks > 0 || led) && gps <= 15)) bits.push(`gps ±${Math.round(gps)} m`);
     if (marks > 0) bits.push(`<b>${marks}</b> mark${marks > 1 ? 's' : ''}`);
-    else if (acc != null) bits.push(`compass ±<b>${Math.round(acc)}°</b>`);
+    else if (led) bits.push(led);
     this.el.roSub.innerHTML = bits.join(' · ');
   }
 
