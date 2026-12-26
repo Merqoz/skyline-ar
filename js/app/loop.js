@@ -13,7 +13,7 @@ import { updateAim } from './cards.js';
 import { drawMap } from './bigmap.js';
 import { lineBehind } from './wholepath.js';
 import { drawCompass } from './compassui.js';
-import { easeAlign } from './autoalign.js';
+import { easeAlign, viewLead } from './autoalign.js';
 import { placeLens } from './lens.js';
 
 // Render-on-change: the loop only redraws when the view moved or something
@@ -124,6 +124,7 @@ export function startLoop() {
         busy: app.busy,
         marks: app.mode === 'ar' && app.tracker?.held ? app.tracker.markers.length : 0,
         compassAcc: app.mode === 'ar' && app.tracker?.followCompass ? app.tracker.compassAccuracy : null,
+        lead: app.mode === 'ar' && app.tracker?.followCompass ? viewLead() : null,
       });
     }
     app.raf = requestAnimationFrame(frame);

@@ -21,7 +21,7 @@
 // duplicated from js/config.js — keep them in sync.
 // ---------------------------------------------------------------------------
 
-const SHELL_CACHE = 'skylinear-shell-v45';  // bumped for the northern lights in the 3D view (1.47.0)
+const SHELL_CACHE = 'skylinear-shell-v46';  // bumped for the compass where the camera looks, and the moon leading (1.48.0)
 const TILE_CACHE = 'skylinear-tiles-v1';   // = TILE_CACHE_NAME in js/config.js
 const TILE_LIMIT = 1200;                   // ≈ 60–90 MB of terrain on disk
 

@@ -88,7 +88,7 @@ skyline-ar/
 │   ├── photoview.js        the photo-like 3D view: a WebGL2 shader over the horizon's own ray samples; see-through over the camera too
 │   ├── compasstape.js      the compass at the top, in four styles: tape, glass, large figures, dial
 │   ├── daybar.js           the day at the bottom in four looks: Sky, Ridges (the sun against the mountains in its way), Light (blue and golden hours), Slim
-│   ├── sensors.js          device orientation → camera basis, the iPhone's compass (followed all the time, or held to the gyroscope at known markers), GPS
+│   ├── sensors.js          device orientation → camera basis, the iPhone's compass (where the camera looks; followed about level, the gyroscope carrying the view tilted — or held to the gyroscope at known markers), GPS
 │   ├── camera.js           rear camera stream; zoom (the picture enlarged); the plain 1× camera preferred
 │   ├── device.js           the phone and its cameras as far as a page can tell: model or iPhone guess, lenses, the camera in use
 │   ├── align.js            Align: the camera frame, the drawn skyline per column, where each column looks, the filter Align by itself keeps
@@ -134,7 +134,7 @@ skyline-ar/
 │   └── maplibre/           MapLibre GL JS 6.21 (BSD-3), loaded with the big map
 └── test/
     ├── geomagnetic.test.mjs  official NOAA WMM test values, 21 checks
-    ├── sensors.test.mjs      the iPhone's compass made up from known poses: across the horizon, either Euler form, landscape, a shaky compass, a real change; known markers holding the view to the gyroscope past a magnet, on iPhone and Android, and letting go; following the compass instead — the gyroscope's drift gone, a magnet shown as the Compass app would, iOS's accuracy kept; where the phone points now, for Align, while the drawing catches up, 40 checks
+    ├── sensors.test.mjs      the iPhone's compass made up from known poses as iOS reads it (where the camera looks): across the horizon, either Euler form, rolled, landscape, a wobbling compass; led only about level — tilted up at the moon with the compass 15° out, the gyroscope carries the view; a start tilted or lying flat; a real change, and a car's jump not followed while Align holds the view; known markers holding the view to the gyroscope past a magnet, on iPhone and Android, and letting go; following the compass instead — the gyroscope's drift gone, a magnet shown as the Compass app would, iOS's accuracy kept; where the phone points now, for Align, while the drawing catches up, 56 checks
     ├── sun.test.mjs          solar geometry from first principles, 31 checks
     ├── poi.test.mjs          points of interest, delete all and its undo, 43 checks
     ├── engine.test.mjs       86 checks on the horizon engine
@@ -204,7 +204,9 @@ skyline-ar/
                               away and aligns to it again after the gyroscope drifted; then following the phone's compass (the
                               default): nothing held, no kept correction brought back, a compass 6° out fine-tuned by
                               itself, 25° out left with the compass and told about (⌖ aligns there), a magnet's pull
-                              shown as the Compass app would; the northern lights in the 3D view from a stand-in NOAA
+                              shown as the Compass app would; at night, the sky model calling the sky land, the moon
+                              taken all the same, followed four times a second («moon leads»), and the view kept on it
+                              when the compass wanders 3°; the northern lights in the 3D view from a stand-in NOAA
                               forecast — a band low in the north, named and pointed to from the edge, green in the sky
                               behind the terrain, nothing at noon, nothing over the camera; islands on a second coast: main ones, one named where it is
                               seen, the crosshair on its slope, every island on a switch
@@ -515,6 +517,32 @@ calibration state). That's why every app like this needs a nudge:
   started from a correction kept from an earlier wrong match (87°), and
   could move the view 45° or more by itself on a wrong match. Switched off,
   the app works as before (the next two points).
+- **Tilted, the gyroscope carries the view** (1.48). On an iPhone the
+  compass gives the heading of the direction the camera looks — the back of
+  the phone — whenever the phone is more upright than flat: upright,
+  sideways, tilted up at the moon. Checked against the moon one night, the
+  camera's heading kept one offset to the phone's own reckoning in every
+  pose, while the top edge's (what the app had read, with a patch for its
+  flip near upright that a few degrees of roll threw out by 10°) swung by a
+  hundred degrees and more. And far north the compass is good only about
+  level: the field dips 76° on the Helgeland coast, a compass reads only
+  the quarter of it that lies level, and tilting the phone makes small
+  errors large — that night it was within 2° held level, 2.5–3° low already
+  5° up, and 4–14° low tilted 30–42° up at the moon, wandering. So the
+  compass now leads while the camera is within 5° of level, less and less
+  to 15°; tilted further — up at the sky, down at your feet — the gyroscope
+  carries the view from the last level moment and the compass waits (the
+  line under the compass says "compass waits"). A correction Align makes
+  with the phone tilted up is then a correction to the level compass, and
+  still right when you lower the phone: that night the app carried one
+  learned tilted up to the level view, 26–30° off. Replayed on that night's
+  27 frames, the view would have stayed within 4° of the moon throughout,
+  with Align doing nothing. A first reading taken tilted is only a start,
+  put right at the first level one; and while Align holds the view to what
+  the camera saw, a jump of the compass's own — a car parked beside you, a
+  recalibration — no longer moves it: the gyroscope says the phone did not
+  turn. (On Android, Android itself combines the compass with the
+  gyroscope: unchanged.)
 - **Align by itself** (on unless you switch it off: Settings → Camera and
   compass). In the camera view, while you hold the phone still, the app
   reads the camera picture about twice a second, finds the line between sky
@@ -741,6 +769,22 @@ calibration state). That's why every app like this needs a nudge:
   saying the compass was out by 26.8° ± 0.6°: offered from the fifth picture,
   12 seconds in; and after a Reset (without the wrong correction kept) 27°
   is near enough to be taken by itself.
+- **The moon leads while it is in the picture** (1.48). A Christmas night
+  in complete darkness: the moon was in 11 of the 27 saved pictures, but
+  Align saw it in three or four. The sky model, made from daylight
+  pictures, called the dark sky just under the moon land in 9 of the 11,
+  and the moon was turned down as standing on land. At night (the sun 6° or
+  more under the horizon) a moon 5° or more over the terrain is now looked
+  for without the camera's line or the sky model having a say. Once it has
+  moved the view, or you tapped it, Align follows it: it looks for it four
+  times a second a few degrees round where it should be — between the
+  slower looks at the skyline, with the phone only roughly still (a
+  sighting counts for less the faster the phone turns) — and the line under
+  the compass says "moon leads". With the compass waiting while the phone
+  is tilted up at it (above), the view stays on the moon; when the compass
+  wanders — a magnet, the phone lowered — Align takes the wander out within
+  a second or two. Out of the picture for six seconds, the moon is let go
+  as before. The sun is followed the same way.
 - **Zoomed in, Align still reads the whole picture the camera takes** —
   every look, near or wide. The zoom only blows the same video up: no more
   detail, only softer, and at 4× a blur in which window bars, a lamp and
@@ -2200,8 +2244,9 @@ that go in with the photos.
 | The view turned a little by itself | That is Align by itself correcting the compass from the skyline the camera sees. Switch it off in Settings → Camera and compass if you prefer to align by hand. |
 | The lines' scale changed by itself ("Lines scaled to the skyline") | Auto scale is on: Align by itself measured how wide the camera really sees from the skyline over several views. Scale by hand (the ruler beside Auto scale) to keep your own — that turns Auto scale off until you tap it again. |
 | "The hills close by fit best seen from 6 m east of the GPS fix" | GPS (or the terrain under you) was off by a few metres, which turns a hill a few hundred metres away by a degree or more; the view is now drawn from where the hills say you are. Reset (Settings → Alignment, or a double-tap) goes back to the GPS fix; walking 50 m on starts afresh. |
+| "compass waits" under the compass | The phone is tilted more than 15° up or down. Far north the compass is out there (the earth's field dips steeply), so the gyroscope carries the view from the last moment the phone was about level; hold it level a moment and the compass leads again. While the moon or the sun is in the picture and Align follows it, it says "moon leads" instead. |
 | The view no longer follows the compass ("3 marks" under the compass) | Only with Settings → Camera and compass → Follow the phone's compass off: it is held to known markers — after Align was sure, or you dragged the view into place, turning follows the gyroscope, because the compass beside a car or a crash barrier is out by a different amount in every direction. Double-tap the view (or Reset) to let the compass lead again — after moving far, say. Switch Follow the phone's compass on (the default since 1.46) for the compass to lead all the time. |
-| The view and the iPhone's Compass app disagree | They read the same compass. Hold both the same way to compare. The app shows true north: in the Compass app turn on Settings → Apps → Compass → Use True North, or the two differ by the declination (the app shows it in Settings → Camera and compass beside True north). Align by itself may turn the view up to the compass's own uncertainty (at least 10°) to fit the lines to the mountains — that turn is on top of the compass. A correction you dragged in stays until Reset (or a double-tap). If the compass itself is off (indoors near steel, "compass ±25°" under the heading), wave the phone in a figure-8 to recalibrate it. |
+| The view and the iPhone's Compass app disagree | They read the same compass. Hold both the same way, about level, to compare (tilted more than 15° up or down, the app lets the gyroscope carry the view: the compass is out there). The app shows true north: in the Compass app turn on Settings → Apps → Compass → Use True North, or the two differ by the declination (the app shows it in Settings → Camera and compass beside True north). Align by itself may turn the view up to the compass's own uncertainty (at least 10°) to fit the lines to the mountains — that turn is on top of the compass. A correction you dragged in stays until Reset (or a double-tap). If the compass itself is off (indoors near steel, "compass ±25°" under the heading), wave the phone in a figure-8 to recalibrate it. |
 | The green line zigzags up and down through a window | The usual line finder takes the first clear step down from the sky in each column, and through glass that is often a window bar, a lamp or a reflection. Switch on Settings → Experimental → Sky model (AI): it tells sky, land and things in front apart, and draws no line behind them. |
 | Align by itself cannot find the skyline (the dot keeps breathing) | Settings → Experimental → Show what Align sees: green is the line it found between sky and land, amber where it took it for trees. If the green line is on the ridge but the names are still off, save a camera frame and send it; if it is on clouds or trees, point at a clearer stretch of ridge. |
 | I deleted all my points by mistake | Tap **Undo** on the toast straight away. After it has gone, only an exported file brings them back. |
