@@ -315,7 +315,11 @@ console.log('devmap-gl.js — the detailed map (fake MapLibre)');
   }
   const liberty = { version: 8, sources: { openmaptiles: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' } },
     layers: [{ id: 'background', type: 'background' }, { id: 'water', type: 'fill' }, { id: 'landcover_ice', type: 'fill' },
-      { id: 'tunnel_motorway', type: 'line' }, { id: 'road_primary', type: 'line' }, { id: 'building', type: 'fill' },
+      { id: 'tunnel_motorway', type: 'line' }, { id: 'road_primary', type: 'line' },
+      { id: 'building', type: 'fill', source: 'openmaptiles', 'source-layer': 'building', minzoom: 13, maxzoom: 14,
+        paint: { 'fill-color': 'hsl(35,8%,85%)', 'fill-outline-color': ['interpolate', ['linear'], ['zoom'], 13, 'hsla(35,6%,79%,0.32)', 14, 'hsl(35,6%,79%)'] } },
+      { id: 'building-3d', type: 'fill-extrusion', source: 'openmaptiles', 'source-layer': 'building', minzoom: 14, filter: ['!=', ['get', 'hide_3d'], true],
+        paint: { 'fill-extrusion-base': ['get', 'render_min_height'], 'fill-extrusion-color': 'hsl(35,8%,85%)', 'fill-extrusion-height': ['get', 'render_height'], 'fill-extrusion-opacity': 0.8 } },
       { id: 'place_town', type: 'symbol' }] };
   let styleMode = 'ok';
   const fetched = [];
@@ -350,6 +354,16 @@ console.log('devmap-gl.js — the detailed map (fake MapLibre)');
     'with hill shading slid in over land and water, under roads and names');
   eq([st.sources['skyline-dem'].encoding, st.sources['skyline-dem'].tiles[0]], ['terrarium', 'https://dem.example/terrarium/{z}/{x}/{y}.png'],
     'shaded from the same elevation tiles as the skyline');
+  // The map is never tilted: its 3D buildings are laid flat — from above alike, and much lighter zoomed in close.
+  const flat = st.layers.find(l => l.id === 'building-3d');
+  ok(!st.layers.some(l => l.type === 'fill-extrusion') && flat.type === 'fill' && ids.indexOf('building-3d') === ids.indexOf('building') + 1,
+    'its 3D buildings are laid flat, in their place');
+  eq([flat.minzoom, flat.filter, flat.paint['fill-color'], flat.paint['fill-opacity'], flat.paint['fill-outline-color']],
+    [14, ['!=', ['get', 'hide_3d'], true], 'hsl(35,8%,85%)', 0.8, liberty.layers.find(l => l.id === 'building').paint['fill-outline-color']],
+    'from the same zoom, the same buildings, in the same colour, outlined as the flat ones');
+  const noBlocks = { version: 8, layers: [{ id: 'water', type: 'fill' }] };
+  eq(G.withFlatBuildings(noBlocks) === noBlocks, true, 'a style without 3D buildings is left alone');
+  eq(fm.opts.pixelRatio, 1, 'drawn at the screen’s own pixel ratio where it is 1 or 2');
 
   fm.fire('click', { lngLat: { lat: 62.6, lng: 7.7 } });
   eq(marks.at(-1), { lat: 62.6, lon: 7.7 }, 'a click drops the marker');
@@ -391,6 +405,13 @@ console.log('devmap-gl.js — the detailed map (fake MapLibre)');
   await new Promise(r => setTimeout(r, 0));
   ok(FakeMap.last.styles.at(-1).layers.some(l => l.type === 'color-relief') && /terrain only/.test(notices.at(-1)),
     'offline, it stays on its own terrain style and says so');
+
+  // An iPhone's screen has three pixels to one: the map is drawn at two.
+  globalThis.devicePixelRatio = 3;
+  new G.GlDevMap(container, overlay, { demTiles: () => 'x/{z}/{x}/{y}', maplibre: { Map: FakeMap }, fetchImpl })
+    .open({ center: { lat: 62.5, lon: 7.9 }, fitRadius: 50000 });
+  globalThis.devicePixelRatio = 1;
+  eq(FakeMap.last.opts.pixelRatio, 2, 'on a screen of three pixels to one, it is drawn at two — less than half the work');
 
   // Opened on an aircraft: framed, and a drag says so.
   const map3 = new G.GlDevMap(container, overlay, { demTiles: () => 'x/{z}/{x}/{y}', maplibre: { Map: FakeMap }, fetchImpl });
@@ -681,6 +702,54 @@ console.log('devmap.js and devmap-gl.js — a tap on something picks it, elsewhe
   eq(fm.layout.mountain_peak, 'visible', 'away from it, they come back');
   gl.bringTo(62.5, 7.9, 195, 200);
   ok(JSON.stringify(fm.calls.at(-1)) === JSON.stringify(['panBy', [k.x - 195, k.y - 200]]), 'bringTo eases the spot to where it is wanted');
+}
+
+console.log('devmap.js — the viewing distance, zoomed in close');
+{
+  // On the canvas, or crossing it: drawn whole — never bigger than the canvas there.
+  const whole = M.circleOnCanvas(195, 380, 300, W, H);
+  ok(whole.arc && whole.arc[0] === 0 && Math.abs(whole.arc[1] - 2 * Math.PI) < 1e-12, 'you on the map, the circle crossing it: drawn whole');
+  near(whole.far, Math.hypot(195 + 8, 380 + 8), 1e-9, 'far: the distance to the farthest corner (with a little to spare)');
+  eq(M.circleOnCanvas(195, 380, 600, W, H).arc, null, 'all round the map: no line to draw');
+  eq(M.circleOnCanvas(-5000, 380, 900, W, H).arc, null, 'all of it off the map: none either');
+  // Zoomed in close, you far off the map's left: the circle crosses it as a near-straight line.
+  const r = 108000;
+  const cross = M.circleOnCanvas(-r + 195, 380, r, W, H);
+  ok(cross.arc && cross.arc[0] < 0 && cross.arc[1] > 0 && cross.arc[1] - cross.arc[0] < 0.01,
+    `you ${r / 1000} thousand px off the map's left: only the part over the map, ${((cross.arc[1] - cross.arc[0]) * r).toFixed(0)} px of a ${(2 * Math.PI * r / 1000).toFixed(0)}-thousand-px circle`);
+  const ends = cross.arc.map(a => ({ x: -r + 195 + r * Math.cos(a), y: 380 + r * Math.sin(a) }));
+  ok(ends.every(p => p.y <= -8 + 1e-6 || p.y >= H + 8 - 1e-6), 'its ends just off the map, top and bottom');
+  // Seen from below and to the right, the corners say where.
+  const diag = M.circleOnCanvas(W + 500, H + 500, 900, W, H);
+  ok(diag.arc[0] > -Math.PI && diag.arc[1] < -Math.PI / 2 && diag.arc[1] - diag.arc[0] < Math.PI / 2, 'and from off a corner, the quarter it is in');
+
+  // Drawn: the dashed line only over the map, the fills cut down to it — the same picture, a frame's time saved.
+  const arcs = [];
+  let dashes = false;
+  const ctx = new Proxy({}, {
+    get: (t, k) => (k in t ? t[k]
+      : k === 'arc' ? (x, y, rr, a0, a1) => arcs.push({ r: rr, a0, a1, dashed: dashes })
+      : k === 'setLineDash' ? (d) => { dashes = d.length > 0; }
+      : k === 'measureText' ? (q) => ({ width: q.length * 6 }) : () => ({ addColorStop() {} })),
+    set: (t, k, v) => { t[k] = v; return true; },
+  });
+  const pos = { lat: 62.5, lon: 7.9 };
+  const mpp = 0.5;                                     // metres a px: zoomed in close
+  const big = 100000 / mpp;                            // the viewing distance, 200 thousand px round you
+  const at = (dx) => (lat, lon) => ({ x: 195 + (lon - pos.lon) * 111320 * Math.cos(pos.lat * Math.PI / 180) / mpp + dx, y: 380 - (lat - pos.lat) * 110540 / mpp });
+  const viewshed = [{ lat: 62.6, lon: 7.9 }, { lat: 62.5, lon: 8.1 }, { lat: 62.4, lon: 7.9 }, { lat: 62.5, lon: 7.7 }];
+  const scene = { pos, heading: 90, hfov: 60, maxDist: 100000, viewshed };
+  M.drawOverlay(ctx, W, H, scene, { project: at(-big - 100), metresPerPx: () => mpp, light: true });
+  const dashed = arcs.filter(c => c.dashed);
+  ok(dashed.length === 1 && dashed[0].r === big && dashed[0].a1 - dashed[0].a0 < 0.01,
+    `its edge crossing the map: the dashed line (${big / 1000} thousand px round you) only where it crosses (${((dashed[0]?.a1 - dashed[0]?.a0) * big).toFixed(0)} px)`);
+  arcs.length = 0;
+  M.drawOverlay(ctx, W, H, scene, { project: at(0), metresPerPx: () => mpp, light: true });
+  ok(!arcs.some(c => c.dashed) && arcs.filter(c => c.r > 20).every(c => c.r <= M.circleOnCanvas(195, 380, big, W, H).far + 2) && arcs.some(c => c.a1 - c.a0 > 6),
+    'all round the map: no dashed line, and the slice you face and the ground hidden from you filled no farther than the map reaches');
+  arcs.length = 0;
+  M.drawOverlay(ctx, W, H, { ...scene, maxDist: 2000, viewshed: [] }, { project: (lat, lon) => ({ x: 195 + (lon - pos.lon) * 1e4, y: 380 - (lat - pos.lat) * 2e4 }), metresPerPx: () => 20, light: true });
+  ok(arcs.some(c => c.dashed && c.r === 100 && c.a0 === 0 && Math.abs(c.a1 - 2 * Math.PI) < 1e-12), 'zoomed out, you on the map: the whole circle, as before');
 }
 
 console.log('devmap.js — the times along a whole path');

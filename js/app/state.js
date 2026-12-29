@@ -18,6 +18,13 @@ import { UI } from '../ui.js';
 export const $ = (id) => document.getElementById(id);
 
 /**
+ * Is the big map open over the view (bigmap.js marks the page as it opens)? Then none of the view can be seen, and
+ * the map wants the phone's time: the view is not drawn and Align does not look at the camera meanwhile (zooming
+ * in on the map from the camera view stuttered while they went on underneath).
+ */
+export const mapCovers = () => document.body.classList.contains('devmap-open');
+
+/**
  * For a promise whose failure must not stop the app but must not vanish
  * without a trace either: `.catch(logFailure('drawing your points'))` writes
  * a labelled warning to the console and resolves to `value`.

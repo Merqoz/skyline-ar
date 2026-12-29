@@ -48,6 +48,7 @@ export const BASEMAPS = {
 const DEM = 'skyline-dem';
 const STYLE_TIMEOUT_MS = 9000;
 const GL_MAX_ZOOM = 17;
+const MAX_PIXEL_RATIO = 2;
 
 // Elevation colours pinned to metres, the same ramp the canvas map uses.
 const RELIEF = ['interpolate', ['linear'], ['elevation'],
@@ -107,6 +108,29 @@ export function withTrails(style, { trails = false } = {}) {
         'line-dasharray': [2.2, 1.4],
       } });
   return { ...style, layers };
+}
+
+/**
+ * A vector style with its 3D buildings laid flat: each fill-extrusion layer becomes a plain fill of the same colour
+ * and opacity, in its place, outlined as the style's own flat buildings are. The map is never tilted, so from
+ * straight above the two look alike — but the extrusions (from zoom 14 in the open map, translucent, drawn apart and
+ * laid over) were much of what made zooming in close heavy on a phone.
+ */
+export function withFlatBuildings(style) {
+  const layers = style.layers ?? [];
+  if (!layers.some(l => l.type === 'fill-extrusion')) return style;
+  return {
+    ...style,
+    layers: layers.map((l) => {
+      if (l.type !== 'fill-extrusion') return l;
+      const p = l.paint ?? {};
+      const flat = layers.find(f => f.type === 'fill' && f.source === l.source && f['source-layer'] === l['source-layer']);
+      const paint = { 'fill-color': p['fill-extrusion-color'] ?? '#cccccc' };
+      if (p['fill-extrusion-opacity'] != null) paint['fill-opacity'] = p['fill-extrusion-opacity'];
+      if (flat?.paint?.['fill-outline-color'] != null) paint['fill-outline-color'] = flat.paint['fill-outline-color'];
+      return { ...l, type: 'fill', layout: { visibility: l.layout?.visibility ?? 'visible' }, paint };
+    }),
+  };
 }
 
 /** Can this browser draw WebGL 2 at all? MapLibre needs it. */
@@ -247,6 +271,9 @@ export class GlDevMap {
       keyboard: false,
       attributionControl: { compact: true },
       fadeDuration: 120,
+      // no sharper than twice the CSS pixels: an iPhone's screen has three to one, and drawing every layer at that
+      // is more than twice the work for a map that looks no different held in the hand
+      pixelRatio: Math.min(MAX_PIXEL_RATIO, window.devicePixelRatio || 1),
     });
     this.map.touchZoomRotate.disableRotation();
     this.map.on('move', () => this.invalidate());
@@ -319,7 +346,7 @@ export class GlDevMap {
     try {
       const style = await this._detailStyle();
       if (this.base !== base || !this.map) return;        // switched meanwhile
-      this._setStyle(withTrails(withShading(style, this._dem()), { trails: this.trails }), true);
+      this._setStyle(withTrails(withShading(withFlatBuildings(style), this._dem()), { trails: this.trails }), true);
       this.ownWays = true;
     } catch {
       if (this.base !== base || !this.map) return;

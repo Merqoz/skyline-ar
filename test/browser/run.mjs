@@ -1592,6 +1592,42 @@ try {
     S.resetAlignment();
   }, facing3);
 
+  // The big map over the camera view: nothing under it is drawn, and Align does not look at the camera meanwhile —
+  // the map has the phone to itself (zooming in close stuttered while both went on underneath). The map's slice of
+  // view still turns with the phone. Closed, the view is drawn and Align looks again.
+  await inApp(arPage, () => {
+    const S = window.__skylinear, render = S.renderer.render, source = S.align.frameSource;
+    window.__count = { renders: 0, looks: 0, ms: 0 };
+    window.__source = source;
+    S.renderer.render = function (...a) {
+      const t0 = performance.now();
+      try { return render.apply(this, a); } finally { window.__count.renders++; window.__count.ms += performance.now() - t0; }
+    };
+    S.align.frameSource = (...a) => { window.__count.looks++; return source(...a); };
+    window.__jiggle = setInterval(() => { window.__pose.alpha = (window.__pose.alpha + 0.3) % 360; }, 100);   // held in the hand
+  });
+  await arPage.click('#map');
+  await arPage.waitForFunction(() => window.__skylinear.devMap?.isOpen, null, { timeout: 20000 });
+  await arPage.waitForTimeout(500);
+  const coveredFrom = await inApp(arPage, () => ({ ...window.__count, heading: window.__skylinear.app.lastResult.heading }));
+  await arPage.waitForTimeout(2000);
+  const covered = await inApp(arPage, () => ({ ...window.__count, heading: window.__skylinear.app.lastResult.heading, cone: window.__skylinear.devMap.getScene().heading }));
+  await arPage.click('#btnDmClose');
+  await arPage.waitForFunction(() => !window.__skylinear.devMap?.isOpen, null, { timeout: 5000 });
+  await arPage.waitForTimeout(2000);
+  const uncovered = await inApp(arPage, () => {
+    const S = window.__skylinear;
+    clearInterval(window.__jiggle);
+    delete S.renderer.render;                          // the class's own again
+    S.align.frameSource = window.__source;
+    return { ...window.__count };
+  });
+  const mapTurned = ((covered.heading - coveredFrom.heading + 540) % 360) - 180;
+  ok(covered.renders === coveredFrom.renders && covered.looks === coveredFrom.looks && Math.abs(Math.abs(mapTurned) - 6) < 1.5 && covered.cone === covered.heading,
+    `the big map over the camera view: nothing drawn under it and no look at the camera for 2 s while the phone turned, the map’s slice of view turning with it (${mapTurned.toFixed(1)}°)${covered.renders === coveredFrom.renders && covered.looks === coveredFrom.looks ? '' : ` ${JSON.stringify({ coveredFrom, covered })}`}`);
+  ok(uncovered.renders - covered.renders > 20 && uncovered.looks > covered.looks,
+    `closed, the view is drawn again (${uncovered.renders - covered.renders} frames in 2 s, ${((uncovered.ms - covered.ms) / (uncovered.renders - covered.renders)).toFixed(1)} ms each here — time the map now has) and Align looks again (${uncovered.looks - covered.looks} looks)`);
+
   // Settings → Testing: the version running, and a clean test — the app's saved copy cleared (terrain kept), the
   // page loaded again, Align's test settings on, kept corrections forgotten, frames collected
   const version = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')).version;
