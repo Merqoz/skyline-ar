@@ -10,7 +10,7 @@
 
 import { zipStore } from '../zip.js';
 import { frameRecord } from './autoalign.js';
-import { app } from './state.js';
+import { app, mapCovers } from './state.js';
 
 const EVERY_MS = 3000;
 const MAX = 200;
@@ -53,7 +53,7 @@ export async function step(force = false) {
   const now = performance.now();
   if (busy || (!force && (!on || now - lastAt < EVERY_MS))) return false;
   if (frames.length >= MAX) { full = true; tell(); return false; }
-  if (app.mode !== 'ar') return false;
+  if (app.mode !== 'ar' || mapCovers()) return false;      // (under the big map the camera is not looked at)
   busy = true;
   try {
     const rec = frameRecord({ look: false });

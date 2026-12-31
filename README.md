@@ -108,8 +108,8 @@ skyline-ar/
 │   ├── profile.js          line-of-sight cross-section + light on a summit
 │   ├── traffic.js          live aircraft and ships: feed, trails, motion, visibility
 │   ├── mapmarks.js         trail lines and traffic glyphs, shared by view and maps
-│   ├── devmap.js           the big map: shared overlay, maths, terrain-only fallback
-│   ├── devmap-gl.js        the big map, detailed: MapLibre + OpenFreeMap / Kartverket
+│   ├── devmap.js           the big map: shared overlay (only what can show, zoomed in close), maths, terrain-only fallback
+│   ├── devmap-gl.js        the big map, detailed: MapLibre + OpenFreeMap / Kartverket (buildings laid flat, drawn at 2× at most)
 │   ├── places.js           place search: coordinates, your things, Photon, Nominatim
 │   ├── ui.js               DOM panels, toasts, settings bindings
 │   ├── zip.js              a zip file from a list of files (stored), for the collected frames
@@ -170,7 +170,7 @@ skyline-ar/
     ├── sees.test.mjs         what the camera sees: mountains, low land, clouds' edges over any terrain, something near, unsure; read on past a window's frame and a bar, the far land the model takes for something near; the line of text under the compass (a fit beyond the band round the compass told, not taken), 17 checks
     ├── skymodel.test.mjs     the sky model: the network in JavaScript against the training code's own numbers, pictures of any size, the line only where sky meets land (not behind a window bar or a lamp) and on the picture's own edge, the far land the model takes for something near, mountains far off in haze as candidates, an answer laid onto a later, turned or zoomed picture, the zip, 27 checks
     ├── minimap.test.mjs      map projection + relief, the chosen aircraft, 19 checks
-    ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, the times along a whole path, 168 checks
+    ├── devmap.test.mjs       big map maths, shading, gestures, framing and following, names, what a tap picks, trails, the summit you picked, the times along a whole path, the viewing distance zoomed in close, buildings laid flat, the pixel ratio, 183 checks
     ├── places.test.mjs       place search and coordinate parsing, 51 checks
     ├── nogps.test.mjs        tracking without GPS on a synthetic fjord: motion filter, sensor, camera contour, snow, fixes, a run found by itself, 91 checks
     ├── integration.test.mjs  mocked-network data flow (npm test)
@@ -206,7 +206,9 @@ skyline-ar/
                               itself, 25° out left with the compass and told about (⌖ aligns there), a magnet's pull
                               shown as the Compass app would; at night, the sky model calling the sky land, the moon
                               taken all the same, followed four times a second («moon leads»), and the view kept on it
-                              when the compass wanders 3°; the northern lights in the 3D view from a stand-in NOAA
+                              when the compass wanders 3°; the big map over the camera view: nothing drawn under it,
+                              no look at the camera, its slice of view turning with the phone, all going on again once
+                              it is closed; the northern lights in the 3D view from a stand-in NOAA
                               forecast — a band low in the north, named and pointed to from the edge, green in the sky
                               behind the terrain, nothing at noon, nothing over the camera; islands on a second coast: main ones, one named where it is
                               seen, the crosshair on its slope, every island on a switch
@@ -1201,6 +1203,24 @@ paths, contour lines and every farm, lake and summit name (Norway only).
   column on the right picks it up again. Closing the map takes you back to
   its card.
 - on a keyboard: arrows pan, **+ / −** zoom, **Esc** closes
+
+**Smooth zoomed in** (1.49). Zooming in close from the camera view used to
+stutter, for three reasons, all gone:
+
+- the dashed circle of the viewing distance was drawn whole. Zoomed in
+  close it is hundreds of thousands of pixels round: more dashes than a
+  frame has time for, redrawn at every step of a pinch — 11 ms a frame at
+  the closest zoom in a desktop browser, many times that on a phone. Now only the
+  part that crosses the map is drawn (0.1 ms; the picture is the same).
+- the camera view went on underneath: drawn afresh every frame as the
+  phone moved in the hand, with Align reading the camera and the sky model
+  running. While the big map covers it, nothing under it is drawn and Align
+  waits; aircraft and ships still move on the map, and its rose slice of
+  view still turns with the phone. Closed, all goes on as before.
+- the open map's buildings are 3D from zoom 14 — on a map that is never
+  tilted. They are laid flat (from above they look the same), and the map
+  is drawn at twice the screen's CSS pixels at most rather than an
+  iPhone's three.
 
 The map library (about 1.6 MB) is part of the app and only loads the first
 time the map opens. The map itself needs a connection; without one you get

@@ -71,7 +71,7 @@ import { horizonAngleAt, sampleHorizon, skylineWithin } from '../horizon.js';
 import { fitWithOutlines, outlineCurves } from '../outlines.js';
 import { BODY, GLOW, bodyNow, findDisc, fromPicture, glowCue, skyFix, toPicture } from '../celestial.js';
 import { projectSkylinePoints } from '../renderer.js';
-import { $, app, camera, canvas, renderer, ui } from './state.js';
+import { $, app, camera, canvas, mapCovers, renderer, ui } from './state.js';
 import { focalPx, invalidate } from './loop.js';
 import { recomputeView } from './viewpoint.js';
 import { lensHooks, syncLens } from './lens.js';
@@ -1131,6 +1131,9 @@ function tick() {
   // following the compass while the view is aligned to what the camera saw: a jump of the compass's own (a magnet
   // passed, a tilted start put right) does not move it (sensors.js)
   if (app.tracker instanceof OrientationTracker) app.tracker.keepView = leads() && (!!anchor || yawF.locked);
+  // the big map over the camera view: nothing to look at — and the map wants the phone's time. Align, the sky model
+  // and the search all round wait (the search's picture would be old by then); what Align holds stays as it is.
+  if (mapCovers()) { lastSensor = null; job = null; return; }
   // the sky model reads the camera whenever the camera view is up — for the Align button too, Align by itself off;
   // and the view starts from the correction kept for where you stand
   if (usable()) {

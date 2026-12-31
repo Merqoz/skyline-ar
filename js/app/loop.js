@@ -5,10 +5,10 @@
 // ---------------------------------------------------------------------------
 
 import { settings } from '../config.js';
-import { DEG } from '../geo.js';
+import { DEG, RAD, headingFromBasis, pitchFromBasis } from '../geo.js';
 import { PhotoView } from '../photoview.js';
 import { placeTraffic } from '../traffic.js';
-import { $, TRAFFIC_FRAME_MS, app, camera, canvas, groundAt, renderer, traffic, ui } from './state.js';
+import { $, TRAFFIC_FRAME_MS, app, camera, canvas, groundAt, mapCovers, renderer, traffic, ui } from './state.js';
 import { updateAim } from './cards.js';
 import { drawMap } from './bigmap.js';
 import { lineBehind } from './wholepath.js';
@@ -77,6 +77,17 @@ export function startLoop() {
     const mode = app.mode === 'ar' && camera.stream ? 'ar' : 'virtual';
     const w = canvas.clientWidth, h = canvas.clientHeight;
 
+    // The big map over the view: nothing of it is drawn (bigmap.js; closing it asks for a frame) — but the aircraft
+    // and ships on the map go on moving, and its slice of view still turns with the phone.
+    if (mapCovers()) {
+      if (needsRedraw || t - app.trafficAt >= TRAFFIC_FRAME_MS) {
+        needsRedraw = false;
+        underMap(t, basis, focal, w);
+      }
+      app.raf = requestAnimationFrame(frame);
+      return;
+    }
+
     const still = sig &&
       (basis.f.x * sig.f.x + basis.f.y * sig.f.y + basis.f.z * sig.f.z) > COS_STILL &&
       (basis.u.x * sig.u.x + basis.u.y * sig.u.y + basis.u.z * sig.u.z) > COS_STILL &&
@@ -130,6 +141,21 @@ export function startLoop() {
     app.raf = requestAnimationFrame(frame);
   };
   app.raf = requestAnimationFrame(frame);
+}
+
+/**
+ * Under the big map, four times a second and whenever something changed: the aircraft and ships placed afresh (the
+ * map draws them where they are now), and where the view faces and how wide it sees (the map's slice of view) —
+ * without drawing anything.
+ */
+function underMap(t, basis, focal, w) {
+  app.trafficAt = t;
+  const live = traffic.data.aircraft.length + traffic.data.vessels.length > 0;
+  renderer.traffic = live ? placeTraffic(traffic.items(), app.horizon, Date.now(), groundAt, lineBehind) : [];
+  if (app.lastResult && w > 0) {
+    app.lastResult = { ...app.lastResult, heading: headingFromBasis(basis.f, basis.u), pitch: pitchFromBasis(basis.f),
+      hfov: 2 * Math.atan((w / 2) / focal) * RAD };
+  }
 }
 
 /** How much of the screen bottom the map and sun bar currently cover. */

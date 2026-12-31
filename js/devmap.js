@@ -682,6 +682,31 @@ export function drawMapWays(ctx, w, h, ways, S, light = false) {
   ctx.restore();
 }
 
+/**
+ * How a circle (centre cx, cy; radius r, in px) meets a w × h canvas: `far`, the distance to the canvas's farthest
+ * corner (past it the circle is all round the canvas, and a fill of the circle may be cut down to it), and `arc`,
+ * the angles [from, to] in radians within which its line can show — or null where none of it can. Zoomed in close,
+ * the viewing distance is a circle hundreds of thousands of px round: dashed whole, it is more dashes than a frame
+ * has time for, and the map stuttered at every step of a pinch; drawn only where it crosses the canvas, it is a few.
+ */
+export function circleOnCanvas(cx, cy, r, w, h, pad = 8) {
+  const x0 = -pad, y0 = -pad, x1 = w + pad, y1 = h + pad;
+  const near = Math.hypot(Math.max(x0 - cx, 0, cx - x1), Math.max(y0 - cy, 0, cy - y1));
+  const corners = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]];
+  const far = Math.max(...corners.map(([x, y]) => Math.hypot(x - cx, y - cy)));
+  if (r < near || r > far) return { far, arc: null };             // all of it off the canvas, or all round it
+  if (near === 0) return { far, arc: [0, Math.PI * 2] };          // the centre on the canvas: no bigger than it
+  // the centre off the canvas: seen from there, the canvas lies within less than a half turn
+  const mid = Math.atan2((y0 + y1) / 2 - cy, (x0 + x1) / 2 - cx);
+  let from = Infinity, to = -Infinity;
+  for (const [x, y] of corners) {
+    let a = Math.atan2(y - cy, x - cx) - mid;
+    a -= Math.round(a / (2 * Math.PI)) * 2 * Math.PI;
+    from = Math.min(from, mid + a); to = Math.max(to, mid + a);
+  }
+  return { far, arc: [from, to] };
+}
+
 export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, marker, names = { seen: false, hidden: false }, light = false }) {
   const { pos, heading, hfov, maxDist, peaks, hiddenPeaks, pois, traffic, viewshed, focus, layers, selectedId = null, ways } = scene;
   const hits = [];
@@ -699,6 +724,10 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
   if (pos) {
     const me = S(pos.lat, pos.lon);
     const r = (maxDist ?? 0) * pxPerM;
+    // (zoomed in close, the viewing distance runs far off the canvas: its line is drawn only where it can show,
+    // and the fills inside it no bigger than the canvas needs — the same on screen, a frame's time saved)
+    const reach = circleOnCanvas(me.x, me.y, r, w, h);
+    const rFill = Math.min(r, reach.far + 2);
     // the viewshed: what can be seen from the viewpoint, out to the skyline.
     // On a light map the ground hidden from it is shaded instead, so the
     // map underneath stays readable where it matters.
@@ -706,7 +735,7 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
       const ring = () => viewshed.forEach((q, i) => { const s = S(q.lat, q.lon); if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y); });
       if (light) {
         ctx.beginPath();
-        ctx.arc(me.x, me.y, r, 0, Math.PI * 2);
+        ctx.arc(me.x, me.y, rFill, 0, Math.PI * 2);
         ring();
         ctx.closePath();
         ctx.fillStyle = 'rgba(26,32,44,0.24)';
@@ -731,7 +760,7 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
       const half = (hfov ?? 60) / 2;
       ctx.beginPath();
       ctx.moveTo(me.x, me.y);
-      ctx.arc(me.x, me.y, r, (heading - half - 90) * DEG, (heading + half - 90) * DEG);
+      ctx.arc(me.x, me.y, rFill, (heading - half - 90) * DEG, (heading + half - 90) * DEG);
       ctx.closePath();
       const g = ctx.createRadialGradient(me.x, me.y, 0, me.x, me.y, r);
       g.addColorStop(0, 'rgba(255,143,163,0.38)');
@@ -740,16 +769,18 @@ export function drawOverlay(ctx, w, h, scene, { project: S, metresPerPx: mpp, ma
       ctx.fill();
     }
     if (r > 4) {
-      ctx.setLineDash([4, 5]);
-      ctx.lineWidth = 2.6;
-      ctx.strokeStyle = `rgba(${edge},${light ? 0.6 : 0.3})`;
-      ctx.beginPath();
-      ctx.arc(me.x, me.y, r, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.lineWidth = 1.2;
-      ctx.strokeStyle = `rgba(${line},0.75)`;
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if (reach.arc) {
+        ctx.setLineDash([4, 5]);
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = `rgba(${edge},${light ? 0.6 : 0.3})`;
+        ctx.beginPath();
+        ctx.arc(me.x, me.y, r, reach.arc[0], reach.arc[1]);
+        ctx.stroke();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = `rgba(${line},0.75)`;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
       if (r > 40) label(ctx, `${fmtDist(maxDist)} view`, me.x + r * Math.SQRT1_2 + 4, me.y + r * Math.SQRT1_2 + 12,
         `rgba(${line},0.95)`, '500 10px "Martian Mono", ui-monospace, monospace', 'left', `rgba(${edge},0.75)`);
     }
